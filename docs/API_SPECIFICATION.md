@@ -1,0 +1,1893 @@
+# BDRouter — API Specification
+
+| Field | Value |
+|---|---|
+| Status | Draft for owner review |
+| Phase | 0 (architecture planning) |
+| Date | 2026-12-20 |
+| Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
+
+## Purpose and scope
+
+This document specifies, at design level, every HTTP interface that BDRouter will expose: the
+OpenAI-compatible **Inference API** used by customer applications, the **Management API** used by the customer
+console, the **Admin API** used by staff, the inbound payment webhooks (a later phase) and the internal
+operational endpoints. It is the home of all endpoint contracts: paths, parameters, response shapes, error
+formats, headers, idempotency rules and compatibility notes.
+
+It is a design, not an implementation. Nothing described here has been built. The machine-readable OpenAPI 3.1
+files are written in Phase 1 and then become the source of truth (section 8). No production domain, server,
+hosting environment or payment gateway exists, so every base URL is a placeholder such as
+`{INFERENCE_BASE_URL}`. All JSON examples are minimal and illustrative; every price, exchange rate and volume in
+an example is ILLUSTRATIVE and is not a real BDRouter price or rate.
+
+Topics owned by other documents are summarised here in two or three sentences and linked: the request lifecycle
+and the decisions behind it ([ARCHITECTURE.md](./ARCHITECTURE.md)), tables and columns
+([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)), holds, charging and ledger postings
+([BILLING_DESIGN.md](./BILLING_DESIGN.md)), authentication hardening and threat controls
+([SECURITY.md](./SECURITY.md)), phase ordering ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md)) and the full
+list of owner decisions ([PRD.md](./PRD.md)).
+
+### How to read the identifiers
+
+| Identifier | Meaning | Home document |
+|---|---|---|
+| ADR-xx | A numbered architecture decision, for example ADR-17 (the reservation row is the single settlement gate). | ARCHITECTURE.md |
+| BF-xx | A numbered fact about Bifrost, the open-source AI gateway BDRouter runs privately, established by reading its source code. | ARCHITECTURE.md |
+| CT-xx | A numbered contract test that must pass against the pinned Bifrost image before implementation relies on a BF fact. | ARCHITECTURE.md |
+| OD-xx | A numbered decision that only the owner can take. This document never resolves one by assumption. | PRD.md |
+| I1 to I9 | Data invariants checked by constraint or by reconciliation. | DATABASE_SCHEMA.md |
+| R1 to R6 | Reconciliation jobs. | BILLING_DESIGN.md |
+| API-Qn | An open question that is local to this document (section 9). | this document |
+
+Every statement about what Bifrost does carries a verification label: **Verified (tag)** (read in the source of
+release tag v2.9.2), **Verified (main; identifier present at tag)** (read on the main branch and the identifier
+was found at the tag), **Verified (main)** (read on main only), **Docs-only**, **Unverified**,
+**Enterprise-only** or **Not supported**. "Verified" always means "read in source", never "executed": nothing
+was built or run in Phase 0. The contract tests are what turn a reading into a tested fact.
+
+### Terms used throughout
+
+| Term | Meaning |
+|---|---|
+| Core | BDRouter Core, the Go backend. One binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer Management API and payment webhooks), `admin` (staff Admin API on its own listener), `worker`, `migrate`, `staff` and `serve` (ADR-21). |
+| The gateway | Bifrost OSS, first pinned at release v2.9.2 (ADR-26). It is a private data plane that only Core can reach; it is never exposed to customers (ADR-02). |
+| First release | The same as "v1" in the sibling documents: the scope of Phases 1 to 6, hardened in Phase 9 ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md)). The path segments `/v1`, `/api/v1` and `/admin/v1` are API versions and are a separate notion (section 8). |
+| Later | Designed for, so that the shape is agreed, but not part of the first release. |
+| Organization | The owner of everything billable: wallet, API keys and usage (ADR-28). The first release ships personal organizations only, one per user, created at sign-up. |
+| Micros | Integer millionths of a currency unit. 1 BDT = 1,000,000 micros (ADR-10). |
+| TOTP | Time-based one-time password, the code from an authenticator app used as a second factor. |
+| CSRF | Cross-site request forgery; state-changing console requests carry a CSRF token header (section 4.1). |
+| MFS | Mobile financial service, a mobile-money transfer. |
+| KYC | Know your customer: identity verification of customers, if the owner decides it is required (OD-14). |
+
+## Table of contents
+
+1. [Overview](#1-overview)
+2. [Common conventions](#2-common-conventions)
+3. [Inference API](#3-inference-api)
+4. [Management API](#4-management-api)
+5. [Admin API](#5-admin-api)
+6. [Inbound webhooks (payment gateway, Later)](#6-inbound-webhooks-payment-gateway-later)
+7. [Internal endpoints](#7-internal-endpoints)
+8. [API lifecycle](#8-api-lifecycle)
+9. [Open questions and owner decisions](#9-open-questions-and-owner-decisions)
+
+---
+
+## 1. Overview
+
+### 1.1 Three surfaces, three contracts
+
+BDRouter exposes three API surfaces with deliberately different contracts (ADR-27). They are served by
+different subcommands of the same binary and can be deployed and firewalled separately.
+
+| Surface | Path prefix | Served by | Called by | Authentication | Error format | Base URL placeholder |
+|---|---|---|---|---|---|---|
+| Inference API | `/v1` | `bdrouter edge` | Customer applications and OpenAI-compatible SDKs | `Authorization: Bearer <BDRouter API key>` | OpenAI error object | `{INFERENCE_BASE_URL}` |
+| Management API | `/api/v1` | `bdrouter api` | The customer console (`apps/web`) running in a browser; the public catalog endpoints are also called by anonymous visitors | Customer session cookie plus CSRF header; catalog endpoints need none | RFC 9457 `application/problem+json` | `{MANAGEMENT_API_BASE_URL}` |
+| Admin API | `/admin/v1` | `bdrouter admin` | The staff console (`apps/admin`) | Staff session cookie plus mandatory TOTP, fixed roles | RFC 9457 `application/problem+json` | `{ADMIN_BASE_URL}` |
+
+Two further groups of endpoints exist beside the three surfaces:
+
+| Group | Path | Served by | Status |
+|---|---|---|---|
+| Inbound payment webhooks | `/webhooks/payments/{provider}` | `bdrouter api` | Later (section 6); no payment gateway is chosen (OD-04) |
+| Internal operational endpoints | `/healthz`, `/readyz`, `/metrics` | every long-running process | First release; never publicly routed (section 7) |
+
+### 1.2 Base URLs are configuration
+
+All hostnames and origins are configuration (ADR-30). No domain is assumed anywhere.
+
+| Configuration name | Placeholder used in this document | Meaning |
+|---|---|---|
+| `PUBLIC_INFERENCE_BASE_URL` | `{INFERENCE_BASE_URL}` | Origin of the Inference API. OpenAI SDKs are pointed at `{INFERENCE_BASE_URL}/v1`. |
+| `MANAGEMENT_API_BASE_URL` | `{MANAGEMENT_API_BASE_URL}` | Origin of the Management API. |
+| `CONSOLE_BASE_URL` | `{CONSOLE_BASE_URL}` | Origin of the customer console and public catalog pages. |
+| `ADMIN_BASE_URL` | `{ADMIN_BASE_URL}` | Origin of the staff console and the Admin API. |
+
+The recommended default (ADR-30) is: console and Management API on one origin, path-routed, with
+`SameSite=Lax` cookies and no cross-origin resource sharing; staff console and Admin API on a separate listener
+that the public reverse proxy does not route by default (reachable through a VPN or an IP allow-list); distinct
+cookie names for customers and staff. The reverse proxy product and the hosting target are not chosen (OD-11).
+
+### 1.3 Who calls what
+
+```mermaid
+flowchart LR
+  SDK["Customer application or OpenAI SDK"] -->|"Bearer API key"| EDGE["bdrouter edge - Inference API /v1"]
+  WEB["Customer console apps/web"] -->|"session cookie and CSRF header"| API["bdrouter api - Management API /api/v1"]
+  ANON["Anonymous visitor"] -->|"no authentication, catalog only"| API
+  STAFF["Staff console apps/admin"] -->|"staff session and TOTP"| ADM["bdrouter admin - Admin API /admin/v1"]
+  PAY["Payment gateway - Later, none chosen"] -.->|"webhook"| API
+  EDGE -->|"private HTTP, Core-authored requests only"| GW["Bifrost OSS gateway - never public"]
+  GW --> PROV["AI providers"]
+```
+
+Core is in the inference path and the gateway is never exposed publicly (ADR-02). Core builds every upstream
+request from scratch and re-encodes every response, so no gateway header, body field, stream frame or error
+text ever reaches a customer (ADR-04, ADR-13). The consequence for this specification is that the public
+contract is entirely Core's: it can be OpenAI-compatible where that helps customers and stricter where money or
+safety requires it.
+
+### 1.4 Versioning in one paragraph
+
+Each surface carries its major version in the path (`/v1`, `/api/v1`, `/admin/v1`). Additive changes do not
+change the version; breaking changes need a new major version. The rules are in section 8.
+
+### 1.5 Scope of the first release at a glance
+
+| Surface | First release | Later | Not offered |
+|---|---|---|---|
+| Inference API | `POST /v1/chat/completions` (streaming and non-streaming), `POST /v1/embeddings`, `GET /v1/models`, `GET /v1/models/{model...}` | `/v1/responses`, `/v1/completions`, images, audio, an Anthropic-compatible `/v1/messages`, inference `Idempotency-Key` | files, batches, stored responses, realtime, asynchronous jobs, passthrough to provider-native routes |
+| Management API | auth, profile, personal organizations, notification settings, API keys, wallet and transactions, manual top-up claims, usage, request history, public catalog | organization creation, members, invitations, bring-your-own-key (BYOK) credentials and provider settings, self-service email change and account deletion | — |
+| Admin API | staff auth, staff users, catalog (providers, provider models, models, routes and probe), prices, FX rates, organizations, users, wallets, approvals, payments and manual top-up review, refunds, request and usage search, reconciliation, audit log, system settings and drain mode, gateway health | BYOK administration, payment gateway operations | customer impersonation (ADR-31) |
+
+---
+
+## 2. Common conventions
+
+These conventions apply to all three surfaces unless a section says otherwise.
+
+### 2.1 Transport and media types
+
+- Clients reach BDRouter over HTTPS, terminated by a reverse proxy in front of Core. The proxy product is not
+  chosen.
+- Request and response bodies are JSON encoded as UTF-8 (`content-type: application/json`). Streaming inference
+  responses use `text/event-stream`. Management and Admin errors use `application/problem+json`.
+- Header names are case-insensitive and are written in lower case in this document.
+- Field names are `snake_case`. Enumerated values are lower-case strings and are the same values that the
+  database stores (see [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
+- Request bodies are validated against a positive allow-list. On the Inference API an unknown field is rejected
+  with 400 `unsupported_parameter` (ADR-13). On the Management and Admin APIs an unknown field is rejected as a
+  validation error. BDRouter never ignores a request field silently, except the three documented fields in
+  section 3.3.
+
+### 2.2 Identifiers
+
+| Identifier | Format | Where it appears |
+|---|---|---|
+| Resource id | UUID version 7 generated by Core, canonical lower-case string. UUIDv7 values sort by creation time. | `id` fields and path parameters such as `{org_id}` and `{key_id}` |
+| `request_id` | UUIDv7 assigned by Core to every HTTP request at ingress. For inference requests it is also the primary key of the stored request record. | Response header `x-request-id`; `GET /orgs/{org_id}/requests/{id}` |
+| `attempt_id` | UUIDv7 generated by Core for each upstream call and sent to the gateway (ADR-12). The first release makes exactly one upstream call per customer request. | Admin request detail only; never shown to customers |
+| Model slug | The public model identifier, a string that contains a slash, in the style `openai/gpt-4o` (illustrative; launch models are OD-07). | `model` field of inference requests; `id` in `GET /v1/models`; `{slug...}` path parameters |
+| `key_prefix` | A 12-character public lookup identifier of an API key. It is not secret and may be logged and displayed. | API key objects; inside the key string (section 3.1) |
+| `merchant_reference` | Unique reference generated by Core for each payment intent. | Top-up objects |
+
+A client-supplied `x-request-id` header is not used: Core always assigns its own `request_id`, and
+customer-supplied ids never reach the gateway (ADR-12). The reason is BF-44 (the gateway uses a caller-supplied
+`x-request-id` as the primary key of its log row and silently drops duplicates; Verified (tag)), which would let
+one customer corrupt the evidence trail of another.
+
+Because model slugs contain a slash, the two endpoints that take a slug in the path use catch-all routing:
+`GET /v1/models/{model...}` and `GET /catalog/models/{slug...}` match the remainder of the path including
+slashes. The percent-encoded form (`%2F`) is also accepted. The reverse proxy must therefore pass encoded
+slashes through unchanged; this is a deployment requirement to verify once a proxy is chosen.
+
+### 2.3 Timestamps
+
+- Management and Admin APIs: RFC 3339 strings in UTC with a `Z` suffix, for example
+  `"2026-12-20T09:30:00Z"`.
+- Inference API: the OpenAI-compatible field `created` is an integer count of Unix seconds.
+- Time-range filters use `from` (inclusive) and `to` (exclusive).
+- The PostgreSQL clock is the authority for every expiry and effective-date decision (ADR-19); clients must not
+  assume their own clock matches.
+
+### 2.4 Money, prices and rates
+
+BDRouter never uses binary floating point for money (ADR-10). JSON follows the same rule.
+
+| Kind of value | JSON representation | Example (ILLUSTRATIVE) |
+|---|---|---|
+| Wallet and ledger amounts | An integer field ending in `_micros` plus a sibling `currency` field holding a three-letter currency code. 1 currency unit = 1,000,000 micros. | `"balance_micros": 250000000, "currency": "BDT"` means 250 BDT |
+| Model prices and provider costs | A decimal string in USD per 1,000,000 tokens, field names ending in `_usd_per_mtok`; per-request fees in `per_request_usd`. | `"input_usd_per_mtok": "2.5000000000"` |
+| Exchange rates | A decimal string, quote currency per one unit of base currency. | `"rate": "125.0000000000"` (BDT per USD) |
+| Token counts | Integers. | `"input_tokens": 1000` |
+
+Rules:
+
+- Amounts are integers, never decimals and never strings. A balance can be negative (a settlement overage, a
+  late capture or a chargeback can make it so), so amounts are signed.
+- Values stay far inside the range that JSON parsers handle exactly (2^53 micros is about 9 billion currency
+  units).
+- The wallet currency is recommended to be BDT, and the schema is currency-agnostic (ADR-11); the choice is an
+  owner decision (OD-01). Clients must always read the `currency` field and must not assume BDT.
+- Customer charges are computed once per request and rounded up to the next micro
+  ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). The API only reports the result; it never asks a client to
+  compute money.
+
+### 2.5 Request ids
+
+Every response on every surface carries `x-request-id`. Customers quote it to support; staff search by it in the
+Admin API. On the Management and Admin APIs the same value is repeated in the `request_id` member of error
+bodies.
+
+### 2.6 Pagination
+
+List endpoints on the Management and Admin APIs use cursor pagination.
+
+| Element | Rule |
+|---|---|
+| Request | `?limit=<n>&cursor=<opaque>`; both optional |
+| Response | `{"data": [...], "next_cursor": "<opaque>" }`; `next_cursor` is `null` on the last page |
+| Order | Newest first unless an endpoint states otherwise; the order is stable because ids are UUIDv7 |
+| Cursor | Opaque to clients; valid only with the same filters; clients must not construct or parse it |
+| Page size | Default and maximum are fixed in the OpenAPI files in Phase 1 (proposal: default 50, maximum 200) |
+| Totals | No total count is returned |
+
+The Inference API does not paginate: `GET /v1/models` returns the complete list.
+
+### 2.7 Idempotency
+
+Different operations are made safe against repetition by different keys. The complete map is owned by
+[BILLING_DESIGN.md](./BILLING_DESIGN.md); the part that is visible in the API is below.
+
+| Operation | What makes it idempotent | Visible to clients as |
+|---|---|---|
+| Management and Admin `POST` requests | The `Idempotency-Key` request header, recorded in the `idempotency_keys` table together with a hash of the request | Header on the request; replay behaviour below |
+| Inference settlement | `request_id` (reservation compare-and-set, `usage_records` primary key and ledger key `usage:<request_id>`; ADR-17) | Nothing; a request is charged at most once |
+| Top-up credit | Payment intent id plus the unique transaction reference (ledger key `topup:<intent_id>`) | A second claim with the same transaction reference is refused while an earlier claim that is not rejected, cancelled or expired holds it |
+| Approval decisions | The approval id | A second decision on a decided approval is refused |
+| Inbound webhooks (Later) | `(provider, dedupe_key)` | Nothing; duplicates are acknowledged and ignored |
+
+**`Idempotency-Key` rules (Management and Admin `POST`).**
+
+1. The key is an opaque client-generated string (a UUID is recommended). It is scoped to the principal, the
+   organization, the method and the route, so the same key on a different route is a different key.
+2. First use: the request is processed; the record moves from `in_progress` to `completed`.
+3. Repeat with the same key and the same request body, after completion: the original outcome is returned
+   without repeating the side effect. For endpoints on the explicit non-secret allow-list the stored response
+   status and body are replayed.
+4. **Secret-bearing endpoints never store their response.** An endpoint whose response contains a secret (API
+   key creation and rotation, TOTP enrolment, recovery-code generation, and later BYOK credential creation)
+   stores only the type and id of the resource it created. A replay returns 409 `idempotency_replay` with the
+   resource id and without the secret. A client that lost the secret revokes the resource and creates a new one.
+   This keeps plaintext keys and TOTP seeds out of the database.
+5. Repeat while the first request is still in progress, or with the same key and a different request body: the
+   request is refused with a conflict and nothing is executed. The problem codes for these two cases are fixed
+   in the OpenAPI files (proposal: `idempotency_in_progress` and `idempotency_key_reused`).
+6. Keys expire (the retention period is configuration; proposal: 24 hours). After expiry a key may be reused.
+7. Which endpoints replay a stored body is declared per operation in the OpenAPI files. The allow-list contains
+   only responses that hold no secret; the endpoint tables in sections 4 and 5 show the intended behaviour.
+8. `GET`, `PATCH`, `PUT` and `DELETE` requests do not use the header: reads are safe, and the writes are
+   defined so that repeating them yields the same state.
+
+**The Inference API has no idempotency key in the first release.** BDRouter does not deduplicate client retries
+of inference calls: a retried request is a new request with its own hold and its own charge. Inference
+`Idempotency-Key` is Later. Section 3.12 explains what this means for SDK users.
+
+### 2.8 Error formats
+
+| Surface | Body | Media type |
+|---|---|---|
+| Inference API | `{"error": {"message", "type", "code", "param"}}` (section 3.9) | `application/json` |
+| Management API | RFC 9457 problem details with BDRouter extension members (section 4.2) | `application/problem+json` |
+| Admin API | Same as the Management API (section 5.1) | `application/problem+json` |
+
+On every surface error messages are authored by Core. Text produced by the gateway or by an AI provider is never
+relayed verbatim (ADR-13), because it can contain platform account details, key fragments or internal names.
+
+### 2.9 Authentication at a glance
+
+| Surface | Credential | Not accepted |
+|---|---|---|
+| Inference API | BDRouter API key as a Bearer token (section 3.1) | Session cookies |
+| Management API | Customer session cookie, plus a CSRF header on state-changing requests (section 4.1) | API keys. The scope vocabulary of API keys (`inference`, `models.read`) contains no management scope. |
+| Admin API | Staff session cookie with a completed TOTP step, plus a CSRF header on state-changing requests (section 5.1) | Customer sessions and API keys. Staff identity is separate from customer identity (ADR-31). |
+
+The controls behind these credentials (hashing, throttling, cookie attributes, session rotation, secret
+handling) are owned by [SECURITY.md](./SECURITY.md).
+
+---
+
+## 3. Inference API
+
+The Inference API is OpenAI-compatible: an application that already uses an OpenAI SDK for chat completions or
+embeddings changes its base URL to `{INFERENCE_BASE_URL}/v1` and its API key to a BDRouter key. Compatibility is
+deliberate but not total; section 3.12 lists every difference.
+
+Behind each billable call Core runs the lifecycle that [ARCHITECTURE.md](./ARCHITECTURE.md) owns: authenticate,
+rate-limit, validate against the allow-list, resolve the model to its single active route, compute a price and
+an output cap, place a hold on the wallet, dispatch one upstream call through the gateway, relay the re-encoded
+response, and settle the actual charge (ADR-08: reserve, dispatch, settle). This section describes only what a
+client can observe.
+
+### 3.1 Authentication and key format
+
+Every request carries a BDRouter API key:
+
+```
+authorization: Bearer bdr_live_<key_prefix>_<secret><checksum>
+```
+
+| Part | Description |
+|---|---|
+| `bdr_live_` | Fixed prefix. There is no `test` environment in the first release. |
+| `<key_prefix>` | 12 characters; the public lookup id of the key. |
+| `<secret>` | 256 bits of randomness, encoded as text. |
+| `<checksum>` | 6 characters. A malformed key is rejected before any lookup, and secret scanners can match the pattern. |
+
+Rules:
+
+- The full key is shown exactly once, when it is created or rotated in the Management API (section 4.6). Core
+  stores only a keyed hash of the secret, together with the key prefix and the last four characters.
+- A BDRouter key never starts with `sk-bf-`. That prefix belongs to the gateway's own virtual keys (BF-30,
+  Verified (tag)), which are internal routing profiles and are never issued to customers (ADR-06).
+- Scopes: `inference` is required for `POST /v1/chat/completions` and `POST /v1/embeddings`; `models.read` is
+  required for `GET /v1/models` and `GET /v1/models/{model...}`. Whether `inference` implies `models.read` is
+  open (API-Q2); the console is expected to grant both by default.
+- Checks performed on every request: key well-formed (checksum), key known, secret matches, key status
+  `active`, not expired, scope, client IP inside the key's `allowed_ips` when that list is set, organization
+  status. Failures map to 401 `invalid_api_key` or to a 403 code; an organization whose available balance is
+  zero or negative is refused at this step with 402 `insufficient_balance` (section 3.9). That early refusal
+  comes from a cached flag that can only refuse early, never admit; the reserve statement stays the authority.
+  The early refusal applies only while the wallet is `active`; for a frozen or closed wallet the answer is 403
+  `wallet_inactive`, whatever the balance (section 3.9.3). The response for an unknown key and for a wrong
+  secret is identical.
+- **Revocation latency.** Authentication results are cached for at most 30 seconds (ADR-18) and the cache is
+  invalidated on revocation. A revoked key therefore stops working at once in the normal case and within 30
+  seconds in the worst case. This bound is part of the public contract.
+- Only the `authorization` header is read. No other customer header changes behaviour, and no customer header is
+  forwarded upstream (ADR-13).
+- The Inference API is designed for server-to-server use. Whether browsers may call it cross-origin is open
+  (API-Q1); an API key must never be embedded in browser or mobile application code.
+
+### 3.2 Endpoints
+
+| Method and path | Purpose | Billable | Scope |
+|---|---|---|---|
+| `POST /v1/chat/completions` | Chat completion, streaming or non-streaming | Yes | `inference` |
+| `POST /v1/embeddings` | Text embeddings | Yes | `inference` |
+| `GET /v1/models` | List the models this key may use | No | `models.read` |
+| `GET /v1/models/{model...}` | Retrieve one model by slug | No | `models.read` |
+
+### 3.3 `POST /v1/chat/completions`: parameter handling
+
+Core validates the body against a positive allow-list and builds the upstream body from its own typed
+representation; the customer's JSON is never copied through (ADR-13). The governing rule is that a field is
+accepted only when its cost effect is represented in the price book and in the hold: anything a provider bills
+on another dimension is either excluded by this allow-list or the model is not listed.
+
+| Handling | Parameters |
+|---|---|
+| **Forwarded** | `model`, `messages` (text parts; image parts only as `data:` URIs and only when the model has the vision capability), `stream`, `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `response_format` (`json_object` or `json_schema`, when the model is capable), `tools` (type `function` only), `tool_choice`, `parallel_tool_calls`, `reasoning_effort` (when the model is capable) |
+| **Normalised by Core** | `max_tokens` and `max_completion_tokens` become one effective output cap that is sent upstream as `max_completion_tokens` (section 3.4). `stream_options.include_usage` is recorded and controls whether Core emits the usage chunk to the client; the gateway always collects usage (section 3.6). |
+| **Rejected with 400 `unsupported_parameter`** | `n` greater than 1, `service_tier`, `store`, `audio`, `modalities` other than `["text"]`, non-function tools, `web_search_options`, `prediction`, `prompt_cache_retention`, `fallbacks`, http(s) content URLs, and any unknown field |
+| **Dropped silently** | `user`, `safety_identifier`, `metadata` |
+
+Notes on the table:
+
+- **`model`** is a BDRouter model slug (section 2.2). Core resolves it to the single active route of that model
+  and always sends an explicit provider and model upstream, with no fallback list (ADR-14). The first release
+  has exactly one active route per model.
+- **Capabilities.** Each model declares capabilities (streaming, tools, vision, JSON mode, reasoning, prompt
+  caching) in the catalog. A request that uses a capability the model lacks is rejected with 400
+  `unsupported_parameter`, with `param` naming the field.
+- **`n`** must be absent or 1. More than one choice would multiply output beyond the hold.
+- **Image content.** Only `data:` URIs are accepted, and only for vision-capable models. An `http://` or
+  `https://` content URL is rejected because the gateway can fetch customer-supplied URLs from its own network
+  position (BF-66, Verified (main; identifier present at tag)), which would be a server-side request forgery
+  surface and would make request cost independent of request size. The size of inline images counts towards the
+  request body limit, and each image is priced into the hold at a worst-case token count.
+- **`fallbacks`** is a gateway body field that makes the gateway try other providers (BF-47, BF-55; presence of
+  the field Verified (main; identifier present at tag)). It is rejected so that a customer cannot steer routing.
+- **`service_tier`, `web_search_options`, `audio`, `prediction`, `prompt_cache_retention`, non-function tools**
+  change what the provider bills in ways the five price dimensions of the first release (input, output, cached
+  read, cached write, per request) cannot express.
+- **`store`** would create provider-side stored state, which BDRouter does not offer (ADR-06).
+- **`user`, `safety_identifier`, `metadata`** are accepted so that existing client code keeps working, but they
+  are not sent to the provider and not stored. They are the only fields that are ignored rather than rejected.
+- **`stream_options`** accepts only the member `include_usage`.
+- **Unknown fields** at any level of the body that Core models are rejected. This includes provider-specific
+  extras that some SDKs let callers add to the body.
+
+### 3.4 Output cap and `x-bdrouter-max-output-tokens`
+
+Every chat request runs under one hard output cap, because the hold placed on the wallet is computed from it
+(ADR-08).
+
+| Rule | Detail |
+|---|---|
+| Inputs | `max_tokens` and `max_completion_tokens` are both accepted. If both are present the smaller value applies. |
+| Effective cap | The minimum of: the customer's value (if any), the model's maximum output tokens, and the platform-wide cap (a system setting). |
+| No customer value | The model's `default_output_cap` is used in place of the customer value. The initial recommendation is 4,096 tokens; it is set per model by staff. |
+| What is sent upstream | Exactly one field, `max_completion_tokens`, carrying the effective cap. |
+| What the client is told | The response header `x-bdrouter-max-output-tokens: <effective cap>` on every chat completion response for which a cap was computed. |
+| Clamping | A customer value above the model or platform maximum is lowered to that maximum without an error; the header shows the result. |
+| No automatic lowering for affordability | Core never reduces the cap to fit the wallet. If the hold for the effective cap is not affordable, the request fails with 402 `insufficient_balance`, and the message states the required and the available amount. |
+| Reasoning tokens | Counted as output tokens and billed at the output rate (BF-41, Verified (main; identifier present at tag)). |
+
+Why this matters to clients: a client that sets no limit gets the model's default cap, not the model's maximum,
+and a long answer can end with `finish_reason: "length"`. Clients that need long outputs set `max_tokens` or
+`max_completion_tokens` explicitly; clients with small balances set a small value so that the hold is small.
+
+The cap is enforceable only if it reaches the provider unchanged. The gateway's compatibility plugin can drop or
+rewrite parameters, including `max_completion_tokens` (BF-63, Verified (tag) by reading, not executed), so the
+gateway is deployed with every compatibility flag off, Core treats a reported drop or conversion as a gateway
+fault, and a model can be listed only after its cap has been verified against the real provider (contract tests
+CT-20 and CT-17). Details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+### 3.5 Request and response example (non-streaming)
+
+Request (illustrative; the model slug is an example, not a commitment to a launch model):
+
+```http
+POST /v1/chat/completions HTTP/1.1
+host: {INFERENCE_BASE_URL}
+authorization: Bearer bdr_live_<key_prefix>_<secret><checksum>
+content-type: application/json
+
+{
+  "model": "openai/gpt-4o",
+  "messages": [
+    {"role": "user", "content": "Say hello in Bangla."}
+  ],
+  "max_tokens": 256
+}
+```
+
+Response (illustrative):
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+x-request-id: <request_id>
+x-bdrouter-max-output-tokens: 256
+x-ratelimit-limit-requests: <n>
+x-ratelimit-remaining-requests: <n>
+x-ratelimit-reset-requests: <value>
+
+{
+  "id": "chatcmpl-<request_id>",
+  "object": "chat.completion",
+  "created": 1797724800,
+  "model": "openai/gpt-4o",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "<assistant text>"},
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 9,
+    "total_tokens": 21
+  }
+}
+```
+
+Response body rules:
+
+| Field | Rule |
+|---|---|
+| `id` | Generated by Core and derived from `request_id`. It is not the provider's id. The exact format is fixed in the OpenAPI file. |
+| `model` | Always the public model slug the client asked for, never the provider's internal model id. |
+| `choices` | One element (`n` is 1). `message` may contain `content`, `tool_calls` and a refusal, as the model produced them. `finish_reason` is passed through, including `length`, `tool_calls` and `content_filter`. |
+| `usage` | OpenAI-shaped: `prompt_tokens`, `completion_tokens`, `total_tokens`, and the detail objects `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens` when the provider reports them. `prompt_tokens` is gross: it includes tokens read from and written to the provider's prompt cache (BF-41, Verified (main; identifier present at tag)). `completion_tokens` includes reasoning tokens. |
+| Not present | No cost field, no `usage.cost`, no gateway `extra_fields`, no provider-specific blocks, no `service_tier`. The gateway does not return its computed cost to callers in any case (BF-40, Verified (main; identifier present at tag)), and BDRouter prices every request itself (ADR-07). |
+
+The inline `usage` object is informative. The authoritative record of what was counted and charged is the
+request record in the Management API (`GET /orgs/{org_id}/requests/{id}`, section 4.9), looked up with the
+`x-request-id` value. Whether cache-write tokens are exposed inline as an additional detail field is open
+(API-Q3).
+
+### 3.6 Streaming
+
+A request with `"stream": true` is answered with `content-type: text/event-stream`. Core parses the gateway's
+stream with a specification-compliant parser, decodes each chunk into its own typed representation and
+re-encodes it. Gateway bytes are never forwarded (ADR-04).
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant E as bdrouter edge
+  participant G as Gateway
+  C->>E: POST chat completions with stream true
+  E->>E: authenticate, limit, validate, price, place hold
+  E->>G: one upstream call with one output cap
+  G-->>E: content chunks and heartbeat comments
+  E-->>C: re-encoded content chunks only
+  G-->>E: final chunk carrying usage
+  E-->>C: usage chunk, only if the client asked for it
+  E-->>C: DONE terminator
+  E->>E: settle the charge and release the rest of the hold
+```
+
+| Aspect | Behaviour |
+|---|---|
+| Framing | Core emits only `data:` lines, each followed by a blank line. It emits no `event:`, `id:` or `retry:` fields. |
+| Chunk shape | Each event is an OpenAI-shaped `chat.completion.chunk` object: `id`, `object`, `created`, `model` (the public slug), and `choices` with one element holding `index`, `delta` and `finish_reason`. The `id` is the same for every chunk of one response. |
+| Heartbeat comments | Not forwarded. The gateway's native streams carry a `: heartbeat` comment line about once per second (BF-42, Verified (tag)); Core's parser drops comment lines. Whether Core emits keep-alive comments of its own is open (API-Q4). |
+| Usage chunk | The gateway always collects usage: for OpenAI-wire providers it forces usage reporting upstream and emits one final synthetic chunk carrying `usage` (BF-42, Verified (tag)); for other provider families this behaviour is Unverified and is covered per launch model by CT-17. Core captures that chunk for billing. If the client sent `stream_options.include_usage: true`, Core emits one final chunk with `"choices": []` and the `usage` object; otherwise the chunk is not sent to the client. |
+| Terminator | A normally completed stream ends with `data: [DONE]`. |
+| Mid-stream failure | Core emits exactly one event `data: {"error": {...}}` using the error object of section 3.9, authored by Core, and closes the connection without `[DONE]`. The HTTP status was already 200 at that point. |
+| Failure before the response starts | Returned as an ordinary JSON error with its HTTP status (section 3.9), not as a stream. |
+| Headers | `x-request-id`, `x-bdrouter-max-output-tokens` and the rate-limit headers are sent with the response headers, before the first chunk. |
+
+Illustrative stream, for a client that asked for usage:
+
+```
+data: {"id":"chatcmpl-<request_id>","object":"chat.completion.chunk","created":1797724800,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"<text>"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-<request_id>","object":"chat.completion.chunk","created":1797724800,"model":"openai/gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-<request_id>","object":"chat.completion.chunk","created":1797724800,"model":"openai/gpt-4o","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":9,"total_tokens":21}}
+
+data: [DONE]
+```
+
+Illustrative mid-stream failure (the stream then closes; there is no `[DONE]`):
+
+```
+data: {"error":{"message":"The upstream provider ended the response unexpectedly. Request id: <request_id>.","type":"upstream_error","code":"upstream_error","param":null}}
+```
+
+Client guidance:
+
+- A stream that ends without `[DONE]` is incomplete, whether or not an error event was received.
+- A client must tolerate a final chunk whose `choices` array is empty.
+- Whether a failed stream is charged depends on the cause and is defined by the charging policy in
+  [BILLING_DESIGN.md](./BILLING_DESIGN.md) (recommended defaults, to be confirmed by the owner, OD-03). In short:
+  a stream truncated by the provider is not charged in the first release; a stream ended by a gateway timeout
+  for which the gateway reports billed usage is charged for that usage, and the usage record is flagged when
+  that usage is an estimate.
+- A stream that completes normally but whose provider reported no usage is settled after the response has ended,
+  from gateway evidence or a flagged estimate. Only models whose usage reporting has been verified can be listed,
+  so this is an exceptional path. What the inline usage shows in that case is open (API-Q5).
+
+### 3.7 Client disconnects and client retries
+
+**Closing the connection does not stop billing.** BDRouter's default is to drain (ADR-16): when the client goes
+away, Core keeps the upstream call open until it completes, so that the charge is based on exact,
+provider-reported usage instead of an estimate.
+
+| Situation | What Core does | What is charged |
+|---|---|---|
+| Non-streaming request; client disconnects at any time | Always drains: the upstream call runs to completion, bounded by the output cap and the maximum request duration | The exact usage of the completed call |
+| Streaming request; client disconnects before the first output chunk | Always drains | The exact usage of the completed call |
+| Streaming request; client disconnects after the first chunk; model policy `drain` (the default) | Keeps reading the upstream stream to its end | The exact usage of the completed call, including output the client did not receive, bounded by the output cap |
+| Streaming request; client disconnects after the first chunk; model policy `cancel` (an explicit per-model opt-in) | Closes the upstream call | Gateway evidence if available, otherwise Core's own estimate; never more than the hold as reduced at the moment of cancellation; the usage record is flagged as estimated |
+
+Further points:
+
+- `cancel` can be enabled for a model only when the provider's billing behaviour on cancellation has been
+  verified as partial or none; while it is unknown, the model drains. The gateway itself detects a caller
+  disconnect and by default cancels the upstream call (BF-46, Verified (tag)); Core, as the gateway's only
+  caller, decides the outcome by keeping or closing its own connection.
+- The request record shows the outcome `client_cancelled` in both cases.
+- The trade-off (drain bills output that was not delivered, exactly and within the cap; cancel bills an
+  estimate) is an owner decision, OD-02 (disconnect policy: drain as the recommended default versus cancel per
+  model). The complete rules, including the hierarchy of usage sources (ADR-15), are in
+  [BILLING_DESIGN.md](./BILLING_DESIGN.md).
+- Practical advice for customers: set an explicit output limit. The cap bounds what a disconnected request can
+  cost.
+
+**Client retries are new requests.** The first release has no inference idempotency key (section 2.7). If a
+client times out locally and sends the request again while the first one is still being drained, both requests
+are executed and both are charged. SDKs that retry automatically on timeouts, 429 and 5xx responses should be
+configured with this in mind (section 3.12).
+
+### 3.8 Embeddings and model listing
+
+#### 3.8.1 `POST /v1/embeddings`
+
+| Parameter | Handling |
+|---|---|
+| `model` | Required. The slug of a model whose modality is `embedding`. |
+| `input` | Required. A string or an array of strings. Token-array input (arrays of integers) is rejected with a 400 error. |
+| `encoding_format` | `float` or `base64`. |
+| `dimensions` | Accepted when the model supports it; otherwise 400 `unsupported_parameter`. |
+| `user` | Treated as in chat completions: accepted and not forwarded. To be confirmed in the OpenAPI file (API-Q6). |
+| Any other field | 400 `unsupported_parameter`. |
+
+Behaviour:
+
+- The maximum number of input items and the maximum total bytes per request are configuration (section 3.11).
+- There is no output cap and no `x-bdrouter-max-output-tokens` header. The hold is computed from the estimated
+  input only.
+- The request is never streamed, so a client disconnect is always drained (section 3.7).
+- The gateway's embeddings route exists (BF-51, Verified (main; identifier present at tag)); the exact usage
+  shape and error envelope it returns are the subject of contract test CT-18 and are not yet confirmed.
+
+Illustrative response:
+
+```json
+{
+  "object": "list",
+  "data": [
+    {"object": "embedding", "index": 0, "embedding": [0.0123, -0.0456]}
+  ],
+  "model": "<embedding model slug>",
+  "usage": {"prompt_tokens": 8, "total_tokens": 8}
+}
+```
+
+#### 3.8.2 `GET /v1/models`
+
+Returns the models this key may use, from Core's own catalog. The gateway's model list is never consulted.
+
+```json
+{
+  "object": "list",
+  "data": [
+    {"id": "openai/gpt-4o", "object": "model", "created": 1797724800, "owned_by": "<label>"}
+  ]
+}
+```
+
+| Aspect | Rule |
+|---|---|
+| Content | Models with status `active`, filtered by the key's `allowed_models` list when that list is set |
+| `id` | The model slug |
+| `created` | Unix seconds; taken from the catalog |
+| `owned_by` | A label authored by Core from the catalog. Its exact source is fixed in the OpenAPI file. |
+| Pagination | None; the full list is returned |
+| Richer data | Prices, capabilities and context sizes are not part of this OpenAI-shaped response. They are published by the public catalog endpoints of the Management API (section 4.10). |
+
+#### 3.8.3 `GET /v1/models/{model...}`
+
+Returns one model object in the shape above. The path parameter is the slug and may contain a slash, written
+either literally or as `%2F` (section 2.2). A slug that does not exist, is not active, or is not usable by this
+key is answered with 404 `model_not_found`, so that the endpoint reveals nothing beyond what the list shows.
+
+### 3.9 Errors
+
+#### 3.9.1 Error object
+
+```json
+{
+  "error": {
+    "message": "Insufficient balance: this request needs a hold of 5.769750 BDT and 2.100000 BDT is available.",
+    "type": "insufficient_balance",
+    "code": "insufficient_balance",
+    "param": null
+  }
+}
+```
+
+(The amounts are ILLUSTRATIVE.) Every error response carries `x-request-id`. `message` is written by Core for
+humans and may change; clients branch on the HTTP status and on `code`. `param` names the offending request
+field when there is one, otherwise it is `null`.
+
+The message is for humans and is the only place an amount is rendered as a decimal. Whether a 402 also carries
+machine-readable amounts (proposal: the response headers `x-bdrouter-required-micros`,
+`x-bdrouter-available-micros` and `x-bdrouter-currency`, which would be added to the table of section 3.10) is
+open and fixed in the OpenAPI file (API-Q25).
+
+#### 3.9.2 Error table
+
+| HTTP | `type` | `code` | Retryable |
+|---|---|---|---|
+| 400 | `invalid_request_error` | `invalid_request`, `unsupported_parameter`, `context_length_exceeded`, `content_filter` | No |
+| 401 | `authentication_error` | `invalid_api_key` | No |
+| 402 | `insufficient_balance` | `insufficient_balance` | No (top up first) |
+| 403 | `permission_error` | `permission_denied`, `account_suspended`, `model_not_allowed`, `wallet_inactive` | No |
+| 404 | `not_found_error` | `model_not_found` | No |
+| 413 | `invalid_request_error` | `request_too_large` | No |
+| 429 | `rate_limit_error` | `rate_limit_exceeded`, `concurrency_limit_exceeded` | Yes, after `retry-after` |
+| 500 | `api_error` | `internal_error` | Yes |
+| 502 | `upstream_error` | `upstream_error` | Yes |
+| 503 | `api_error` | `service_unavailable`, `pricing_unavailable`, `model_unavailable` | Yes, after `retry-after` |
+| 504 | `upstream_error` | `upstream_timeout` | Yes |
+
+**402 is a deliberate deviation from OpenAI.** OpenAI answers an exhausted account with 429
+`insufficient_quota`. BDRouter answers 402 `insufficient_balance` so that SDKs which retry 429 automatically do
+not loop on a condition that only a top-up can fix.
+
+#### 3.9.3 When each error occurs
+
+| Situation | Response | Stored as a request record |
+|---|---|---|
+| Drain mode is on (planned gateway restart, section 5.19) | 503 `service_unavailable` with `retry-after` | No |
+| Key malformed, unknown, wrong secret, revoked or expired | 401 `invalid_api_key` | No |
+| Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied` | No |
+| Organization suspended | 403 `account_suspended` | No |
+| Model is not in the key's `allowed_models` | 403 `model_not_allowed` | No |
+| Model slug unknown | 404 `model_not_found` | No |
+| Model exists but cannot be served now (no active route) | 503 `model_unavailable` | No |
+| Body is not valid JSON, a required field is missing, or a value is out of range | 400 `invalid_request` | No |
+| A rejected or unknown parameter, or a capability the model lacks | 400 `unsupported_parameter` | No |
+| Body larger than the limit | 413 `request_too_large` | No |
+| Per-IP, per-key or per-organization rate limit | 429 `rate_limit_exceeded` with `retry-after` | No |
+| Per-organization concurrent request limit | 429 `concurrency_limit_exceeded` with `retry-after` | No |
+| No valid price or exchange rate, or the exchange rate is older than the configured maximum age | 503 `pricing_unavailable` | No |
+| The hold is not affordable, or the organization is blocked because its available balance is zero or negative, and the wallet is active | 402 `insufficient_balance` | No |
+| The wallet is frozen or closed, whatever its balance | 403 `wallet_inactive`; refused before a hold is placed; not retryable. The admission update returns zero rows both for a shortage and for an inactive wallet; after a zero-row result Core reads the wallet status and answers 402 `insufficient_balance` for an active wallet and 403 `wallet_inactive` otherwise. Wallet status takes precedence over the balance block: the cached entry used at authentication carries the wallet status, so a frozen or closed wallet with a zero or negative balance is answered with 403, not 402. Cached values can only refuse early, never admit: within the cache bound of at most 30 seconds (section 3.1) a wallet that was just frozen may still be answered 402 at authentication, or pass on to the reserve statement, which refuses it. | No |
+| The gateway cannot be reached, or fails before any upstream work | 502 or 503; hold released | Yes |
+| The gateway refuses by its own policy, or the platform's provider credential or quota fails | 503 `service_unavailable`; hold released; staff alerted. These are platform faults and are never relayed verbatim. | Yes |
+| The provider rejects the request as invalid, too long, or filtered | 400 `invalid_request`, `context_length_exceeded` or `content_filter`; hold released | Yes |
+| The provider rate-limits or fails with no usage | 429 `rate_limit_exceeded` or 502 `upstream_error`; hold released | Yes |
+| The gateway's deadline or idle timeout ends a stream | Mid-stream error event (504 `upstream_timeout` if nothing was sent yet); the usage the gateway reports as billed (BF-43, Verified (tag) for the field) is charged, flagged if estimated | Yes |
+| The gateway's timeout fires on a non-streaming request | 504 `upstream_timeout`; the gateway records no usage (BF-46, Verified (tag)); hold released, not charged | Yes |
+| Core's own backstop timeout fires | 504 `upstream_timeout`; charged later only if gateway evidence carries provider-reported usage; never charged from an estimate; otherwise the hold is released and nothing is charged | Yes |
+| Unexpected failure inside Core | 500 `internal_error` | Depends on where it failed |
+
+Requests rejected before a hold is placed (the rows marked "No") are not stored individually. They are counted
+per hour, organization, key and error code, and those counts are shown by the usage endpoint (section 4.9). The
+split between 502 and 503 for gateway faults (API-Q20) and the status of a model whose route was disabled
+automatically (API-Q19) are fixed in the OpenAPI file.
+
+**Message rule.** Customer-visible messages are composed by Core from the fault domain, the status and the code.
+The gateway classifies its errors by fault domain (caller, policy, provider, gateway; BF-43, Verified (tag) for
+the vocabulary), and Core's adapter maps that classification onto the table above. Provider and gateway text is
+kept in restricted logs and is not shown to customers.
+
+**Charging and errors.** The principle, owned by [BILLING_DESIGN.md](./BILLING_DESIGN.md): BDRouter charges for
+provider-reported or evidenced usage of a request that the platform dispatched correctly, and never charges for
+platform, gateway or policy faults. A content-filter outcome that the provider reports together with usage (a
+200 response whose `finish_reason` is `content_filter`) is charged for that usage. An estimate is charged in
+three cases only: a termination the customer initiated (section 3.7), a successful response for which no usage
+was reported (section 3.6), and a stream ended by a gateway timeout whose reported billed usage is marked
+estimated. After a Core backstop timeout or a Core crash, a request is charged only from provider-reported
+usage found in gateway evidence; otherwise the hold is released or expires and BDRouter absorbs the cost. Each
+row of the charging policy is to be confirmed by the owner (OD-03).
+
+### 3.10 Response headers and rate-limit headers
+
+| Header | On which responses | Meaning |
+|---|---|---|
+| `x-request-id` | All | Core's `request_id` |
+| `x-bdrouter-max-output-tokens` | Chat completions for which a cap was computed | The effective output cap (section 3.4) |
+| `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Authenticated responses | Request-rate limit, remaining requests in the current window, and when the window resets |
+| `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens` | Authenticated responses | The same for the token-rate limit |
+| `retry-after` | 429 and 503 | Seconds to wait before retrying |
+
+Notes:
+
+- Rate limits exist per key and per organization (section 3.11). Which of the two the headers describe when both
+  apply (the proposal is the one closer to exhaustion) and the format of the `reset` values are fixed in the
+  OpenAPI file (API-Q7).
+- The token-rate limit counts Core's pre-dispatch estimate of the request, not the tokens finally used.
+- No gateway or provider header is ever passed through: `x-bifrost-*` headers (for example the gateway's echo
+  of the request id; BF-44, Verified (tag)), provider rate-limit headers and provider request ids stop at Core
+  (ADR-13).
+- The limits are enforced with counters in Valkey. If Valkey is unavailable, Core falls back to a conservative
+  in-process limiter; limits may then be stricter and the header values approximate. Money safety never depends
+  on Valkey (ADR-18).
+
+### 3.11 Limits
+
+Phase 0 fixes which limits exist and where they are configured. It fixes no numeric values except where stated;
+target scale is an owner decision (OD-15).
+
+| Limit | Where it is set | When exceeded |
+|---|---|---|
+| Request body size | Core configuration; the gateway's own body limit is set to match | 413 `request_too_large` |
+| Pre-authentication rate per client IP | Core configuration | 429 `rate_limit_exceeded` |
+| Requests per minute and tokens per minute, per key | The key's `rpm_limit` and `tpm_limit` (optional) | 429 `rate_limit_exceeded` |
+| Requests per minute and tokens per minute, per organization | Organization limits, set by staff | 429 `rate_limit_exceeded` |
+| Concurrent requests per organization | Organization limits, set by staff | 429 `concurrency_limit_exceeded` |
+| Output tokens per request | The effective cap of section 3.4; the default cap is initially recommended at 4,096 | Output stops at the cap (`finish_reason: "length"`) |
+| Platform-wide output cap | System setting `platform_output_cap` | Customer value clamped |
+| Choices per request | Fixed at 1 | 400 `unsupported_parameter` |
+| Inline images | Only `data:` URIs; count and size limits are Core configuration | 400 or 413 |
+| Embedding inputs | Maximum items and maximum bytes are Core configuration | 400 or 413 |
+| Request duration | System setting `max_request_duration`; the gateway's own request timeout is configured to fire first | 504 `upstream_timeout` |
+| Stream idle time | The gateway's stream idle timeout is configured to fire before Core's | Mid-stream error event |
+| Spend per key | Not in the first release (Later) | — |
+
+For orientation, the gateway's defaults, which BDRouter overrides with explicit values, are a provider request
+timeout of 300 seconds and a stream idle timeout of 120 seconds; the request timeout does not bound the total
+duration of a stream (BF-65, Verified (tag)).
+
+### 3.12 Compatibility notes for OpenAI SDK users
+
+What works unchanged: pointing an OpenAI SDK at `{INFERENCE_BASE_URL}/v1` with a BDRouter key and calling chat
+completions (streaming or not), embeddings, and model list and retrieve.
+
+What differs:
+
+| Topic | OpenAI behaviour clients may expect | BDRouter behaviour |
+|---|---|---|
+| Model names | Bare model ids | Slugs that contain a slash, in the style `openai/gpt-4o` |
+| Empty balance | 429 `insufficient_quota` | 402 `insufficient_balance`; not retryable |
+| Output limit not set | The model's own maximum applies | The model's `default_output_cap` applies (initially recommended at 4,096); the applied cap is in `x-bdrouter-max-output-tokens` |
+| Output limit above the model maximum | — | Clamped without error; see the header |
+| `max_tokens` and `max_completion_tokens` | Either, depending on the model | Both accepted; the smaller applies |
+| `n` | Several choices possible | Must be absent or 1 |
+| Image input | `https` URLs or `data:` URIs | `data:` URIs only |
+| `service_tier`, `store`, `audio`, non-text `modalities`, built-in tools, `web_search_options`, `prediction`, `prompt_cache_retention` | Supported on some models | Rejected with 400 `unsupported_parameter` |
+| `user`, `safety_identifier`, `metadata` | Sent to and used by the provider | Accepted, not forwarded, not stored |
+| Extra body fields | — | Rejected with 400 `unsupported_parameter` |
+| Response `id` and `model` | Provider values | Core-generated id; the public slug |
+| `system_fingerprint`, `service_tier` in responses | May be present | Not emitted in the first release |
+| Cost in the response | Not present | Not present either; charges are read from the Management API by request id |
+| Streaming keep-alive | — | Gateway heartbeat comments are not forwarded |
+| Streaming errors | — | One `data: {"error": ...}` event, then the stream closes without `[DONE]` |
+| Request id | Provider's `x-request-id` | BDRouter's own `x-request-id`; a client-supplied value is ignored |
+| Idempotency | — | None for inference in the first release; a retry is a new, separately charged request |
+| Closing the connection | — | Does not stop billing (section 3.7) |
+| Automatic SDK retries | Retried transparently | Each retry is a new request. 429 and 503 carry `retry-after`. Consider lowering the SDK's retry count for long non-streaming calls. |
+| Provider-side stored state | Files, batches, stored responses | Not offered |
+
+### 3.13 What is not offered and what is Later
+
+| Feature | Status | Reason |
+|---|---|---|
+| `/v1/responses`, `/v1/completions` | Later | Scope of the first release |
+| Image and audio endpoints | Later | Their billing dimensions are outside the first price book |
+| Anthropic-compatible `/v1/messages` | Later | Scope |
+| Inference `Idempotency-Key` | Later | Scope |
+| Cross-provider fallback chains authored by Core | Later | ADR-14; the first release makes one upstream call on one route |
+| Bring your own provider key (BYOK) | Later, and only if the owner decides to offer it (OD-08) | ADR-23. A credential problem will surface as 400 `byok_credential_error`. |
+| Semantic caching | Not in the first release | ADR-24. The gateway's semantic cache needs a vector store and does not work with plain Valkey (BF-59, Verified (main; identifier present at tag)). |
+| Files, batches, stored responses, realtime, asynchronous jobs | Not offered | All customers share one gateway routing profile, so the gateway provides no tenant isolation for these stateful objects (ADR-06). The gateway scopes such objects to the virtual key that created them (BF-34, Verified (main); at the release tag the scoping covers files, batches, videos, containers, container files, cached contents and live sessions). |
+| Passthrough to provider-native routes | Not offered | It would bypass the allow-list and the price book. The gateway's passthrough routes are disabled in its configuration (BF-71, Verified (tag)). |
+| `/v1/moderations` | Not offered | The gateway has no such route (BF-51; Not supported, read on main with the identifier checked at the tag). |
+
+### 3.14 Gateway facts this contract relies on
+
+The public contract above is Core's own, but several of its rules exist because of how the gateway behaves. They
+are collected here with their verification labels. None has been executed yet; the listed contract tests must
+pass against the pinned image before implementation relies on them.
+
+| Fact | Statement | Label | Consequence in this specification | Contract test |
+|---|---|---|---|---|
+| BF-40 | The gateway does not return its computed cost to the caller. | Verified (main; identifier present at tag) | Core prices every request itself; no cost field in responses | CT-04, CT-23 |
+| BF-41 | Usage tokens are returned inline; `prompt_tokens` is gross; reasoning tokens are inside output. | Verified (main; identifier present at tag) | Usage rules of sections 3.4 and 3.5 | CT-04, CT-17 |
+| BF-42 | For OpenAI-wire providers the gateway forces usage reporting on streams and emits a final usage chunk; streams carry heartbeat comments; chat streams end with `[DONE]`, which is suppressed after an error chunk. | Verified (tag) for OpenAI-wire providers; other provider families Unverified | Streaming rules of section 3.6 | CT-05, CT-06, CT-17 |
+| BF-43 | Errors carry a fault-domain classification; gateway-ended streams can carry billed usage. | Verified (tag) | Error mapping of section 3.9 | CT-06, CT-09 |
+| BF-44 | A caller-supplied `x-request-id` becomes the gateway's request id and log key; duplicates are dropped silently. | Verified (tag) | Core generates every upstream id; client ids are ignored | CT-10 |
+| BF-46 | The gateway detects a caller disconnect and by default cancels the upstream call. | Verified (tag) | Drain-by-default rules of section 3.7 | CT-08, CT-19 |
+| BF-51 | The gateway serves chat completions and embeddings natively; it has no moderations route. | Verified (main; identifier present at tag) | Endpoint scope | CT-04, CT-18 |
+| BF-55 | Caller-controlled headers and the body field `fallbacks` change gateway behaviour. | Verified (main; identifier present at tag) | No customer header is forwarded; `fallbacks` is rejected | CT-11, CT-24 |
+| BF-63 | The compatibility plugin can drop or rewrite parameters, including the output cap, and convert request types. | Verified (tag), by reading | Compatibility flags off; cap verification before listing | CT-20 |
+| BF-65 | Default request timeout 300 s, stream idle timeout 120 s; the request timeout does not bound a stream. | Verified (tag) | Explicit timeouts; limits of section 3.11 | CT-26 |
+| BF-66 | The gateway can fetch customer-supplied content URLs server-side. | Verified (main; identifier present at tag) | `data:` URIs only | None dedicated; the rule is enforced and tested in Core |
+
+---
+
+## 4. Management API
+
+Base: `{MANAGEMENT_API_BASE_URL}/api/v1`. All paths in this section are relative to that base. The Management
+API is what the customer console (`apps/web`) calls. It is a browser-session API: it is not designed for
+server-to-server automation in the first release and does not accept API keys (API-Q22).
+
+### 4.1 Session and CSRF model
+
+| Aspect | Design |
+|---|---|
+| Credential | An opaque session token in a cookie. Core stores only a hash of the token. |
+| Cookie attributes | `HttpOnly`, `Secure`, `SameSite` (`Lax` in the recommended single-origin deployment, ADR-30). The cookie name is configuration and differs from the staff cookie. |
+| CSRF | Every state-changing request (`POST`, `PATCH`, `PUT`, `DELETE`) must carry a CSRF token in a request header. A missing or wrong token is refused with 403. The header name and the way the console obtains the token are fixed in the OpenAPI file; the scheme itself is owned by [SECURITY.md](./SECURITY.md). |
+| Cross-origin use | None in the recommended deployment: console and API share an origin, so no cross-origin resource sharing is configured. |
+| Session lifetime | Sessions expire and can be revoked individually (section 4.4). Session tokens are rotated at login and at any privilege change. |
+| Second factor | TOTP is optional for customers. When a user has a confirmed TOTP factor, password login yields a session that is not yet MFA-verified; until `POST /auth/login/mfa` succeeds, that session can only complete or abandon the login. |
+| Email verification | Whether an unverified email blocks sign-in or sensitive actions is a system setting (`email_verification_required`). No email provider or sender domain is chosen (OD-12); in development, mail goes to a local catcher. |
+| Enumeration safety | Registration, password-forgot and verification-resend answer identically whether or not the email address is known. |
+| Throttling | Login, password reset and second-factor attempts are throttled. Throttled requests receive 429 with `retry-after`. |
+
+### 4.2 Errors: problem details
+
+Errors follow RFC 9457. BDRouter adds three extension members: `code` (a stable machine-readable string),
+`request_id`, and, for validation errors, `errors` (one entry per invalid field).
+
+Illustrative example:
+
+```json
+{
+  "type": "urn:bdrouter:problem:validation_failed",
+  "title": "The request is not valid.",
+  "status": 422,
+  "detail": "One field failed validation.",
+  "code": "validation_failed",
+  "request_id": "<request_id>",
+  "errors": [
+    {"field": "amount_micros", "message": "Must be a positive integer."}
+  ]
+}
+```
+
+The `type` value identifies the problem class and is not a link that clients should fetch. Its URI scheme is
+fixed in Phase 1; because no domain is assumed, it will not be a web address on a BDRouter domain unless the
+owner later decides so.
+
+One problem code, `idempotency_replay` (section 2.7), is fixed: it is also used by
+[BILLING_DESIGN.md](./BILLING_DESIGN.md) (idempotency map), SECURITY.md and DATABASE_SCHEMA.md. The other codes
+below are proposed here as the vocabulary for the OpenAPI files (API-Q21) and are used in the endpoint tables of
+this section and of section 5.
+
+| HTTP | `code` (proposed unless marked fixed) | Meaning |
+|---|---|---|
+| 400 | `malformed_request` | The body is not valid JSON or a parameter cannot be parsed |
+| 401 | `unauthenticated` | No valid session |
+| 401 | `invalid_credentials` | Wrong email, password, code or token; deliberately unspecific |
+| 403 | `mfa_required` | The session has not completed the second factor |
+| 403 | `csrf_failed` | CSRF token missing or wrong |
+| 403 | `forbidden` | The principal may not perform this action |
+| 403 | `email_not_verified` | The action needs a verified email address |
+| 404 | `not_found` | The resource does not exist or is not visible to the caller |
+| 409 | `conflict` | The request conflicts with the current state (specific codes are named in the tables) |
+| 409 | `idempotency_replay` (fixed) | Replay of a completed secret-bearing request; carries `resource_type` and `resource_id` |
+| 422 | `validation_failed` | A field failed validation; see `errors` |
+| 429 | `rate_limited` | Throttled; see `retry-after` |
+| 500 | `internal_error` | Unexpected failure |
+| 503 | `service_unavailable` | A dependency is unavailable |
+
+### 4.3 Authorization model
+
+| Caller state | May call |
+|---|---|
+| Anonymous | The public catalog (section 4.10); `POST /auth/register`, `/auth/login`, `/auth/verify-email`, `/auth/verify-email/resend`, `/auth/password/forgot`, `/auth/password/reset` |
+| Session awaiting the second factor | `POST /auth/login/mfa`, `POST /auth/logout` |
+| Full session | Everything else under `/auth`, `GET /me`, `GET /orgs`, and the `/orgs/{org_id}/...` endpoints of organizations the user belongs to |
+
+Every `/orgs/{org_id}/...` endpoint checks that the session's user is a member of that organization. In the
+first release the only member role is `owner` and every organization is a personal one, so a member may do
+everything in the tables below. A request for an organization the user does not belong to is answered with 404
+`not_found`, so that the API does not reveal whether the organization exists. Additional roles (admin,
+developer, billing, viewer) arrive with team organizations (Later), together with a role and endpoint
+permission matrix.
+
+In the endpoint tables that follow, the common errors (401 `unauthenticated`, 403 `csrf_failed`, 404
+`not_found`, 422 `validation_failed`, 429 `rate_limited`) apply wherever they can occur and are not repeated;
+the "Errors" column lists only the specific cases.
+
+### 4.4 Auth endpoints
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `POST /auth/register` | Create a user, their personal organization and its wallet; send a verification email | `email`, `password`, `display_name` | 202 with a generic acknowledgement, identical whether or not the email was already registered | Password policy violations (422) | `Idempotency-Key`; stored response replayed |
+| `POST /auth/login` | Start a session | `email`, `password` | 200: `user`, `mfa_required` (boolean); sets the session cookie | 401 `invalid_credentials`; 403 `email_not_verified` when enforcement is on | Not applicable (creates a session each time) |
+| `POST /auth/login/mfa` | Complete login with the second factor | `code` (TOTP) or `recovery_code` | 200: `user`; the session becomes MFA-verified and its token is rotated | 401 `invalid_credentials` | Not applicable |
+| `POST /auth/logout` | Revoke the current session | — | 204; clears the cookie | — | Repeatable |
+| `POST /auth/verify-email` | Confirm an email address | `token` (from the email) | 204 | 401 `invalid_credentials` for an unknown, used or expired token | Repeatable until the token is used |
+| `POST /auth/verify-email/resend` | Send a new verification email | `email` (or none when called with a session) | 202, generic | — | Throttled |
+| `POST /auth/password/forgot` | Send a password-reset email | `email` | 202, generic | — | Throttled |
+| `POST /auth/password/reset` | Set a new password with a reset token | `token`, `new_password` | 204; all existing sessions of the user are revoked | 401 `invalid_credentials` for a bad token; 422 for password policy | Single use of the token |
+| `POST /auth/password/change` | Change the password of the signed-in user | `current_password`, `new_password` | 204; the current session token is rotated and every other session of the user is revoked | 401 `invalid_credentials` | Repeatable |
+| `POST /auth/mfa/totp/enroll` | Begin TOTP enrolment | — | 200: `secret` and `otpauth_uri`, shown once; the factor is unconfirmed | 409 when a confirmed factor already exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+| `POST /auth/mfa/totp/verify` | Confirm the enrolled factor | `code` | 204; the factor is confirmed | 401 `invalid_credentials` | Repeatable |
+| `POST /auth/mfa/recovery-codes` | Generate a new set of recovery codes, invalidating the previous set | Re-authentication fields | 200: `recovery_codes`, shown once | 409 when no confirmed factor exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+| `DELETE /auth/mfa/totp` | Remove the TOTP factor and its recovery codes | Re-authentication fields | 204 | 401 `invalid_credentials` | Repeatable |
+| `GET /auth/sessions` | List the user's active sessions | — | `data[]`: `id`, `ip`, `user_agent`, `created_at`, `last_seen_at`, `expires_at`, `current` (boolean) | — | Read |
+| `DELETE /auth/sessions/{id}` | Revoke one session | — | 204 | — | Repeatable |
+
+Notes:
+
+- Session tokens, password hashes, TOTP secrets (after enrolment) and recovery codes (after generation) are
+  never returned by any endpoint.
+- "Re-authentication fields" means the current password and, when a factor exists, a current code. The exact
+  fields are fixed in the OpenAPI file.
+- Password change and password reset revoke every other session of the user; the rule is owned by
+  [SECURITY.md](./SECURITY.md) (section 4.1).
+- Sign-up by phone number or SMS is not part of the first release unless the owner decides otherwise (OD-12).
+
+### 4.5 Profile, organizations and notification settings
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `GET /me` | The signed-in user and their organizations | — | `user`: `id`, `email`, `email_verified_at`, `display_name`, `status`, `mfa_enabled`, `created_at`; `organizations[]`: `id`, `name`, `slug`, `type`, `role` | — | Read |
+| `GET /orgs` | Organizations the user belongs to (exactly one in the first release) | Pagination | `data[]` of organization objects | — | Read |
+| `GET /orgs/{org_id}` | One organization | — | `id`, `name`, `slug`, `type` (`personal`), `status` (`active`, `suspended`, `closed`), `country`, `billing_email`, `limits` (read-only: `rpm_limit`, `tpm_limit`, `max_concurrent_requests`), `created_at`, `updated_at` | — | Read |
+| `PATCH /orgs/{org_id}` | Edit organization details | Any of `name`, `country`, `billing_email` | The updated organization | — | Repeatable |
+| `GET /orgs/{org_id}/notification-settings` | Read notification settings | — | `low_balance_enabled`, `billing_emails[]`, `low_balance_last_sent_at` | — | Read |
+| `PATCH /orgs/{org_id}/notification-settings` | Edit notification settings | Any of `low_balance_enabled`, `billing_emails[]` | The updated settings | — | Repeatable |
+
+Notes:
+
+- Organization limits are set by staff (section 5.11) and are shown to the customer read-only.
+- The low-balance threshold is stored on the wallet (`low_balance_threshold_micros`). Which endpoint lets the
+  customer change it is open (API-Q8); the proposal is to accept it in the notification settings.
+- A low-balance notice is sent at most once per crossing; `low_balance_last_sent_at` is what de-duplicates it.
+- Later: `POST /orgs` (create a team organization), member management and invitations.
+
+### 4.6 API keys
+
+The API key object never contains the secret:
+
+| Field | Meaning |
+|---|---|
+| `id`, `name`, `created_by`, `created_at` | Identity of the key record |
+| `key_prefix`, `last4` | What the console shows so that a user can recognise a key |
+| `status` | `active`, `revoked` or `expired` |
+| `scopes[]` | Subset of `inference`, `models.read` |
+| `allowed_models[]` | Model slugs this key may use; `null` means all models available to the organization |
+| `allowed_ips[]` | CIDR ranges the key may be used from; `null` means any |
+| `rpm_limit`, `tpm_limit` | Optional per-key rate limits; `null` means only the organization limits apply |
+| `expires_at`, `last_used_at`, `revoked_at` | Lifecycle timestamps; `last_used_at` is updated asynchronously and may lag |
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `GET /orgs/{org_id}/api-keys` | List keys, including revoked ones | Pagination; optional `status` filter | `data[]` of key objects | — | Read |
+| `POST /orgs/{org_id}/api-keys` | Create a key | `name`; optional `scopes[]`, `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at` | 201: the key object plus `key`, the full key string, **shown once** | 422 for unknown scopes, unknown model slugs or invalid CIDR ranges | **Secret-bearing**: replay returns 409 `idempotency_replay` with the key id and without the secret |
+| `GET /orgs/{org_id}/api-keys/{key_id}` | One key | — | Key object | — | Read |
+| `PATCH /orgs/{org_id}/api-keys/{key_id}` | Edit a key | Any of `name`, `scopes[]`, `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at` | The updated key object | 409 when the key is revoked | Repeatable |
+| `DELETE /orgs/{org_id}/api-keys/{key_id}` | Revoke a key. The record is kept with status `revoked`. | — | 204 | — | Repeatable |
+| `POST /orgs/{org_id}/api-keys/{key_id}/rotate` | Replace a key's secret | — | 201: the successor key object plus `key`, **shown once** | 409 when the key is revoked or expired | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+
+Notes:
+
+- Changes to a key (revocation, limits, allow-lists) take effect within the 30-second bound of section 3.1.
+- Rotation issues a new secret with the same settings. Whether the successor is a new key record with a new
+  `key_prefix` and whether the old secret stays valid for a short overlap are not settled in any Phase 0
+  document (API-Q9). The proposal is: a new record with a new prefix, and the old key revoked immediately.
+- Per-key spend limits are Later.
+
+### 4.7 Wallet and transactions
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `GET /orgs/{org_id}/wallet` | Current wallet state | — | `id`, `currency`, `balance_micros`, `reserved_micros`, `available_micros`, `non_refundable_micros`, `low_balance_threshold_micros`, `status` (`active`, `frozen`, `closed`), `updated_at` | — | Read |
+| `GET /orgs/{org_id}/wallet/transactions` | Posted ledger transactions that changed this wallet | Pagination; optional `type`, `from`, `to` | `data[]`: `id`, `type`, `direction` (`debit` or `credit`), `amount_micros`, `currency`, `balance_after_micros`, `description`, `reference_type`, `reference_id`, `posted_at` | — | Read |
+
+Field meanings (the model is owned by [BILLING_DESIGN.md](./BILLING_DESIGN.md)):
+
+| Field | Meaning |
+|---|---|
+| `balance_micros` | The posted ledger balance. It can be negative only through a settlement overage, a late capture or a chargeback. |
+| `reserved_micros` | The sum of holds for requests in flight. Holds are not ledger entries (ADR-09) and therefore never appear in the transaction list. |
+| `available_micros` | `balance_micros` minus `reserved_micros`: what new requests can draw on. Refunds are limited further, to this amount minus `non_refundable_micros`. |
+| `non_refundable_micros` | The part of the balance that cannot be refunded: goodwill credits and credit-direction adjustments, unless their approval marked them refundable. It is consumed first. |
+| `status` | `active`, `frozen` or `closed`. While the wallet is frozen or closed, inference requests are refused with 403 `wallet_inactive`, whatever the balance (section 3.9.3). |
+| Transaction `type` | One of `usage_capture`, `topup`, `refund`, `chargeback`, `adjustment`, `goodwill_credit`, `writeoff`, `reversal` (the types that can touch a customer wallet). |
+| `reference_type`, `reference_id` | What the transaction relates to, for example an inference request or a top-up. |
+
+A request whose charge is zero posts no transaction. Because holds are released without a ledger entry, the
+balance moves only when a request settles, while the available amount moves as soon as a request starts. Receipt
+and invoice endpoints are not designed; they depend on the tax and invoicing decision (OD-05).
+
+### 4.8 Top-ups as manual claims
+
+No payment gateway is chosen or assumed (ADR-22, OD-04). The launch payment path is the **manual top-up claim**:
+the customer pays outside BDRouter by bank transfer or mobile financial service (MFS), then files a claim with
+the transaction reference; staff check the claim against the statement and approve or reject it. Only an
+approved claim credits the wallet.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: customer files a claim
+  pending --> succeeded: staff verify and approve, wallet credited
+  pending --> rejected: staff reject with a reason
+  succeeded --> [*]
+  rejected --> [*]
+```
+
+Top-up object:
+
+| Field | Meaning |
+|---|---|
+| `id`, `created_at`, `updated_at` | Identity of the payment intent |
+| `provider` | `manual` for claims; a gateway code Later |
+| `method` | `bank_transfer` or `mfs_manual` for claims |
+| `status` | `pending`, `succeeded` or `rejected` for claims. The full set, used by gateway payments Later, is `initiated`, `pending`, `needs_review`, `succeeded`, `failed`, `cancelled`, `expired`, `rejected`. |
+| `charged_micros`, `credit_micros`, `tax_micros`, `currency` | What the payer paid, what the wallet receives, and the tax part; `charged_micros = credit_micros + tax_micros`. Tax is zero unless the owner decides otherwise (OD-05). |
+| `payer_reference` | The paying account or number as stated by the customer |
+| `transaction_reference` | The bank or MFS transaction id as stated by the customer (stored as `payment_intents.provider_reference`; unique per `(provider, method)` among intents that are not `rejected`, `cancelled` or `expired`) |
+| `merchant_reference` | Core's unique reference for this intent |
+| `rejected_reason`, `reviewed_at` | Set by the staff decision |
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `POST /orgs/{org_id}/topups` | File a manual top-up claim | `method` (`bank_transfer` or `mfs_manual`), `amount_micros`, `currency`, `payer_reference`, `transaction_reference` | 201: the top-up object with status `pending` | 409 `duplicate_transaction_reference` when a claim that is not rejected, cancelled or expired already holds the same reference for the same method, in any organization; 422 for an amount outside the permitted range or a currency other than the wallet's; 429 when the organization's claim rate limit is reached | `Idempotency-Key`; stored response replayed. Independently, one transaction reference can credit only once. |
+| `GET /orgs/{org_id}/topups` | List top-ups | Pagination; optional `status` | `data[]` of top-up objects | — | Read |
+| `GET /orgs/{org_id}/topups/{id}` | One top-up | — | Top-up object | — | Read |
+
+Notes:
+
+- A claim is a statement by the customer, not a payment. Nothing is credited until staff approval posts the
+  top-up to the ledger.
+- The duplicate-reference error is deliberately the same whether the earlier claim belongs to this organization
+  or to another one.
+- A rejected claim does not block its transaction reference: the customer files a corrected claim with the same
+  reference. A claim whose amount differs from what staff verify on the statement is rejected with a reason
+  (section 5.15), and a corrected claim is the way to proceed.
+- The minimum top-up amount is an owner decision (OD-04). Where the customer finds the account to pay into, and
+  whether that information is served by the API, is open (API-Q10).
+- A customer cannot withdraw a pending claim in the first release (API-Q11).
+- Gateway checkout (Later) will extend this group and use the remaining statuses; its shape depends on the
+  gateway the owner selects. A browser return from a gateway may trigger a server-side confirmation but never a
+  credit by itself (section 6).
+
+### 4.9 Usage and requests
+
+| Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
+|---|---|---|---|---|---|
+| `GET /orgs/{org_id}/usage` | Aggregated usage and rejection counts | `from`, `to`, `granularity` (`hour` or `day`), optional `group_by` and filters over `api_key_id`, `model`, `endpoint`, `billing_mode` | `data[]` of usage buckets; `rejections[]` of rejection counts | 422 for a range that is too long for the granularity | Read |
+| `GET /orgs/{org_id}/requests` | Request history | Pagination; optional `from`, `to`, `api_key_id`, `model`, `status`, `outcome` | `data[]` of request objects (summary form) | — | Read |
+| `GET /orgs/{org_id}/requests/{id}` | One request by its `request_id` | — | Request object | — | Read |
+
+Usage bucket: `bucket_start`, the requested grouping dimensions, and the measures `requests`, `errors`,
+`cancelled`, `input_tokens`, `output_tokens`, `cached_read_tokens`, `cached_write_tokens`, `reasoning_tokens`,
+`charge_micros`, `currency`, `latency_ms_sum`, `ttfb_ms_sum`.
+
+Rejection count: `bucket_start`, `api_key_id` (may be `null`), `error_code`, `count`. These count the requests
+that were refused before a hold was placed (400, 401, 402, 403, 404, 413, 429, and 503 raised before a hold
+exists: drain mode, pricing unavailable, model unavailable) and are therefore not in the request history. They
+are approximate by design.
+
+Request object:
+
+| Field group | Fields |
+|---|---|
+| Identity | `id` (the `request_id`), `api_key_id`, `model` (slug), `endpoint`, `stream`, `billing_mode` (`managed`; `byok` Later) |
+| State | `status` (`reserved`, `in_flight`, `settling`, `settled`, `released`), `outcome` (`success`, `upstream_error`, `gateway_error`, `platform_error`, `client_cancelled`, `timeout`, `content_filtered`, `abandoned`, or `null` while running), `http_status`, `error_type`, `error_code` |
+| Timing | `started_at`, `first_byte_at`, `completed_at`, `duration_ms`, `ttfb_ms` |
+| Usage | `input_tokens`, `output_tokens`, `cached_read_tokens`, `cached_write_tokens`, `reasoning_tokens`, `total_tokens`, `usage_source` (`provider_reported`, `gateway_reported`, `gateway_estimated`, `core_estimate`, `none`), `estimated` (boolean) |
+| Money | `output_cap`, `hold_micros`, `charge_micros`, `overage_micros`, `currency`, `list_price_usd`, `fx_rate` |
+
+Notes:
+
+- Usage and money fields are `null` until the request is settled. A request in status `settling` is waiting for
+  usage evidence; its charge appears when settlement completes.
+- A request whose hold expired without usage evidence is shown as `released` with outcome `abandoned`. If
+  evidence arrives afterwards the charge is captured late and the request moves from `released` to `settled`;
+  this is the only case in which a `released` request changes status.
+- `input_tokens` is the gross prompt token count: it includes `cached_read_tokens` and `cached_write_tokens`,
+  which are sub-counts and must not be added to it. `output_tokens` includes `reasoning_tokens`. The same holds
+  for usage buckets.
+- `list_price_usd` is a reporting value rounded half up to ten decimal places; the charge is not computed from
+  it.
+- `estimated: true` marks the rare charges that are not based on provider-reported usage (ADR-15).
+- Aggregates are derived data, recomputed in the background, and can lag behind the request history by a short
+  time. The request history and the wallet transactions are the records to rely on.
+- Internal fields are not exposed to customers: the upstream attempt id, the gateway instance, upstream status
+  and retry counts, provider cost and absorbed cost.
+- No prompt or response content is stored by BDRouter (ADR-25), so no endpoint can return it.
+- How long request history is retained is an owner decision (OD-14).
+
+### 4.10 Public catalog
+
+These endpoints need no authentication and are cacheable. They are the data source of the public marketplace
+pages. In the first release "marketplace" means a public catalog of models with prices, operated by BDRouter
+only; anything beyond that is an owner decision (OD-09).
+
+| Method and path | Purpose | Request fields | Response |
+|---|---|---|---|
+| `GET /catalog/models` | List public models | Optional filters `modality`, `provider`, `family`; pagination | `data[]` of catalog model objects |
+| `GET /catalog/models/{slug...}` | One public model; the slug may contain a slash (section 2.2) | — | Catalog model object |
+| `GET /catalog/providers` | List providers that have public models | — | `data[]`: `slug`, `display_name` |
+
+Catalog model object:
+
+| Field group | Fields |
+|---|---|
+| Identity | `slug`, `display_name`, `description`, `family`, `modality` (`chat` or `embedding`), `status` |
+| Provider | `provider`: `slug`, `display_name` |
+| Capabilities | `capabilities`: `streaming`, `tools`, `vision`, `json_mode`, `reasoning`, `prompt_caching`; `context_window`, `max_output_tokens`, `default_output_cap` |
+| Price | `pricing`: `input_usd_per_mtok`, `output_usd_per_mtok`, `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from` |
+
+Rules:
+
+- Only models with visibility `public` are returned. How a `private` model is made available to particular
+  organizations is not defined for the first release (API-Q12).
+- Prices are the public list prices in USD per 1,000,000 tokens. When a model is priced as cost plus a markup,
+  the catalog shows the resulting list price and never the provider cost or the markup.
+- The amount charged in the wallet currency is the list price converted at the exchange rate in force when the
+  request is made ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). Whether the catalog also publishes the current rate
+  or indicative prices in the wallet currency is open (API-Q13, tied to OD-01).
+- Responses carry cache validators so that pages and intermediaries can cache them; a price change becomes
+  visible when its version takes effect.
+
+### 4.11 Later groups
+
+| Group | Paths | Depends on |
+|---|---|---|
+| Organization creation | `POST /orgs` | Team organizations |
+| Members and invitations | Under `/orgs/{org_id}`; paths not designed | Team organizations |
+| BYOK credentials | `/orgs/{org_id}/byok-credentials` | OD-08 (whether to offer BYOK and its fee model) |
+| Provider settings | `/orgs/{org_id}/provider-settings/{provider}` | OD-08 |
+| Gateway checkout and return | Not designed | OD-04 (payment gateway) |
+
+BYOK credential creation will be a secret-bearing endpoint in the sense of section 2.7, and a credential
+starting with `sk-bf-` will be refused at registration (ADR-23; BF-68, Verified (tag): the gateway never treats
+such a value as a customer key and consumes it as one of its own virtual keys instead).
+
+---
+
+## 5. Admin API
+
+Base: `{ADMIN_BASE_URL}/admin/v1`. All paths in this section are relative to that base.
+
+The Admin API's resource groups, the operations in each group, the roles, and the rules on which writes need a
+second person are shared with [SECURITY.md](./SECURITY.md), [BILLING_DESIGN.md](./BILLING_DESIGN.md) and
+[DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md). One literal path, `POST /routes/{id}/probe`, is also named in
+[ARCHITECTURE.md](./ARCHITECTURE.md). The other paths below are this document's proposed mapping of those groups
+onto REST resources and become final when the Admin OpenAPI file is written in Phase 1. Operations that those
+documents require but that have no endpoint yet are listed in section 9 (API-Q15) instead of being invented
+here.
+
+### 5.1 Listener, staff session and TOTP
+
+| Aspect | Design |
+|---|---|
+| Listener | `bdrouter admin` serves the Admin API on its own listener. The public reverse proxy does not route to it by default; staff reach it through a VPN or an IP allow-list (ADR-30). |
+| Identity | Staff users are separate from customer users: separate tables, separate sessions, a separate cookie name (ADR-31). A customer session or an API key is never accepted. |
+| Second factor | TOTP is mandatory. A staff session is usable only after the TOTP step. |
+| Sessions | Short-lived, revocable, token stored hashed; CSRF header on every state-changing request, as in section 4.1. |
+| Roles | A fixed set: `owner`, `finance`, `support`, `catalog`, `readonly` (section 5.2). No custom roles in the first release. |
+| First staff user | Created from the command line (`bdrouter staff create`), not through the API. |
+| Impersonation | Not offered. Staff cannot act as a customer in the first release. |
+| Audit | Every write is recorded in the append-only, hash-chained audit log with actor, target, and redacted before and after values (section 5.18). |
+| Maker-checker | Financially sensitive writes do not take effect directly. They create an approval request that a second staff user must approve (section 5.3). The one exception is the review of a customer-filed top-up claim, where the customer is the maker and one staff user with the finance capability decides (sections 5.3 and 5.15). |
+| Errors, pagination, idempotency | As the Management API: problem details (section 4.2), cursor pagination (section 2.6), `Idempotency-Key` on `POST` (section 2.7). |
+
+### 5.2 Roles and permission matrix
+
+The matrix is fixed for the first release.
+
+| Capability | owner | finance | support | catalog | readonly |
+|---|---|---|---|---|---|
+| Staff users and roles | write | — | — | — | — |
+| System settings, drain mode | write | — | — | — | read |
+| Catalog, routes, probes | write | read | read | write | read |
+| Prices and FX (request) / (approve) | both | both | read | request only | read |
+| Orgs: view / suspend / limits | all | view | all | view | view |
+| Wallets and ledger (view) | yes | yes | yes | — | yes |
+| Manual top-up verify, adjustments, refunds (request / approve) | both | both | request only | — | — |
+| Requests and usage search | yes | yes | yes | yes | yes |
+| Reconciliation runs and items | write | write | read | read | read |
+| Audit log | read | read | — | — | read |
+
+An approver must be a different person from the requester, except in single-operator mode (section 5.3).
+
+Four endpoint groups are not named in the matrix. This document maps them as follows, to be confirmed
+(API-Q14):
+
+| Group | Mapped to matrix row | Result |
+|---|---|---|
+| Users (view, disable) | Orgs: view / suspend / limits | View: all roles. Disable: `owner`, `support`. |
+| Payments and refunds (list, view) | Wallets and ledger (view) | `owner`, `finance`, `support`, `readonly` |
+| Approvals (list, view) | The row of the approval's kind | A staff user sees the approvals of the kinds they may read, request or approve |
+| Gateway health | Catalog, routes, probes (read) | All roles |
+
+A request by a role that lacks the capability is refused with 403 `forbidden` and recorded as a security event.
+
+### 5.3 Which writes create an approval request
+
+An approval request records the exact change (`payload`), an optional amount, a mandatory reason, the requester
+and, once decided, the approver. It has the statuses `pending`, `approved`, `rejected`, `cancelled` and
+`expired`. The change is applied only at approval, in the same database transaction as the decision, and every
+ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`,
+and every staff-entered `topup`, references its approved request (invariant I9); a `topup` that follows a
+customer-filed claim is covered by invariant I6.
+
+| Write | Approval kind | Created by | May request | May approve | Effect when approved |
+|---|---|---|---|---|---|
+| New provider price version | `price_change` | `POST /provider-prices` | `owner`, `finance`, `catalog` | `owner`, `finance` | Inserts the new version and closes the previous one |
+| New model price version | `price_change` | `POST /model-prices` | `owner`, `finance`, `catalog` | `owner`, `finance` | Same |
+| New FX rate version | `fx_change` | `POST /fx-rates` | `owner`, `finance`, `catalog` | `owner`, `finance` | Inserts the new rate and closes the previous one |
+| Organization limit change | `org_limit_change` | `PUT /orgs/{org_id}/limits` | `owner`, `support` | Not stated by the matrix (API-Q14) | Updates the organization's limits |
+| Refund | `refund` | `POST /payments/{id}/refunds` | `owner`, `finance`, `support` | `owner`, `finance` | Posts the refund to the ledger |
+| Staff-entered manual top-up (no customer claim) | `manual_topup` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the top-up to the ledger |
+| Wallet adjustment | `wallet_adjustment` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the ledger type named in the payload (`adjustment`, or a staff-initiated `writeoff`, `reversal` or `chargeback`) with its mandatory reason. A credit-direction adjustment increases `non_refundable_micros` unless the payload explicitly marks it refundable. |
+| Goodwill credit | `goodwill_credit` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts a credit that increases `non_refundable_micros` unless the payload explicitly marks it refundable. |
+
+`payout` and `refund_payout` are bookkeeping of the payment gateway phase (reconciliation R5); their approval
+path is decided then. The manual refund payout made before a gateway exists is fixed at the start of Phase 6,
+before refunds are built (Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md)).
+
+Writes that take effect immediately (audited, no approval): staff user management, catalog edits (providers,
+provider models, models, routes) and probes, organization suspension, user disabling, reconciliation item
+status, system settings including drain mode.
+
+Further rules:
+
+- **Review of a customer's top-up claim** is one staff decision by a staff user with the finance capability,
+  that is, a role holding the approve half of the top-up capability (`owner`, `finance`); the staff verification
+  is the only staff decision (section 5.15). The customer is the maker and that one staff user is the checker.
+  The review creates no approval request: it is recorded on the payment intent (`reviewed_by_staff_id`,
+  `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log, and it
+  appears in the daily review list. The resulting `topup` is covered by invariant I6, not by I9.
+- **Guard rails on prices and FX.** Every provider price, model price and FX version requires an approved
+  approval request; no version takes effect on the requester's own authority. A change beyond the configured
+  percentage (a system setting) can never be approved under the single-operator exception: it needs a second,
+  different staff user.
+- **Single-operator mode.** While exactly one active staff user exists, that user may approve their own
+  requests. Such approvals are marked `single_operator`, are limited by a per-day amount cap (system setting
+  `single_operator_daily_cap_micros`), and appear in a daily review list. This is a temporary exception; staffing
+  for maker-checker is an owner decision (OD-17). It never applies to a price or FX change beyond the guard-rail
+  percentage.
+- A write that creates an approval request answers 202 with the approval object in status `pending`. It accepts
+  `Idempotency-Key`, and its response contains no secret, so a replay returns the stored response.
+
+### 5.4 Auth
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `POST /auth/login` | First step of staff login | `email`, `password` | 200: `mfa_required: true`; sets the staff session cookie in a state that only allows the TOTP step | Anonymous |
+| `POST /auth/mfa` | Second step | `code` (TOTP) or `recovery_code` | 200: the staff user; the session becomes usable and its token is rotated | Session awaiting TOTP |
+| `POST /auth/logout` | Revoke the current staff session | — | 204 | Any |
+| `GET /me` | The signed-in staff user | — | `id`, `email`, `role`, `status`, `last_login_at`, and the capabilities of the role | Any |
+
+Errors are deliberately unspecific (401 `invalid_credentials`) and attempts are throttled. How a staff user
+other than the first one enrols TOTP is not placed on an endpoint yet (API-Q15).
+
+### 5.5 Staff users
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /staff` | List staff users | Pagination; optional `role`, `status` | `data[]` of staff objects | `owner` |
+| `POST /staff` | Create a staff user | `email`, `role` | 201: staff object | `owner` |
+| `GET /staff/{id}` | One staff user | — | Staff object | `owner` |
+| `PATCH /staff/{id}` | Change role or status | Any of `role`, `status` (`active`, `disabled`) | Updated staff object; the user's sessions are revoked | `owner` |
+
+Staff object: `id`, `email`, `role`, `status`, `totp_confirmed` (boolean), `last_login_at`, `created_at`,
+`updated_at`. Password hashes and TOTP secrets are never returned. Staff users are disabled, not deleted, so
+that the audit log keeps its references. Disabling the last active `owner` is refused with 409.
+
+### 5.6 Providers
+
+These endpoints edit Core's catalog only. They never change the gateway: providers, platform keys and routing
+profiles of the gateway are declared in a configuration file that is deployed with it (ADR-29), and Core never
+writes to the gateway. A provider record in Core must name a provider that the gateway configuration declares
+(`gateway_provider_name`); the route probe of section 5.9 is what proves that the two agree.
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /providers` | List providers | Pagination; optional `status` | `data[]` of provider objects | All |
+| `POST /providers` | Create a provider record | `slug`, `display_name`, `gateway_provider_name`, `kind` (`builtin`, `custom`), `byok_supported` | 201: provider object | `owner`, `catalog` |
+| `GET /providers/{id}` | One provider | — | Provider object | All |
+| `PATCH /providers/{id}` | Edit or disable | Any of `display_name`, `gateway_provider_name`, `status` (`active`, `disabled`), `byok_supported` | Updated provider object | `owner`, `catalog` |
+
+Provider object: the request fields plus `id`, `status`, `created_at`, `updated_at`. `byok_supported` may be
+true only for `builtin` providers (422 otherwise). No endpoint accepts, stores or returns a provider API key:
+platform keys live only in the gateway's deployment secrets.
+
+### 5.7 Provider models
+
+A provider model is one upstream model at one provider, with the facts Core needs to bound and bill requests.
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /provider-models` | List | Pagination; optional `provider_id`, `modality`, `status` | `data[]` | All |
+| `POST /provider-models` | Create | `provider_id`, `upstream_model_id`, `modality` (`chat`, `embedding`), `context_window`, `max_output_tokens`, `default_output_cap`, `capabilities` | 201 | `owner`, `catalog` |
+| `GET /provider-models/{id}` | One | — | Provider model object | All |
+| `PATCH /provider-models/{id}` | Edit | Any creation field except `provider_id` and `upstream_model_id`; also `usage_reliability` (`verified`, `unverified`), `cap_verified`, `on_disconnect` (`drain`, `cancel`), `cancel_billing` (`full`, `partial`, `none`, `unknown`), `status` (`active`, `disabled`, `deprecated`) | Updated object | `owner`, `catalog` |
+
+Rules enforced by the API:
+
+- `on_disconnect: "cancel"` is accepted only when `cancel_billing` is `partial` or `none`; the default
+  `unknown` forces `drain` (ADR-16).
+- `usage_reliability` and `cap_verified` record the result of the real-provider smoke test for that model
+  (contract test CT-17). They gate listing (section 5.8).
+- `(provider_id, upstream_model_id)` is unique (409 on a duplicate).
+
+### 5.8 Models
+
+A model is the public catalog entry that customers address by slug.
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /models` | List, including drafts and disabled models | Pagination; optional `status`, `modality`, `visibility` | `data[]` | All |
+| `POST /models` | Create in status `draft` | `slug`, `display_name`, `description`, `family`, `modality`, `visibility` (`public`, `private`) | 201 | `owner`, `catalog` |
+| `GET /models/{id}` | One, with its routes and current price version | — | Model object | All |
+| `PATCH /models/{id}` | Edit or change status | Any of `display_name`, `description`, `family`, `visibility`, `status` (`draft`, `active`, `deprecated`, `disabled`) | Updated object | `owner`, `catalog` |
+
+Activation rule: a model can be set to `active` only if it has an active route that has been probed
+successfully and whose provider model has `usage_reliability = verified` and `cap_verified = true`. Otherwise
+the request is refused with 409 and the unmet conditions are listed. A model without a valid price version or
+with no valid exchange rate is not servable either: inference requests for it fail closed with 503
+`pricing_unavailable`. Admin paths address models by `id`, so the slash in slugs is not an issue here.
+
+### 5.9 Routes and probe
+
+A route binds a model to a provider model through a gateway profile (the first release has one profile,
+`managed-default`).
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /routes` | List | Pagination; optional `model_id`, `provider_model_id`, `status` | `data[]` | All |
+| `POST /routes` | Create in status `disabled` | `model_id`, `provider_model_id`, `gateway_profile_id`, `priority`, `weight` | 201 | `owner`, `catalog` |
+| `GET /routes/{id}` | One | — | Route object including `last_probe_at`, `last_probe_status`, `last_probe_error` | All |
+| `PATCH /routes/{id}` | Edit or change status | Any of `priority`, `weight`, `status` (`active`, `disabled`) | Updated object | `owner`, `catalog` |
+| `POST /routes/{id}/probe` | Queue a minimal test request through the gateway on this route. The Admin API process does not call the gateway; the worker process executes the probe. | — | 202: the route object; the result appears in `last_probe_at`, `last_probe_status` and `last_probe_error` (read with `GET /routes/{id}`) once the worker has run it | `owner`, `catalog` |
+
+Rules:
+
+- A route cannot become `active` without a successful probe through the gateway (ADR-29). Activation without
+  one is refused with 409.
+- At most one route per model is active in the first release; activating a second is refused with 409.
+- A probe request is queued and executed by the worker process, because the Admin API process holds no gateway
+  credential and has no route to the gateway network ([SECURITY.md](./SECURITY.md)). The 202 response shape
+  above is a proposal and is fixed in the OpenAPI file.
+- A probe is a real upstream call on the platform's account. It creates no request record and no usage record,
+  and it is not charged to any customer. Core marks it in the gateway's log metadata with the header
+  `x-bf-lh-purpose` (value `probe`, `canary` or `drift-check`; the `x-bf-lh-*` mechanism is BF-55, Verified
+  (main; identifier present at tag), and its presence in the log row is to be confirmed by contract test CT-22), so
+  reconciliation counts its cost per provider as a platform expense and includes it in the provider spend-rate
+  alarm ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). The same holds for the per-profile canary and the drift
+  check.
+- A background drift check repeats the verification for every active route; its result is part of gateway
+  health (section 5.20).
+- `priority` and `weight` are stored for the later introduction of fallback chains and have no effect while one
+  route is active.
+
+### 5.10 Provider prices, model prices and FX rates
+
+Price and rate rows are immutable versions: a change inserts a new version and closes the previous one. There is
+no `PATCH` and no `DELETE`. Every creation is an approval request (section 5.3).
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /provider-prices` | Versions of what BDRouter pays a provider | Pagination; `provider_model_id`; optional `at` (a point in time) | `data[]` of provider price versions | Read: all |
+| `POST /provider-prices` | Request a new version | `provider_model_id`, `input_usd_per_mtok`, `output_usd_per_mtok`, optional `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from`, `source`, `reason` | 202: approval (`price_change`) | Request: `owner`, `finance`, `catalog` |
+| `GET /model-prices` | Versions of the public list price of a model | Pagination; `model_id`; optional `at` | `data[]` of model price versions | Read: all |
+| `POST /model-prices` | Request a new version | `model_id`, `pricing_mode` (`fixed`, `cost_plus`), `markup_bps` (for `cost_plus`), the five price fields (for `fixed`), `effective_from`, `reason` | 202: approval (`price_change`) | Request: `owner`, `finance`, `catalog` |
+| `GET /fx-rates` | Versions of the exchange rate | Pagination; optional `base_currency`, `quote_currency`, `at` | `data[]` of rate versions | Read: all |
+| `POST /fx-rates` | Request a new version | `base_currency`, `quote_currency`, `mid_rate`, `spread_bps`, `effective_from`, `source`, `reason` | 202: approval (`fx_change`) | Request: `owner`, `finance`, `catalog` |
+
+Version objects carry `id`, the request fields, `effective_to` (`null` for the current version),
+`approval_request_id` (never `null`: no version exists without an approved request), `created_by`. An FX
+version also carries `rate` = `mid_rate × (1 + spread_bps / 10000)`, rounded half up to ten decimal places by
+Core when the version is created; it is the rate customers are charged at.
+
+Rules:
+
+- Effective ranges of versions for the same key never overlap; a request that would overlap is refused with
+  409, at request time and again at approval.
+- Prices are never applied retroactively: every request is priced with the versions pinned when its hold was
+  placed.
+- If no valid price or rate exists, or the rate is older than the system setting `fx_max_age`, inference fails
+  closed with 503 `pricing_unavailable`.
+- The first release has exactly five price dimensions: input, output (which includes reasoning), cached read,
+  cached write and per request.
+- Who sets the exchange rate and the spread is an owner decision (OD-01). No rate source is assumed.
+
+### 5.11 Organizations
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /orgs` | Search organizations | Pagination; optional `q` (name or slug), `status` | `data[]` of organization objects | All |
+| `GET /orgs/{org_id}` | One organization with its members, wallet summary and limits | — | Organization object (as section 4.5) plus `members[]`, `wallet` summary, `limits` | All |
+| `PUT /orgs/{org_id}/status` | Suspend or reactivate | `status` (`active`, `suspended`), `reason` | Updated organization | `owner`, `support` |
+| `GET /orgs/{org_id}/limits` | Read rate and concurrency limits | — | `rpm_limit`, `tpm_limit`, `max_concurrent_requests`, `updated_by`, `updated_at` | All |
+| `PUT /orgs/{org_id}/limits` | Request a change of limits | `rpm_limit`, `tpm_limit`, `max_concurrent_requests`, `reason` | 202: approval (`org_limit_change`) | `owner`, `support` |
+
+Suspension takes effect on the Inference API within the 30-second bound of section 3.1 (requests then receive
+403 `account_suspended`) and is audited with its reason. Suspension does not touch the wallet balance.
+Organizations cannot be created or deleted through the Admin API in the first release. An organization is
+closed, and a user set to `deleted`, only by the staff-run account-deletion procedure of
+[SECURITY.md](./SECURITY.md) section 12.6; no endpoint of this specification sets either status, and if the
+procedure needs one it is added to the organizations and users groups (this section and section 5.12) when the
+procedure is built in Phase 5.
+
+### 5.12 Users
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /users` | Search customer users | Pagination; optional `email`, `status` | `data[]` of user objects | All |
+| `GET /users/{id}` | One user with their organizations | — | `id`, `email`, `email_verified_at`, `display_name`, `status` (`active`, `suspended`, `deleted`), `mfa_enabled`, `last_login_at`, `created_at`, `organizations[]` | All |
+| `PUT /users/{id}/status` | Disable or re-enable a user | `status` (`active`, `suspended`), `reason` | Updated user; a disabled user's sessions are revoked | `owner`, `support` |
+
+Email addresses and IP addresses are personal data; access to these endpoints is audited. Staff cannot read or
+set a customer's password, cannot read TOTP secrets, and cannot sign in as a customer.
+
+### 5.13 Wallets
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /wallets` | Find wallets | Pagination; optional `org_id`, `status`, `negative` (boolean) | `data[]` of wallet objects | `owner`, `finance`, `support`, `readonly` |
+| `GET /wallets/{wallet_id}` | One wallet | — | The fields of section 4.7 plus `org_id`, the count and total of open holds, `created_at` | Same |
+| `GET /wallets/{wallet_id}/ledger` | Ledger entries on this wallet's account | Pagination; optional `type`, `from`, `to` | `data[]`: entry `id`, `transaction_id`, transaction `type`, `direction`, `amount_micros`, `currency`, `wallet_balance_after_micros`, `idempotency_key`, `reference_type`, `reference_id`, `reverses_transaction_id`, `approval_request_id`, `created_by`, `posted_at` | Same |
+
+The ledger is append-only. No endpoint edits or deletes a ledger transaction; a correction is a new reversal or
+adjustment transaction that goes through approval (section 5.3). Staff-initiated write-offs, reversals and
+chargebacks use approval kind `wallet_adjustment` with the ledger type named in the payload. The operations
+that request an adjustment or a goodwill credit, and that freeze a wallet, are not yet placed on endpoints
+(API-Q15).
+
+### 5.14 Approvals
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /approvals` | List approval requests | Pagination; optional `status`, `kind`, `requested_by`, `single_operator` | `data[]` of approval objects | Per kind (section 5.2) |
+| `GET /approvals/{id}` | One approval request with its exact payload | — | Approval object | Per kind |
+| `POST /approvals/{id}/approve` | Approve and apply the change | Optional `note` | 200: approval object in status `approved`, with a reference to what was created (for example the ledger transaction or the price version) | The approve half of the kind's capability |
+| `POST /approvals/{id}/reject` | Reject | `reason` | 200: approval object in status `rejected` | Same |
+
+Approval object: `id`, `kind`, `subject_type`, `subject_id`, `payload`, `amount_micros`, `reason`, `status`,
+`requested_by`, `decided_by`, `decided_at`, `single_operator`, `created_at`.
+
+| Case | Response |
+|---|---|
+| The approver is the requester and single-operator mode does not apply | 403; proposed code `self_approval_not_allowed` |
+| The approval is not `pending` (already decided, cancelled or expired) | 409; proposed code `approval_not_pending`. A decision is therefore applied at most once. |
+| The change can no longer be applied (for example a refund now exceeds the refundable balance, a price version would overlap, a transaction reference was credited meanwhile) | 409; proposed code `approval_precondition_failed`; nothing is applied and the approval stays `pending` |
+| Single-operator approval above the daily amount cap | 403 |
+| Single-operator approval of a `price_change` or `fx_change` beyond the guard-rail percentage | 403; the request stays `pending` until a second, different staff user decides it |
+
+The daily review list of single-operator approvals is `GET /approvals?single_operator=true`. Reviews of customer
+top-up claims are not approval requests; they are part of the same daily review and are listed from
+`GET /payments` filtered to `provider=manual` and a review-time range (filter names fixed in the OpenAPI file).
+Cancelling a pending request by its requester and the expiry period of pending requests are not placed yet
+(API-Q15).
+
+### 5.15 Payments, manual top-up review and refunds
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /payments` | List payment intents, including pending manual claims | Pagination; optional `org_id`, `status`, `provider`, `method`, `transaction_reference`, and a review-time range over `reviewed_at` (proposed names `reviewed_from`, `reviewed_to`; fixed in the OpenAPI file) | `data[]` of payment objects | `owner`, `finance`, `support`, `readonly` |
+| `GET /payments/{id}` | One payment intent with its events and refunds | — | Payment object | Same |
+| `POST /payments/{id}/review` | Decide a customer's manual top-up claim | `decision` (`approve`, `reject`), `reason`, and for approval `verified_amount_micros` | 200: payment object in status `succeeded` or `rejected`; the response records `reviewed_by_staff_id` and `reviewed_at`. 422 when `verified_amount_micros` differs from the claimed amount on approval. | `owner`, `finance` |
+| `POST /payments/{id}/refunds` | Request a refund against this payment | `amount_micros`, `reason` | 202: approval (`refund`) and the refund in status `requested` | Request: `owner`, `finance`, `support` |
+| `GET /refunds` | List refunds | Pagination; optional `status`, `org_id` | `data[]` of refund objects | `owner`, `finance`, `support`, `readonly` |
+| `GET /refunds/{id}` | One refund | — | Refund object | Same |
+
+Payment object: the top-up fields of section 4.8 plus `org_id`, `wallet_id`, `verified_amount_micros`,
+`verified_at`, `reviewed_by_staff_id`, `gateway_fee_micros`, `refunded_micros`, `charged_back_micros`,
+`ledger_transaction_id`, `requested_by_user`, `approval_request_id`. `reviewed_by_staff_id` is part of the
+staff view only; the customer top-up object of section 4.8 keeps `rejected_reason` and `reviewed_at` only.
+`approval_request_id` is set for a staff-entered top-up (approval kind `manual_topup`) and is `null` for a
+customer-filed claim, whose review creates no approval request (section 5.3). The payment object's
+`transaction_reference`, which is also the filter of `GET /payments`, is the stored
+`payment_intents.provider_reference`: the column
+that carries the once-only uniqueness rule per `(provider, method)`, which applies to intents that are not
+`rejected`, `cancelled` or `expired`. Refund object: `id`, `payment_intent_id`, `amount_micros`, `status`
+(`requested`, `approved`, `processing`, `succeeded`, `failed`, `rejected`), `provider_reference`, `reason`,
+`approval_request_id`, `ledger_transaction_id`, `payout_ledger_transaction_id`, `created_at`, `updated_at`.
+
+Rules for manual top-up review:
+
+- The reviewer compares the claim with the bank or MFS statement outside BDRouter. No statement integration
+  exists or is assumed.
+- Approval sets the verified amount and time, moves the intent to `succeeded` and posts one top-up transaction
+  to the ledger (idempotency key `topup:<intent_id>`). A transaction reference must be present before approval,
+  and one reference per payment method can credit only once, whichever organization claims it (409 when another
+  claim that is not rejected, cancelled or expired holds it).
+- Rejection requires a reason, which the customer sees as `rejected_reason`.
+- The decision can be taken once (409 afterwards). Approval is possible only when `verified_amount_micros`
+  equals the claimed amount; a claim whose verified amount differs is rejected with a reason and the customer
+  files a corrected claim. A rejected claim does not block its transaction reference.
+- The review is one staff decision and creates no approval request. It is recorded on the payment intent
+  (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in
+  the audit log, and it appears in the daily review list (section 5.14).
+- The matrix gives `support` the request half of this capability. It covers staff-entered top-ups, adjustments
+  and refund requests. The decision on a customer claim is taken by one staff user with the finance capability
+  (`owner`, `finance`); `support` has no part in it.
+
+Rules for refunds:
+
+- A refund is always against one payment intent. Its amount may not exceed what remains of that payment
+  (`credit_micros` minus `refunded_micros` minus `charged_back_micros`) nor the wallet's refundable balance
+  (balance minus holds minus the non-refundable part). The second condition is checked atomically when the
+  refund is approved, so it cannot race in-flight requests.
+- With manual payments the money is returned outside BDRouter. Recording that payout is not yet placed on an
+  endpoint (API-Q15).
+- The refund policy itself (whether, when and how refunds are granted) is an owner decision (OD-06).
+
+### 5.16 Requests and usage search
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /requests` | Search inference requests across organizations | Pagination; optional `org_id`, `api_key_id`, `model_id`, `provider_model_id`, `status`, `outcome`, `error_code`, `from`, `to`, `attempt_id` | `data[]` of request objects (staff view) | All |
+| `GET /requests/{id}` | One request by `request_id` | — | Request object (staff view) | All |
+| `GET /usage` | Aggregated usage across organizations | `from`, `to`, `granularity`, optional `group_by` and filters over `org_id`, `api_key_id`, `model_id`, `provider_id`, `billing_mode`, `endpoint` | `data[]` of usage buckets (staff view) | All |
+
+The staff view of a request adds, to the customer view of section 4.9: `org_id`, `attempt_id`,
+`gateway_profile_id`, `gateway_instance`, `provider_model_id`, `served_provider`, `served_model`,
+`upstream_status`, `upstream_retries`, `fault_domain`, `termination_cause`, `settle_after`, `settle_attempts`,
+`provider_cost_usd`, `absorbed_cost_usd`, the price version ids, `fx_rate_id`, `ledger_transaction_id` and
+`estimation_detail`. The staff view of a usage bucket adds `provider_cost_usd` and `absorbed_cost_usd`. The two
+cost fields are disjoint: `provider_cost_usd` is the provider cost of the charged usage (zero when nothing was
+charged) and `absorbed_cost_usd` is provider cost borne without a charge; the total provider cost is their
+sum. Neither view contains prompt or response content, because none is stored (ADR-25). Gateway evidence that
+Core has fetched for a request (tokens, served route, the gateway's own cost figure as a cross-check) is shown
+through reconciliation items, not here.
+
+### 5.17 Reconciliation
+
+Reconciliation jobs compare records that must agree and open an item for every difference. The jobs are owned by
+[BILLING_DESIGN.md](./BILLING_DESIGN.md). R1 (ledger integrity) and R2 (request settlement completeness) arrive
+in Phase 2; R3 (Core usage against gateway evidence, with R3b: gateway records that match no Core request) and
+R6 (margin) in Phase 6; R4 (provider invoices) in Phase 9, the hardening phase of the first release; R5
+(payments) with Phase 7 (payment gateway).
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /reconciliation/runs` | List runs | Pagination; optional `kind`, `status`, `from`, `to` | `data[]` of run objects | All |
+| `GET /reconciliation/runs/{id}` | One run with its summary | — | Run object | All |
+| `POST /reconciliation/runs` | Start a run for a window | `kind`, `window_start`, `window_end` | 202: run object in status `running` | `owner`, `finance` |
+| `GET /reconciliation/items` | List items | Pagination; optional `run_id`, `status`, `severity`, `subject_type`, `subject_id` | `data[]` of item objects | All |
+| `GET /reconciliation/items/{id}` | One item | — | Item object | All |
+| `PATCH /reconciliation/items/{id}` | Resolve or ignore an item | `status` (`resolved`, `ignored`), `note`, optional `resolution_ledger_transaction_id` | Updated item | `owner`, `finance` |
+
+Run object: `id`, `kind` (`ledger_integrity`, `request_settlement`, `gateway_evidence`, `margin`,
+`provider_invoice`, `payments`), `window_start`, `window_end`, `status` (`running`, `succeeded`, `failed`),
+`summary`, `started_at`, `finished_at`. Item object: `id`, `run_id`, `subject_type`, `subject_id`, `expected`,
+`observed`, `delta_micros`, `severity` (`info`, `warning`, `critical`), `status` (`open`, `resolved`,
+`ignored`), `resolution_ledger_transaction_id`, `resolved_by`, `created_at`, `resolved_at`.
+
+The matrix gives `owner` and `finance` write access to this group; the two write operations above are this
+document's reading of that and are confirmed in the OpenAPI file. Resolving an item never changes money by
+itself: a correction is a new ledger transaction created through an approval, and the item then references it.
+The exceptional manual release of a hold that is stuck `held` (reservation `closed_by = staff`) posts nothing
+to the ledger and is not placed on an endpoint yet (API-Q15). Missing gateway evidence is reported as
+unverified, not as an error, because gateway logs are written asynchronously and can be dropped (BF-45;
+Verified (tag) for the log routes, Verified (main) for the write behaviour, which is exercised by contract
+tests CT-07 and CT-13).
+
+### 5.18 Audit log
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /audit-logs` | Search the audit log | Pagination; optional `actor_type` (`user`, `staff`, `system`), `actor_id`, `org_id`, `action`, `target_type`, `target_id`, `from`, `to` | `data[]`: `id`, `seq`, `actor_type`, `actor_id`, `org_id`, `action`, `target_type`, `target_id`, `ip`, `user_agent`, `before`, `after`, `prev_hash`, `row_hash`, `created_at` | `owner`, `finance`, `readonly` |
+
+The audit log is read-only through the API. `before` and `after` are redacted and never contain secrets. Rows
+are hash-chained; the hashes are exposed so that the chain can be checked against the chain head that is
+exported outside the database ([SECURITY.md](./SECURITY.md)).
+
+### 5.19 System settings and drain mode
+
+| Method and path | Purpose | Request fields | Response | Roles |
+|---|---|---|---|---|
+| `GET /system-settings` | List settings | — | `data[]`: `key`, `value`, `updated_by`, `updated_at` | `owner`, `readonly` |
+| `GET /system-settings/{key}` | One setting | — | Setting object | `owner`, `readonly` |
+| `PUT /system-settings/{key}` | Change a setting | `value`, `reason` | Updated setting | `owner` |
+
+Settings known in Phase 0 (the set is extended as needed; value shapes are fixed in the OpenAPI file):
+
+| Key | Effect |
+|---|---|
+| `inference_drain` | Drain mode, below |
+| `fx_max_age` | Maximum age of the exchange rate before inference fails closed with 503 `pricing_unavailable` |
+| `reservation_safety_bps` | Safety margin added to every hold |
+| `platform_output_cap` | Platform-wide ceiling of the output cap (section 3.4) |
+| `max_request_duration` | Maximum duration of one inference request |
+| `single_operator_daily_cap_micros` | Daily amount cap for single-operator approvals (section 5.3) |
+| Guard-rail percentage for price and FX changes (key name fixed in the OpenAPI file) | A change beyond it can never be approved under the single-operator exception (section 5.3) |
+| `email_verification_required` | Whether an unverified email blocks customer actions (section 4.1) |
+
+Settings never hold secrets. Unknown keys and values of the wrong shape are refused with 422.
+
+Residual risk in single-operator mode: the guard-rail percentage and `single_operator_daily_cap_micros` are
+themselves settings, so the one operator could change them and then approve their own request. In the first
+release every change of these two settings is audited, is part of the daily review (read from the audit log,
+section 5.18, next to the lists of section 5.14) and raises an alert; a stronger control, putting such changes
+under approval themselves, is an open design question tied to OD-17 ([SECURITY.md](./SECURITY.md) section
+5.5).
+
+**Drain mode.** Changing the gateway's configuration requires restarting the gateway, which runs as a single
+replica in the first release (ADR-20, ADR-29). The restart is done under drain mode:
+
+1. An `owner` sets `inference_drain` on.
+2. The Inference API answers every new request with 503 `service_unavailable` and `retry-after`. Requests
+   already in flight continue, up to the maximum request duration.
+3. The operator restarts the gateway with the new configuration. BDRouter runs the gateway with its
+   configuration file as the source of truth, so every section present in the file is authoritative at each
+   start (BF-64, Verified (tag)).
+4. Gateway health (section 5.20) shows the canary of every gateway profile passing and the active routes
+   probing successfully.
+5. The `owner` sets `inference_drain` off.
+
+The restart requirement is an accepted operational limit of the first release. The Management and Admin APIs
+are not affected by drain mode.
+
+### 5.20 Gateway health
+
+| Method and path | Purpose | Response | Roles |
+|---|---|---|---|
+| `GET /gateway/health` | The state of the private data plane as Core sees it | See below | All |
+
+| Response part | Content |
+|---|---|
+| `gateway` | `instance`, `pinned_version` (the release tag from the deployment's version file; the image digest is recorded there in Phase 1 and is shown as recorded), `live` (the gateway's health endpoint answered), `checked_at` |
+| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). |
+| `drift` | Result of the last drift check: `checked_at`, number of active routes checked, and the routes that are no longer routable |
+| `evidence` | `dropped_logs`: the gateway's counter of log rows it dropped (BF-67; the route is Verified (tag), the field contents were read on main), with `checked_at`. A rising counter means usage evidence for that window is incomplete. |
+
+The Admin API process holds no gateway credential and has no route to the gateway network. This endpoint
+therefore returns the most recent results recorded by the processes that can reach the gateway (the inference
+ingress and the worker), each with its `checked_at`; it never calls the gateway itself.
+
+This endpoint is read-only. Core never changes the gateway through its API (ADR-29). The gateway's own
+administration interface and dashboard, which it serves on the same listener as inference (BF-50, Verified
+(main; identifier present at tag)), are not exposed through BDRouter and are not used for writes; the
+gateway's administrative credential is held only by the worker process ([SECURITY.md](./SECURITY.md)). Features
+that exist only in the gateway's Enterprise edition, such as clustering, role-based access control and audit
+logs (BF-10, Enterprise-only), are not available in the open-source edition and nothing in this API depends on
+them.
+
+---
+
+## 6. Inbound webhooks (payment gateway, Later)
+
+`POST /webhooks/payments/{provider}`, served by `bdrouter api`, is reserved for payment gateway notifications.
+It is **not part of the first release**. No gateway has been chosen, no merchant account exists, and no public
+HTTPS origin exists to receive a callback (OD-04). Nothing is known or assumed here about any particular
+gateway's message format, signature scheme, retry behaviour or settlement process; those are established when
+the owner selects a gateway and its documentation and sandbox are available.
+
+Only the principles that any adapter must satisfy are fixed now. The payment design is owned by
+[BILLING_DESIGN.md](./BILLING_DESIGN.md).
+
+| Principle | Contract |
+|---|---|
+| A webhook is a hint, not proof | A wallet is credited only after Core has verified the payment server-side with the gateway (amount, currency and merchant reference). A webhook, like a browser return, may trigger that verification but never a credit by itself (ADR-22). |
+| Store first | The event is stored (with a minimised payload that holds no card or wallet credentials) before it is processed. |
+| Deduplicate | Events are unique per `(provider, dedupe_key)`, where the key is the gateway's event id or, when the gateway supplies none, a hash of the canonical payload. A duplicate is acknowledged and not processed again. |
+| Authenticate the sender | Whatever authenticity mechanism the chosen gateway offers is verified and the result recorded. An event that fails verification is stored and never acted on. |
+| No session, no CSRF | The endpoint is called by the gateway, so cookies and CSRF tokens do not apply; it accepts nothing but the gateway's notification. |
+| Unknown provider | A `{provider}` value with no configured adapter is answered with 404. |
+| Fast, repeatable acknowledgement | The endpoint acknowledges once the event is stored; processing is asynchronous and idempotent, so gateway retries are harmless. |
+| Late and mismatching results | A success that arrives after the intent expired locally still credits if verification passes; any mismatch moves the intent to `needs_review` for staff. |
+| Missing webhooks | A polling job closes intents whose notification never arrives; correctness never depends on a webhook being delivered. |
+| Idempotent credit | One payment intent yields at most one top-up ledger transaction (invariant I6). |
+
+Prerequisites before this section can become a specification: a gateway chosen by the owner, merchant
+onboarding completed, a public HTTPS origin, and sandbox credentials. BDRouter does not send webhooks to
+customers; no outbound webhook is designed.
+
+---
+
+## 7. Internal endpoints
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `GET /healthz` | Liveness: the process is running and can answer | No dependency checks; used by the container runtime |
+| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
+| `GET /metrics` | Operational metrics for scraping | The exposition format is fixed in Phase 1 |
+
+Rules:
+
+- These endpoints are internal only. They are not routed by the public reverse proxy and are not part of any
+  versioned API.
+- They need no customer or staff credential and therefore must never return secrets, customer data or
+  configuration values. Their network exposure is a deployment control ([SECURITY.md](./SECURITY.md)).
+- Readiness is about Core's own dependencies. A Valkey outage degrades rate limiting to a conservative
+  in-process limiter and does not by itself endanger money (ADR-18); the exact readiness conditions per process
+  are defined in [ARCHITECTURE.md](./ARCHITECTURE.md).
+- The gateway's own health and metrics endpoints (BF-50, Verified (main; identifier present at tag)) are on its
+  private listener and are never published. Staff see the gateway's state through `GET /gateway/health`
+  (section 5.20).
+
+---
+
+## 8. API lifecycle
+
+### 8.1 Source of truth
+
+| Stage | Source of truth |
+|---|---|
+| Phase 0 (now) | This document. It is a design; nothing is implemented. |
+| From Phase 1 | Three OpenAPI 3.1 files in the repository: `apps/core/api/openapi/inference.yaml`, `management.yaml` and `admin.yaml`. Phase 1 creates their skeletons; each later phase fills in the groups it implements. |
+| After Phase 1 | Where this document and an OpenAPI file disagree, the OpenAPI file wins and this document is corrected. Changes to an API are made in the OpenAPI file first. |
+
+The TypeScript client used by both frontends (`packages/api-client`) is generated from the OpenAPI files, so the
+consoles cannot drift from the contract. Items marked "proposal" or "fixed in the OpenAPI file" in this document
+(page sizes, problem codes, header names, value formats) are decided when those files are written.
+
+### 8.2 Versioning
+
+- The major version is part of the path: `/v1`, `/api/v1`, `/admin/v1`. The three surfaces are versioned
+  independently.
+- **Not breaking** (no version change): new endpoints; new optional request fields; new response fields; new
+  enumeration values in responses; new error codes within an existing HTTP status and `type`; new response
+  headers. Clients must ignore response fields and headers they do not know and must treat unknown enumeration
+  values and error codes as their general case.
+- **Breaking** (needs a new major version, served side by side for a notice period): removing or renaming an
+  endpoint or field; changing a type or the meaning of a field; making an optional request field required;
+  changing an HTTP status for an existing condition.
+- The Inference API additionally follows the OpenAI wire format. When OpenAI adds a request parameter, BDRouter
+  does not accept it automatically: it stays rejected (400 `unsupported_parameter`) until it has been assessed
+  against the allow-list rule of section 3.3 and added deliberately. Moving a parameter from rejected to
+  accepted is not a breaking change.
+- Tightening a limit or changing a default that affects cost or output (for example a model's
+  `default_output_cap`) is not a wire change but is announced like one, because it changes results for existing
+  clients.
+- The Admin API has one consumer, the staff console, which is deployed together with it; its compatibility
+  window can be short.
+
+### 8.3 Deprecation
+
+- Models have their own lifecycle in the catalog (`draft`, `active`, `deprecated`, `disabled`), independent of
+  API versions. A deprecated model is announced in the public catalog before it is disabled. How a deprecated
+  model behaves on the Inference API in the meantime is open (API-Q19).
+- Deprecated endpoints and fields are marked in the OpenAPI files and announced to customers; the proposal is
+  to signal them additionally with response headers. The length of the notice period is a product policy the
+  owner sets (API-Q23); no period is assumed here.
+- Changes in the pinned gateway version never change the public contract by themselves: all gateway knowledge
+  sits behind Core's adapter (ADR-04), and a gateway upgrade is gated by the contract tests (ADR-26).
+
+### 8.4 Conformance
+
+From Phase 1 the build checks that handlers and OpenAPI files agree and that the generated client is current.
+Compatibility of the Inference API with OpenAI client libraries is tested against the mock upstream, including
+the differences listed in section 3.12. The phase plan is in
+[DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
+
+---
+
+## 9. Open questions and owner decisions
+
+### 9.1 Owner decisions that shape this API
+
+The full list and its status are in [PRD.md](./PRD.md). This document states the recommendations of the
+Phase 0 documents where there is one and resolves none of them.
+
+| Id | Decision | Effect on this specification | Recommendation in the Phase 0 documents |
+|---|---|---|---|
+| OD-01 | Wallet currency, and who sets the exchange rate and spread | The `currency` of every amount; the FX endpoints of section 5.10; whether the catalog shows wallet-currency prices | BDT wallet, USD list prices, staff-managed versioned rate; needs finance and legal confirmation |
+| OD-02 | Disconnect policy: drain or cancel per model | Section 3.7; the `on_disconnect` field of provider models | Drain by default; cancel only as a verified per-model opt-in |
+| OD-03 | Charging policy, row by row | Which errors and partial results are charged (sections 3.6, 3.7, 3.9) | The defaults in BILLING_DESIGN.md |
+| OD-04 | Payment gateway for BDT, merchant onboarding, minimum top-up amount | Section 4.8 validation; the whole of section 6; gateway checkout endpoints | Launch with manual top-up claims; choose a gateway later |
+| OD-05 | VAT and tax treatment, invoices and receipts | `tax_micros`; receipt and invoice endpoints, which are not designed | None; needs an accountant or legal opinion |
+| OD-06 | Refund policy, promotional or sign-up credit, credit expiry | Refund endpoints of section 5.15; goodwill credits; `non_refundable_micros` | No automatic sign-up or promotional credit in the first release; a goodwill credit or credit-direction adjustment is non-refundable unless its approval payload explicitly marks it refundable |
+| OD-07 | Launch providers and models | The content of `GET /v1/models` and of the catalog; every model slug in this document is only an example | None |
+| OD-08 | Whether to offer BYOK, and its fee model | The Later groups of section 4.11 | None; the shape is agreed so that it can be added |
+| OD-09 | What "marketplace" means beyond a public model catalog | Section 4.10 | A public catalog operated by BDRouter only |
+| OD-11 | Hosting target, region and deployment model | All base URLs; the reverse proxy requirements of sections 1.2 and 2.2 | None |
+| OD-12 | Email provider and sender domain; SMS or phone sign-up | Email verification and password reset flows of section 4.4 | Email only; development uses a local mail catcher |
+| OD-14 | Data-retention periods and privacy policy; KYC, if any | How far back request history, usage and the audit log can be queried; whether sign-up or top-up needs more fields | Proposed defaults in SECURITY.md, to be confirmed |
+| OD-15 | Target scale | Numeric values of the limits in section 3.11 | None |
+| OD-17 | Staffing for maker-checker | Single-operator mode in section 5.3 | Single-operator mode is treated as a temporary exception |
+
+### 9.2 Open questions local to this document
+
+These are gaps or choices in the endpoint contracts. None blocks Phase 1; each is settled when the relevant
+OpenAPI group is written, and those marked "owner" need the owner's view. A row that begins with "Settled"
+records a decision that is already part of this design; its id is kept so that references to it resolve.
+
+| Id | Question | Proposal | Decided by |
+|---|---|---|---|
+| API-Q1 | May browsers call the Inference API cross-origin, or is it server-to-server only? | Server-to-server only in the first release; API keys must not be embedded in browser code | Owner, with SECURITY.md |
+| API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; the console grants both by default | OpenAPI |
+| API-Q3 | Are cache-write tokens exposed in the inline `usage` object, which has no standard OpenAI field for them? | Expose only in the request record at first | OpenAPI |
+| API-Q4 | Does Core send its own keep-alive comments on streams, given that gateway heartbeats are not forwarded and intermediaries may close idle connections? | Yes, at a configurable interval, once a proxy is chosen | Architecture |
+| API-Q5 | What does the inline usage show when the provider reported none and settlement is deferred? | Omit the usage object or chunk instead of reporting zeros, which would read as "free" | OpenAPI, with BILLING_DESIGN.md |
+| API-Q6 | Embeddings: handling of `user`, and the error code for token-array input | `user` accepted and not forwarded; 400 `unsupported_parameter` with `param: "input"` | OpenAPI |
+| API-Q7 | Rate-limit headers: which limit they describe when key and organization limits both apply, and the format of the reset values | The limit closer to exhaustion; the format used by OpenAI clients | OpenAPI |
+| API-Q8 | Which endpoint lets a customer change the low-balance threshold, which is stored on the wallet | Accept it in the notification settings | OpenAPI |
+| API-Q9 | Key rotation: new record or same record, and is there an overlap window for the old secret? | New record and prefix; old key revoked at once; consider an optional short overlap later | Owner, with SECURITY.md |
+| API-Q10 | Where do customers find the account to pay into for a manual top-up, and is it served by the API? | Static console content configured at deployment; no endpoint | Owner (OD-04) |
+| API-Q11 | May a customer withdraw a pending claim? | Not in the first release | Owner |
+| API-Q12 | How is a `private` model made available to specific organizations? | Not used in the first release; all listed models are public | Owner (OD-09) |
+| API-Q13 | Does the public catalog show the current exchange rate or indicative wallet-currency prices? | Show USD list prices and the current rate, labelled as subject to change | Owner (OD-01) |
+| API-Q14 | Role mapping for groups the matrix does not name (users, payments list, approvals list, gateway health); who approves an organization limit change | As mapped in sections 5.2, 5.3 and 5.15; limit changes approved by a second `owner` or `support` user | Owner (OD-17) |
+| API-Q15 | Operations required by the other documents but not yet placed on an endpoint (table below) | See the table | OpenAPI, per phase |
+| API-Q16 | Settled: the review of a customer claim is one staff decision, creates no approval request, is recorded on the intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and appears in the daily review list; I9 covers `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal`, `chargeback` and staff-entered `topup`; customer-claim top-ups are covered by I6 (sections 5.3 and 5.15). | — | — |
+| API-Q17 | Settled: every price and FX version needs an approved request; a change beyond the configured percentage can never be approved under the single-operator exception and needs a second, different staff user (sections 5.3 and 5.14). | — | — |
+| API-Q18 | Settled: a claim whose verified amount differs is rejected and the customer files a corrected claim; the reference uniqueness applies only to intents that are not `rejected`, `cancelled` or `expired` (partial unique index) (sections 4.8 and 5.15). | — | — |
+| API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503 | OpenAPI |
+| API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached, 502 when it answers with a fault | OpenAPI |
+| API-Q21 | Conventions proposed in this document only: RFC 3339 timestamps, page sizes, the problem code vocabulary, the problem `type` URI scheme, the CSRF header name, idempotency conflict codes and key retention, CSRF on the Admin API | As proposed in sections 2, 4.2 and 5.1 | OpenAPI |
+| API-Q22 | Programmatic access to the Management API (for example reading usage from a script) | Not in the first release; consider a read-only management scope for API keys later | Owner |
+| API-Q23 | Notice period for deprecating endpoints, fields and models | None assumed | Owner |
+| API-Q24 | Settled: a frozen or closed wallet answers 403, type `permission_error`, code `wallet_inactive`, not retryable; wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance answers 403, not 402; only within the cache bound of at most 30 seconds after a freeze may the early refusal at authentication still be 402 (sections 3.1, 3.9.2 and 3.9.3). | — | — |
+| API-Q25 | Does a 402 carry the required and the available amount in machine-readable form, in addition to the message (section 3.9.1)? | Three response headers: `x-bdrouter-required-micros`, `x-bdrouter-available-micros`, `x-bdrouter-currency` | OpenAPI, with BILLING_DESIGN.md |
+
+**API-Q15: operations required by the other documents but not yet placed on an endpoint.**
+
+| Operation | Why it is required | Proposed home |
+|---|---|---|
+| Staff-entered manual top-up (no customer claim) | The manual top-up rules and approval kind `manual_topup` | Payments group |
+| Wallet adjustment request | Approval kind `wallet_adjustment`; ledger type `adjustment` | Wallets group |
+| Goodwill credit request | Approval kind `goodwill_credit`; ledger type `goodwill_credit` | Wallets group |
+| Write-off of a negative balance; recording a chargeback | Ledger types `writeoff` and `chargeback`; staff-initiated postings use approval kind `wallet_adjustment` with the ledger type named in the payload | Wallets group; chargebacks with the payment gateway phase |
+| Recording a refund payout | Refund statuses `processing` and `succeeded`; ledger type `refund_payout` | Refunds |
+| Freezing and unfreezing a wallet | Wallet status `frozen` | Wallets group |
+| Manual release of a hold that is stuck `held`, as the resolution of a reconciliation item | Reservation `closed_by = staff` (`held → released` through the same compare-and-set; no ledger posting); audited | Reconciliation group; roles `owner`, `finance` |
+| Cancelling a pending approval; expiry of pending approvals | Approval statuses `cancelled` and `expired` | Approvals group |
+| Staff TOTP enrolment, staff recovery codes, staff password change, staff session list | Mandatory TOTP for every staff user; the first user is created from the command line. TOTP enrolment and recovery-code generation are secret-bearing endpoints in the sense of section 2.7 (response never stored for replay) | Admin auth group |
+| Staff revocation of a customer's API key | The abuse-response procedure (suspend the organization, revoke keys) and leaked-key handling | Organizations group |
+| Listing gateway profiles | Routes reference a gateway profile | Read-only, next to gateway health |
+| Matching gateway settlement payouts | Ledger type `payout`; reconciliation R5 | With the payment gateway phase |
+
+Customer email change and account deletion are not in this list. The first release has no self-service
+endpoint for either. Account deletion is a staff-run procedure ([SECURITY.md](./SECURITY.md), section 12.6),
+available from Phase 5, before any private beta; self-service email change and account deletion are Later.
+
+Legal, tax, banking and payment-gateway questions specific to Bangladesh are not answered anywhere in this
+document. Where an endpoint depends on one (tax fields, receipts, refunds, payment methods, identity checks),
+the dependency is stated and the decision is left to the owner with professional advice.

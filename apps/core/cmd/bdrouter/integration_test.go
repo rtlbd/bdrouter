@@ -16,7 +16,7 @@ func TestServeReportsEachDependency(t *testing.T) {
 	env := serveEnv(t, dbtest.New(t).Reveal())
 	stop := startServe(t, env)
 	defer stop()
-	// No gateway adapter exists yet, so the process must not call itself ready.
+	// Nothing listens at the address of the gateway.
 	if code, checks := readiness(t, env); code != 503 || checks["postgres"] != "ok" || checks["gateway"] != "unavailable" {
 		t.Errorf("/readyz: %d %v", code, checks)
 	}

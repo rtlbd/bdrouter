@@ -7,12 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rtlbd/bdrouter/apps/core/internal/inference"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 )
 
 // TestRoutesMatchOpenAPI keeps the server and its published contract in step.
 func TestRoutesMatchOpenAPI(t *testing.T) {
-	for _, surface := range []httpserver.Surface{inferenceSurface(), managementSurface(), adminSurface()} {
+	for _, surface := range []httpserver.Surface{inferenceSurface(&inference.Service{}), managementSurface(), adminSurface()} {
 		t.Run(surface.Name, func(t *testing.T) {
 			document, err := os.ReadFile("../../api/openapi/" + surface.Name + ".yaml")
 			if err != nil {

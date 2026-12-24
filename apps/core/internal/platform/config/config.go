@@ -39,6 +39,7 @@ type Serve struct {
 type Gateway struct {
 	BaseURL           *url.URL
 	ManagedDefaultKey Secret // credential of the gateway profile "managed-default"
+	CanaryProvider    string // a provider of that profile, by its name in the gateway
 }
 
 // Migrate holds the settings of "bdrouter migrate".
@@ -62,6 +63,7 @@ func LoadServe(getenv func(string) string) (Serve, error) {
 		Gateway: Gateway{
 			BaseURL:           r.origin("GATEWAY_BASE_URL"),
 			ManagedDefaultKey: r.secret("GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"),
+			CanaryProvider:    r.name("GATEWAY_CANARY_PROVIDER"),
 		},
 	}
 	// The owner role can disable every protection in the database, so a long-running
@@ -160,6 +162,15 @@ func (r *reader) origin(name string) *url.URL {
 		return nil
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}
+}
+
+func (r *reader) name(name string) string {
+	v, ok := r.required(name)
+	if ok && strings.Trim(v, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+		r.fail(name, "may contain only small letters, digits, - and _")
+		return ""
+	}
+	return v
 }
 
 func (r *reader) internalAddr() string {

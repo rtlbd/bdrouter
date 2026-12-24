@@ -28,7 +28,7 @@ GOVULNCHECK   := $(BIN)/$(GOVULNCHECK_VERSION)/govulncheck
 GO_MODULES := apps/core tests
 
 # Packages of the tests module that need running containers have their own targets.
-UNIT_TEST_PACKAGES = $$(go list ./... | grep -Ev '/(contract|e2e)$$')
+UNIT_TEST_PACKAGES = $$(go list ./... | grep -Ev '/(adapter|contract|e2e)$$')
 
 COMPOSE := docker compose --env-file .env -f deploy/compose/docker-compose.dev.yml
 
@@ -189,6 +189,10 @@ test-contract: ## Run the gateway contract tests against the pinned image (GROUP
 	if grep -q 'no tests to run' '$(CONTRACT_LOG)'; then echo 'no test matches the filter' >&2; status=1; fi; \
 	(cd tests && go run ./cmd/contract-summary $(if $(CONTRACT_FILTER),,-all -since "$$started")) || $(if $(CONTRACT_FILTER),true,status=1); \
 	exit $$status
+
+.PHONY: test-adapter
+test-adapter: ## Run the tests of the gateway adapter against the pinned image
+	cd tests && go test -tags adapter -count=1 -timeout 15m -v ./adapter/
 
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end test of the walking skeleton

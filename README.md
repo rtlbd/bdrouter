@@ -66,6 +66,7 @@ make bifrost-lint     # the gateway configuration template is safe
 make web-check        # type-check, lint, test and build the frontend workspace
 make secret-scan      # scan the full Git history
 make test-integration # Core tests against PostgreSQL (needs Docker)
+make test-adapter     # Core's gateway adapter against the pinned image (needs Docker)
 make test-contract    # gateway contract tests against the pinned image (needs Docker)
 make test-e2e         # end-to-end test of the walking skeleton (needs Docker)
 ```

@@ -1,6 +1,7 @@
 package mockupstream
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,9 +189,9 @@ func runScript(w http.ResponseWriter, r *http.Request, call apiCall, d Directive
 	}
 	switch d.Scenario {
 	case RateLimit:
-		return writeError(w, http.StatusTooManyRequests, "The mock was scripted to report a rate limit.")
+		return writeError(w, http.StatusTooManyRequests, cmp.Or(d.ErrorMessage, "The mock was scripted to report a rate limit."))
 	case Error:
-		return writeError(w, orDefault(d.Status, defaultErrorStatus), "The mock was scripted to fail.")
+		return writeError(w, orDefault(d.Status, defaultErrorStatus), cmp.Or(d.ErrorMessage, "The mock was scripted to fail."))
 	default:
 		return call.answer(w, r, d, attempt)
 	}

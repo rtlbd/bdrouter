@@ -81,10 +81,23 @@ type Directive struct {
 	FirstByteDelayMS *int `json:"first_byte_delay_ms,omitempty"`
 	// ErrorMode applies to the midstream_error scenario.
 	ErrorMode ErrorMode `json:"error_mode,omitempty"`
+	// ErrorMessage replaces the message of the scripted error. A real provider may
+	// quote the request there.
+	ErrorMessage string `json:"error_message,omitempty"`
+	// ToolCall makes the model answer with a call of this function instead of text.
+	// It exists for non-streaming chat completions only.
+	ToolCall *ToolCall `json:"tool_call,omitempty"`
 	// HangAfterChunks makes the hang scenario stop a stream after this many
 	// content chunks; 0 sends only the response headers. When it is absent, or
 	// the request does not stream, nothing at all is answered.
 	HangAfterChunks *int `json:"hang_after_chunks,omitempty"`
+	// HangAfterFinish makes that stream send its finish reason before it stops,
+	// but neither usage nor [DONE].
+	HangAfterFinish bool `json:"hang_after_finish,omitempty"`
+	// ChunkUsage makes every content chunk of a stream report the usage so far, as
+	// some OpenAI-compatible servers do: all prompt tokens, and one completion token
+	// per chunk. Like the final usage, it is sent only on request.
+	ChunkUsage bool `json:"chunk_usage,omitempty"`
 	// Steps override the directive for the first attempts of one ID: Steps[0] for
 	// the first request, and so on. Only the fields a step names are overridden.
 	// Attempts beyond the last step use the directive without override.
@@ -103,6 +116,15 @@ type Usage struct {
 	Completion *int64 `json:"completion,omitempty"`
 	Cached     *int64 `json:"cached,omitempty"`
 	Reasoning  *int64 `json:"reasoning,omitempty"`
+	// CacheWrite adds prompt_tokens_details.cache_write_tokens, which is absent otherwise.
+	CacheWrite *int64 `json:"cache_write,omitempty"`
+}
+
+// ToolCall is the scripted call of a function that the request declares.
+type ToolCall struct {
+	Name string `json:"name"`
+	// Arguments is the text of the arguments, by convention a JSON object.
+	Arguments string `json:"arguments"`
 }
 
 const (
@@ -263,8 +285,14 @@ func (d Directive) checkEffect() error {
 		return fmt.Errorf("status has no effect in scenario %q", d.Scenario)
 	case d.ErrorMode != "" && d.Scenario != MidstreamError:
 		return fmt.Errorf("error_mode has no effect in scenario %q", d.Scenario)
+	case d.ErrorMessage != "" && d.Scenario != Error && d.Scenario != RateLimit && d.Scenario != MidstreamError:
+		return fmt.Errorf("error_message has no effect in scenario %q", d.Scenario)
+	case d.ToolCall != nil && (d.Scenario == Error || d.Scenario == RateLimit || d.Scenario == Hang):
+		return fmt.Errorf("tool_call has no effect in scenario %q", d.Scenario)
 	case d.HangAfterChunks != nil && d.Scenario != Hang:
 		return fmt.Errorf("hang_after_chunks has no effect in scenario %q", d.Scenario)
+	case d.HangAfterFinish && d.HangAfterChunks == nil:
+		return errors.New("hang_after_finish has no effect without hang_after_chunks")
 	}
 	return nil
 }

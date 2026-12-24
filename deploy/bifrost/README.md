@@ -71,6 +71,14 @@ deeper, is ignored without a warning. The lint is therefore the only protection 
 Rules 1 to 6 are those of work package 1.5 in the roadmap. Rule 7 covers the remaining file properties of the
 profile.
 
+## Known defect: a negative token count stops the process
+
+Observed on the pinned image: when a provider reports a negative `prompt_tokens`, the telemetry plugin panics
+(`counter cannot decrease in value`) outside any recovery, and the whole process exits with code 2. Every request
+in flight loses its answer. Core then keeps their holds and answers 502, and it answers 503 until the gateway runs
+again. Nothing restarts the gateway in the development environment: run `make dev-up`. A production deployment
+needs a restart policy, and an alert on it.
+
 ## Signature status
 
 No signature was found for the v2.9.2 image. Checked on 2026-12-24, for the digest in `VERSION`:

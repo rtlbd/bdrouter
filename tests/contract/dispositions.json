@@ -1,0 +1,304 @@
+{
+  "CT-01": [],
+  "CT-02": [],
+  "CT-03": [],
+  "CT-04": [],
+  "CT-05": [],
+  "CT-06": [
+    {
+      "check": "errors_of_the_provider_carry_an_error_type",
+      "outcome": "fail",
+      "observed": {
+        "upstream_400": null,
+        "upstream_401": "provider_credentials_exhausted",
+        "upstream_402": "provider_credentials_exhausted",
+        "upstream_403": "provider_credentials_exhausted",
+        "upstream_404": null,
+        "upstream_409": null,
+        "upstream_413": null,
+        "upstream_422": null,
+        "upstream_429": null,
+        "upstream_500": null,
+        "upstream_502": null,
+        "upstream_503": null,
+        "upstream_504": null,
+        "upstream_529": null
+      },
+      "consequence": "Correct BF-43 and the port's error mapping (ARCHITECTURE 7.2). Bifrost sets extra_fields.error_type only on what it declares itself: refusals by governance (policy_*) and provider_credentials_exhausted. An error of the provider, a failed connection and a timeout have none. Proposed: the adapter uses the prefix of error_type when it is present; otherwise is_bifrost_error true means that the gateway ended the request, and else the status decides (400, 404, 409, 413 and 422 caller, the rest provider). In a stream, status_code of the error event takes the place of the HTTP status. The last check of this test shows that this rule separates all cases, among them 402 and 429 of governance and of the provider. An error whose domain is unclear is a platform fault and is never charged.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-07": [],
+  "CT-08": [],
+  "CT-09": [
+    {
+      "check": "stream_deadline_carries_billed_usage",
+      "outcome": "fail",
+      "observed": {
+        "billed_usage": null,
+        "http_status": 504,
+        "log": {
+          "cost": null,
+          "status": "error",
+          "token_usage": null
+        }
+      },
+      "consequence": "For this case only Core's backstop path remains and the cost is absorbed (B.3). The request timeout ends a stream only while the provider has sent no response headers, so nothing was delivered and Bifrost has nothing to estimate from: the hold is released. Correct BF-46: over HTTP no deadline ends a stream that has started; the idle timeout and Core's maximum duration do.",
+      "basis": "predefined"
+    },
+    {
+      "check": "stream_idle_timeout_is_a_504",
+      "outcome": "fail",
+      "observed": {
+        "error.type": null,
+        "status_code": null
+      },
+      "consequence": "Correct BF-46 and failure branch 8a. The error event of a stream idle timeout has no status_code and no error.type; it has is_bifrost_error true, the text \"stream idle timeout\" in error.error, and the billed usage. Proposed: the adapter reads extra_fields.billed_usage from every error event, whatever its status, and takes an event with is_bifrost_error true and without a status for a stream that the gateway ended.",
+      "basis": "proposed"
+    },
+    {
+      "check": "stream_silent_before_the_first_chunk_is_a_504",
+      "outcome": "fail",
+      "observed": {
+        "error.type": null,
+        "http_status": 500,
+        "status_code": null
+      },
+      "consequence": "The caller gets HTTP 500 without a type and without usage when the provider sends the headers of a stream and then nothing. Proposed: the adapter maps a 500 with is_bifrost_error true to a gateway fault; nothing was delivered, so the hold is released and a possible cost is absorbed.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-10": [
+    {
+      "check": "a_finished_row_is_not_changed_by_a_duplicate",
+      "outcome": "fail",
+      "observed": {
+        "after": {
+          "request": "second",
+          "tokens": {
+            "completion": 10,
+            "prompt": 100,
+            "total": 110
+          }
+        },
+        "before": {
+          "request": "second",
+          "tokens": {
+            "completion": 20,
+            "prompt": 200,
+            "total": 220
+          }
+        }
+      },
+      "consequence": "Uniqueness is enforced in Core only (B.3, ADR-12). A duplicate is not always dropped: when a request ends after the row of a later request with the same id was written, Bifrost overwrites the tokens of that row and keeps its metadata, so the finished row belongs to no single request. Core must never reuse an attempt_id, not even for a retry after an error whose outcome is unknown.",
+      "basis": "predefined"
+    }
+  ],
+  "CT-11": [],
+  "CT-12": [
+    {
+      "check": "an_exhausted_platform_key_gives_the_upstream_status_with_the_template",
+      "outcome": "fail",
+      "observed": {
+        "401": 502,
+        "402": 502,
+        "403": 502
+      },
+      "consequence": "Correct BF-47 and SECURITY. With max_retries 1 and one key, Bifrost answers 502 with error_type provider_credentials_exhausted, which is easier to recognise. The status of the provider, with its text, still comes through with max_retries 0, and with two keys that are both refused (observed: 401 invalid_api_key without an error_type). Proposed: the adapter handles both forms as a platform fault that raises an alarm, and never relays the status or the text to the customer.",
+      "basis": "proposed"
+    },
+    {
+      "check": "upstream_calls_never_exceed_max_retries_plus_one",
+      "outcome": "fail",
+      "observed": {
+        "keys": 2,
+        "max_retries": 1,
+        "upstream_requests": 3
+      },
+      "consequence": "Correct the timeout hierarchy (ARCHITECTURE 8.4). Bifrost tries another key after a refused one in addition to max_retries, so a provider with n keys can be called max_retries + n times. The formula of Core's limit has to use that number: with 120 s per call, one key stays below Core's 300 s and two keys do not. Proposed: one key per provider at first, which the template has; the configuration lint compares the formula with Core's limit.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-13": [],
+  "CT-14": [
+    {
+      "check": "refused_chatgpt",
+      "outcome": "fail",
+      "observed": {
+        "codex_models": {
+          "status": 502,
+          "error.type": "provider_connection_failed",
+          "names_the_vendor_host": true,
+          "key": "openai-key"
+        },
+        "codex_responses": {
+          "error.type": null,
+          "key": "openai-key",
+          "names_the_vendor_host": true,
+          "status": 500
+        }
+      },
+      "consequence": "The path-filtering proxy in front of Bifrost becomes mandatory (B.3) from the moment a built-in provider openai is declared: it lets through /v1/chat/completions, /v1/embeddings, /health and the management routes that Core uses, and nothing else. An empty allowed_routes does not cover /chatgpt_passthrough: Bifrost selects the stored key of openai and connects to https://chatgpt.com, whatever base_url says; the test only sees the failed connection, because the network has no egress. Proposed in addition: outbound traffic of Bifrost is limited to the hosts of the configured providers. The template itself is not affected, because it declares a custom provider only (400).",
+      "basis": "predefined"
+    }
+  ],
+  "CT-18": [
+    {
+      "check": "provider_error_names_its_fault_domain",
+      "outcome": "fail",
+      "observed": {
+        "400": null,
+        "429": null,
+        "500": null,
+        "503": null
+      },
+      "consequence": "Correct BF-43 and the port's error mapping (ARCHITECTURE 7.2). An error that Bifrost passes on from the provider has no extra_fields.error_type, and neither has the 400 that Bifrost gives for a request without input. Proposed: the adapter uses error_type when it is present. Otherwise it classifies by HTTP status, and takes the error for the provider's when is_bifrost_error is false and extra_fields.routing_info.provider is set; routing_info is empty when no provider was called. CT-06 and CT-27 have to confirm this for the other errors.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-19": [],
+  "CT-20": [
+    {
+      "check": "cap_below_16_reaches_the_provider_unchanged",
+      "outcome": "fail",
+      "observed": {
+        "built_in_provider_chat": {
+          "1": 16,
+          "15": 16
+        },
+        "built_in_provider_stream": {
+          "1": 16,
+          "15": 16
+        },
+        "custom_provider_chat": {
+          "1": 16,
+          "15": 16
+        },
+        "custom_provider_stream": {
+          "1": 16,
+          "15": 16
+        }
+      },
+      "consequence": "Restate the guarantee of ADR-08. Bifrost raises max_completion_tokens below 16 to 16, with every compatibility flag false and without reporting it, so a hold computed from a smaller cap is not an upper bound. It was observed for a custom and the built-in OpenAI provider; by the source, all OpenAI-wire providers share this converter, so excluding the provider (B.3) would exclude all of them. Proposed: Core never sends less than 16; the effective cap, the hold and x-bdrouter-max-output-tokens use at least 16, or a smaller customer value is refused. The owner chooses.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_model_nothing_is_dropped_or_converted",
+      "outcome": "fail",
+      "observed": {
+        "changed": {
+          "logprobs": "absent",
+          "temperature": "absent",
+          "top_logprobs": "absent",
+          "top_p": "absent"
+        },
+        "report": {
+          "converted_request_type": null,
+          "dropped_compat_plugin_params": null
+        }
+      },
+      "consequence": "The cap is not affected, so ADR-08 holds. For the reasoning models of the built-in OpenAI provider, which Bifrost knows by name (observed for o3), the sampling parameters are removed without a report, whatever the compatibility flags say. Proposed: the catalog marks such models, and Core refuses these parameters with 400 unsupported_parameter; correct BF-63, which names the compatibility plugin as the only place where parameters are dropped.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-21": [
+    {
+      "check": "a_canary_detects_a_value_without_prefix_on_an_existing_database",
+      "outcome": "fail",
+      "observed": {
+        "exit_code": 0,
+        "healthy": true,
+        "status_with_the_configured_value": 200,
+        "status_with_the_previous_value": 401
+      },
+      "consequence": "Re-evaluate the canary requirement of BF-30 and ARCHITECTURE 7 (B.3, ADR-06). On a database that already has the key, Bifrost replaces a value without the sk-bf- prefix, but the reference stays as the previous value until vk_rotation_cooldown ends (one hour in the template). The canary after the start passes, and every request is refused with 401 an hour later (observed with a cooldown of 8 s). On an empty database the value is refused at once. Proposed: Core refuses at its own start a profile key without the prefix, the deployment checks it before Bifrost starts, and the canary runs periodically.",
+      "basis": "proposed"
+    },
+    {
+      "check": "added_routing_rule_is_pruned",
+      "outcome": "fail",
+      "observed": {
+        "rules": 1,
+        "upstream_model": "mock-embed-1"
+      },
+      "consequence": "Re-evaluate ADR-29 (B.3). A section that the file does not name is not authoritative: a routing rule added through /api survives every restart and redirects explicit provider/model requests. Proposed: declare \"routing_rules\": [] under governance in the template, which prunes it (observed), require it in the configuration lint, and review every other section the template leaves out; a pricing override added through /api survives a restart as well (observed).",
+      "basis": "proposed"
+    },
+    {
+      "check": "both_values_work_during_the_cooldown",
+      "outcome": "fail",
+      "observed": {
+        "new": 200,
+        "old": 401
+      },
+      "consequence": "Re-evaluate ADR-06 and ADR-29 (B.3). Bifrost stores the env reference, not the value, so a changed variable is no rotation and vk_rotation_cooldown has no effect: the old value stops working at the start. Proposed: switch Core and Bifrost together under drain mode; or refer to a second variable while the first stays set, which does give a cooldown (observed).",
+      "basis": "proposed"
+    },
+    {
+      "check": "key_value_rotated_through_the_api_is_reverted",
+      "outcome": "fail",
+      "observed": {
+        "declared": 401,
+        "rotated": 200
+      },
+      "consequence": "Re-evaluate ADR-06 and ADR-29 (B.3). A key value rotated through /api stays active after a restart, and the declared value is refused once the cooldown of that rotation is over. Proposed: the runbook forbids the rotate route and recovers by declaring a value never used before (observed to work); the canary runs periodically, not only after a start, because the declared value still works during the cooldown.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-22": [
+    {
+      "check": "no_request_text_in_the_row_of_quoted_error",
+      "outcome": "fail",
+      "observed": {
+        "hidden": true,
+        "fields": [
+          "content_summary",
+          "error_details"
+        ]
+      },
+      "consequence": "Stop and review (roadmap 7.2). ADR-25 cannot be claimed without a limit: with content logging disabled Bifrost still stores the message of an upstream error, up to 2048 bytes, and a provider may quote the request in it. No setting was found that switches this off. Proposed: Core refuses invalid requests itself, so that few of them reach a provider; log_retention_days is kept as short as evidence and reconciliation allow; the database bifrost counts as one that may hold fragments of content; the privacy statement names the exception.",
+      "basis": "proposed"
+    },
+    {
+      "check": "no_request_text_in_the_row_of_tool",
+      "outcome": "fail",
+      "observed": {
+        "hidden": true,
+        "fields": [
+          "tool_call_names"
+        ]
+      },
+      "consequence": "Stop and review (roadmap 7.2). The names of the functions a model calls are stored although content logging is disabled; arguments, descriptions and answers are not. Names are chosen by the customer. Proposed: accept it as metadata, name it in ADR-25 and in the privacy statement, with the same retention as the log row.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-23": [],
+  "CT-24": [],
+  "CT-25": [],
+  "CT-26": [
+    {
+      "check": "stream_deadline_is_a_504_with_billed_usage",
+      "outcome": "fail",
+      "observed": {
+        "billed_usage": false,
+        "error.type": "request_timed_out",
+        "status_code": 504
+      },
+      "consequence": "Bifrost's timer fires in time, but no usage is reported: only Core's backstop path remains and the cost is absorbed (B.3). See CT-09: this timer ends a stream only before the response headers of the provider, when nothing was delivered.",
+      "basis": "predefined"
+    },
+    {
+      "check": "stream_idle_is_a_504_with_billed_usage",
+      "outcome": "fail",
+      "observed": {
+        "billed_usage": true,
+        "error.type": null,
+        "status_code": null
+      },
+      "consequence": "The timer fires in time and the usage is there; only the 504 is missing. See stream_idle_timeout_is_a_504 of CT-09: the adapter must not depend on the status.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-27": [],
+  "CT-28": []
+}

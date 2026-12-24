@@ -78,6 +78,7 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 		"API_KEY_PEPPER":                      "dev-only-pepper-" + secretMarker,
 		"GATEWAY_BASE_URL":                    "http://127.0.0.1:1",
 		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": "dev-only-key-" + secretMarker,
+		"GATEWAY_CANARY_PROVIDER":             "a-provider",
 		"LOG_LEVEL":                           "debug",
 	}
 	for _, name := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "INTERNAL"} {

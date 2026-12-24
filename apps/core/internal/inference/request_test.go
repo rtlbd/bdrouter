@@ -1,0 +1,177 @@
+package inference
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
+	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func TestParseChat(t *testing.T) {
+	for name, test := range map[string]struct {
+		body string
+		want chatCall
+	}{
+		"minimal": {
+			`{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
+			chatCall{
+				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+			},
+		},
+		"every field": {
+			`{"model":"m","messages":[{"role":"system","content":"a"},{"role":"developer","content":"b"},
+			  {"role":"assistant","content":""},{"role":"user","content":[{"type":"text","text":"<c>"},{"text":"d","type":"text"}]}],
+			  "max_tokens":20,"max_completion_tokens":10,"temperature":0,"top_p":1,"frequency_penalty":-2,"presence_penalty":1.5,
+			  "seed":-7,"stop":["x","y"],"n":1,"stream":false,"user":"u","safety_identifier":"s","metadata":{"any":["thing"]}}`,
+			chatCall{
+				model: "m", requestedCap: 10, estimate: pricing.InputEstimate{ASCIIBytes: 6, TextParts: 5},
+				upstream: aigateway.ChatRequest{
+					Messages: []aigateway.Message{
+						{Role: "system", Parts: []string{"a"}},
+						{Role: "developer", Parts: []string{"b"}},
+						{Role: "assistant", Parts: []string{""}},
+						{Role: "user", Parts: []string{"<c>", "d"}},
+					},
+					Temperature: ptr(0.0), TopP: ptr(1.0), FrequencyPenalty: ptr(-2.0), PresencePenalty: ptr(1.5),
+					Seed: ptr(int64(-7)), Stop: []string{"x", "y"},
+				},
+			},
+		},
+		"null counts as absent": {
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null}`,
+			chatCall{
+				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+			},
+		},
+		"one stop sequence": {
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":3,"stop":"x"}`,
+			chatCall{
+				model: "m", requestedCap: 3, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				upstream: aigateway.ChatRequest{
+					Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}, Stop: []string{"x"},
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, problem := parseChat([]byte(test.body))
+			if problem != nil || !reflect.DeepEqual(got, test.want) {
+				t.Errorf("problem %+v\ngot  %+v\nwant %+v", problem, got, test.want)
+			}
+		})
+	}
+}
+
+func TestParseChatRefuses(t *testing.T) {
+	// with puts a field into an otherwise valid body.
+	with := func(field string) string {
+		return `{"model":"m","messages":[{"role":"user","content":"hi"}],` + field + `}`
+	}
+	message := func(m string) string { return `{"model":"m","messages":[` + m + `]}` }
+	const invalid, unsupported = "invalid_request", "unsupported_parameter"
+	for _, test := range []struct{ body, code, param string }{
+		{with(`"stream":true`), unsupported, "stream"},
+		{with(`"stream_options":{"include_usage":true}`), unsupported, "stream_options"},
+		{with(`"n":2`), unsupported, "n"},
+		{with(`"tools":[]`), unsupported, "tools"},
+		{with(`"response_format":{"type":"json_object"}`), unsupported, "response_format"},
+		{with(`"service_tier":"x"`), unsupported, "service_tier"},
+		{with(`"fallbacks":["other/model"]`), unsupported, "fallbacks"},
+		{with(`"Temperature":1`), unsupported, "Temperature"},
+		{message(`{"role":"user","content":"hi","name":"x"}`), unsupported, "messages[0].name"},
+		{message(`{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid"}}]}`), unsupported, "messages[1].content[0].image_url"},
+		{with(`"` + strings.Repeat("x", 300) + `":1`), unsupported, ""},
+
+		{``, invalid, ""},
+		{`[]`, invalid, ""},
+		{`null`, invalid, "model"},
+		{`{"model":"m"`, invalid, ""},
+		{with(`"seed":1`) + `{}`, invalid, ""},
+		{with(`"model":"other"`), invalid, "model"},
+		{"{\"model\":\"\xff\"}", invalid, ""},
+		{"\ufeff" + with(`"seed":1`), invalid, ""}, // a byte order mark
+		// The same name in another spelling, and tricks below the top level.
+		{with(`"max_tokens":5,"max_token\u0073":6`), invalid, "max_tokens"},
+		{with(`"metadata":{"a":1,"a":2}`), invalid, "metadata.a"},
+		{with(`"metadata":` + strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000)), invalid, ""},
+		{message(`{"role":"user","role":"system","content":"hi"}`), invalid, "messages[0].role"},
+		{message(`{"role":"user","Content":"hi","content":"hi"}`), unsupported, "messages[0].Content"},
+		{message(`{"role":"user","content":[{"type":"text","text":"a","TEXT":"b"}]}`), unsupported, "messages[0].content[0].TEXT"},
+		{message(`{"role":"user","content":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}}]}`), unsupported, "messages[0].content[0].cache_control"},
+		{with(`"max_tokens":1e2`), invalid, "max_tokens"},
+		{with(`"max_tokens":"5"`), invalid, "max_tokens"},
+		{with(`"temperature":1e999`), invalid, "temperature"},
+		{`{"messages":[{"role":"user","content":"hi"}]}`, invalid, "model"},
+		{`{"model":7}`, invalid, "model"},
+		{`{"model":"m"}`, invalid, "messages"},
+		{message(``), invalid, "messages"},
+		{message(`null`), invalid, "messages[0].role"},
+		{message(`{"role":"tool","content":"hi"}`), invalid, "messages[0].role"},
+		{message(`{"role":"user"}`), invalid, "messages[0].content"},
+		{message(`{"role":"user","content":null}`), invalid, "messages[0].content"},
+		{message(`{"role":"user","content":[]}`), invalid, "messages[0].content"},
+		{message(`{"role":"user","content":5}`), invalid, "messages[0].content"},
+		{message(`{"role":"user","content":[{"type":"text"}]}`), invalid, "messages[0].content"},
+		{message(`{"role":"user","content":[{"type":"image_url","text":"x"}]}`), invalid, "messages[0].content"},
+		{with(`"max_tokens":0`), invalid, "max_tokens"},
+		{with(`"max_completion_tokens":-1`), invalid, "max_completion_tokens"},
+		{with(`"max_tokens":1.5`), invalid, "max_tokens"},
+		{with(`"max_tokens":99999999999999999999`), invalid, "max_tokens"},
+		{with(`"temperature":2.1`), invalid, "temperature"},
+		{with(`"top_p":-0.1`), invalid, "top_p"},
+		{with(`"frequency_penalty":3`), invalid, "frequency_penalty"},
+		{with(`"presence_penalty":-3`), invalid, "presence_penalty"},
+		{with(`"stop":["a","b","c","d","e"]`), invalid, "stop"},
+		{with(`"stop":[""]`), invalid, "stop"},
+		{with(`"stop":3`), invalid, "stop"},
+	} {
+		_, problem := parseChat([]byte(test.body))
+		if problem == nil {
+			t.Errorf("%.90s: accepted", test.body)
+			continue
+		}
+		if problem.Status != 400 || problem.Code != test.code || problem.Param != test.param {
+			t.Errorf("%.90s: got %d %s %q, want 400 %s %q", test.body, problem.Status, problem.Code, problem.Param, test.code, test.param)
+		}
+	}
+}
+
+// An error may name a field, never repeat what the customer wrote in it.
+func TestErrorsDoNotQuoteContent(t *testing.T) {
+	const marker = "private-text"
+	for _, body := range []string{
+		`{"model":"m","messages":"` + marker + `"}`,
+		`{"model":"m","messages":[{"role":"` + marker + `","content":"x"}]}`,
+		`{"model":"m","messages":[{"role":"user","content":[{"type":"` + marker + `","text":"` + marker + `"}]}]}`,
+		`{"model":"m","messages":[{"role":"user","content":"` + marker + `\ud800"}]}`,
+		`{"model":"m","temperature":"` + marker + `"}`,
+	} {
+		_, problem := parseChat([]byte(body))
+		if problem == nil || strings.Contains(problem.Message+problem.Param, marker) {
+			t.Errorf("%s: got %+v", body, problem)
+		}
+	}
+}
+
+func TestOutputCap(t *testing.T) {
+	for _, test := range []struct{ requested, modelDefault, modelMax, want int64 }{
+		{0, 4096, 16384, 4096},                      // the default of the model
+		{100, 4096, 16384, 100},                     // the customer's value
+		{50_000, 4096, 16384, 16384},                // the maximum of the model
+		{100_000, 4096, 200_000, platformOutputCap}, // the maximum of the platform
+		{0, 100_000, 200_000, platformOutputCap},
+		{1, 4096, 16384, aigateway.MinOutputTokens}, // what the data plane can enforce
+		{15, 4096, 16384, aigateway.MinOutputTokens},
+		{16, 4096, 16384, 16},
+	} {
+		if got := outputCap(test.requested, test.modelDefault, test.modelMax); got != test.want {
+			t.Errorf("%+v: got %d", test, got)
+		}
+	}
+}

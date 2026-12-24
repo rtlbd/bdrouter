@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/rtlbd/bdrouter/apps/core/internal/inference"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/health"
@@ -39,17 +40,16 @@ func serve(ctx context.Context, env environment) error {
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpserver.NewMetrics(registry)
 
-	ready := health.New(log,
-		health.Check{Name: "postgres", Probe: pool.Ping},
-		health.GatewayCheck(nil), // the gateway adapter is wired here when it exists
-	)
+	gateway := newGateway(cfg.Gateway)
+	ready := health.New(log, health.Check{Name: "postgres", Probe: pool.Ping}, health.GatewayCheck(gateway))
+	completions := inference.New(pool, cfg.APIKeyPepper, gateway, log, registry)
 
 	listeners := make([]httpserver.Listener, 0, 4)
 	for _, l := range []struct {
 		addr    string
 		surface httpserver.Surface
 	}{
-		{cfg.InferenceAddr, inferenceSurface()},
+		{cfg.InferenceAddr, inferenceSurface(completions)},
 		{cfg.ManagementAddr, managementSurface()},
 		{cfg.AdminAddr, adminSurface()},
 	} {
@@ -71,8 +71,8 @@ func serve(ctx context.Context, env environment) error {
 // The three public surfaces. A route added here must also be described in
 // api/openapi; a test compares the two.
 
-func inferenceSurface() httpserver.Surface {
-	return httpserver.Surface{Name: "inference", WriteError: httpserver.WriteOpenAIError}
+func inferenceSurface(s *inference.Service) httpserver.Surface {
+	return httpserver.Surface{Name: "inference", Routes: s.Routes(), WriteError: httpserver.WriteOpenAIError}
 }
 
 func managementSurface() httpserver.Surface {

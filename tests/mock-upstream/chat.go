@@ -1,6 +1,7 @@
 package mockupstream
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -73,14 +74,27 @@ func (c *chatCall) script() (json.RawMessage, error) {
 func (c *chatCall) answer(w http.ResponseWriter, r *http.Request, d Directive, attempt int) error {
 	id := fmt.Sprintf("chatcmpl-mock-%s-%d", d.ID, attempt)
 	if c.Stream {
+		if d.ToolCall != nil {
+			return writeJSON(w, http.StatusBadRequest,
+				errorBody("mock_script_error", "", "tool_call needs a non-streaming request"))
+		}
 		return c.stream(w, r, d, id)
 	}
 	usage, finishReason := c.usage(d)
+	message := object{"role": "assistant", "content": content(d.chunks()), "refusal": nil}
+	if d.ToolCall != nil {
+		finishReason = "tool_calls"
+		message["content"] = nil
+		message["tool_calls"] = []object{{
+			"id": "call-mock-1", "type": "function",
+			"function": object{"name": d.ToolCall.Name, "arguments": d.ToolCall.Arguments},
+		}}
+	}
 	body := object{
 		"id": id, "object": "chat.completion", "created": created, "model": c.Model,
 		"choices": []object{{
 			"index":         0,
-			"message":       object{"role": "assistant", "content": content(d.chunks()), "refusal": nil},
+			"message":       message,
 			"logprobs":      nil,
 			"finish_reason": finishReason,
 		}},
@@ -112,11 +126,15 @@ func (c *chatCall) usage(d Directive) (object, string) {
 	case completion > *limit:
 		completion, finishReason = *limit, "length"
 	}
+	promptDetails := object{"cached_tokens": valueOr(u.Cached, 0), "audio_tokens": 0}
+	if u.CacheWrite != nil {
+		promptDetails["cache_write_tokens"] = *u.CacheWrite
+	}
 	usage := object{
 		"prompt_tokens":             prompt,
 		"completion_tokens":         completion,
 		"total_tokens":              prompt + completion,
-		"prompt_tokens_details":     object{"cached_tokens": valueOr(u.Cached, 0), "audio_tokens": 0},
+		"prompt_tokens_details":     promptDetails,
 		"completion_tokens_details": object{"reasoning_tokens": valueOr(u.Reasoning, 0), "audio_tokens": 0},
 	}
 	if d.UsageCost != nil {
@@ -177,6 +195,8 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 		return o
 	}
 
+	usage, finishReason := c.usage(d)
+	finish := chunk(object{"index": 0, "delta": object{}, "finish_reason": finishReason})
 	contentChunks := d.chunks()
 	if d.Scenario == Hang {
 		contentChunks = *d.HangAfterChunks
@@ -186,21 +206,30 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 		if i == 0 {
 			delta["role"] = "assistant"
 		}
-		if err := send(chunk(object{"index": 0, "delta": delta, "finish_reason": nil})); err != nil {
+		event := chunk(object{"index": 0, "delta": delta, "finish_reason": nil})
+		if d.ChunkUsage && c.StreamOptions.IncludeUsage {
+			prompt, completion := usage["prompt_tokens"].(int64), int64(i+1)
+			event["usage"] = object{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+		}
+		if err := send(event); err != nil {
 			return err
 		}
 	}
 	switch {
 	case d.Scenario == Hang:
+		if d.HangAfterFinish {
+			if err := send(finish); err != nil {
+				return err
+			}
+		}
 		return hang(r.Context())
 	case d.Scenario == MidstreamError && d.ErrorMode == ErrorDrop:
 		return errDrop
 	case d.Scenario == MidstreamError:
-		return send(errorBody("server_error", "", "The mock was scripted to fail in mid-stream."))
+		return send(errorBody("server_error", "", cmp.Or(d.ErrorMessage, "The mock was scripted to fail in mid-stream.")))
 	}
 
-	usage, finishReason := c.usage(d)
-	if err := send(chunk(object{"index": 0, "delta": object{}, "finish_reason": finishReason})); err != nil {
+	if err := send(finish); err != nil {
 		return err
 	}
 	if c.StreamOptions.IncludeUsage && d.Scenario != MissingUsage {

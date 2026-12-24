@@ -12,6 +12,7 @@ func validEnv() map[string]string {
 		"API_KEY_PEPPER":                      "dev-only-api-key-pepper",
 		"GATEWAY_BASE_URL":                    "http://gateway:8080",
 		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": "dev-only-profile-key",
+		"GATEWAY_CANARY_PROVIDER":             "a-provider",
 	}
 }
 
@@ -52,16 +53,17 @@ func TestLoadServeReportsEveryProblem(t *testing.T) {
 func TestLoadServeRejectsWithoutEchoingTheValue(t *testing.T) {
 	const marker = "s3cr3t-marker"
 	cases := map[string]string{
-		"DATABASE_URL":           "mysql://user:" + marker + "@db/bdrouter",
-		"API_KEY_PEPPER":         marker,
-		"GATEWAY_BASE_URL":       "http://user:" + marker + "@gateway",
-		"INFERENCE_LISTEN_ADDR":  marker,
-		"MANAGEMENT_LISTEN_ADDR": ":" + marker,
-		"ADMIN_LISTEN_ADDR":      ":99999" + marker,
-		"INTERNAL_LISTEN_ADDR":   marker,
-		"MAX_REQUEST_BODY_BYTES": marker,
-		"LOG_LEVEL":              marker,
-		"MIGRATE_DATABASE_URL":   "postgres://owner:" + marker + "@db/bdrouter",
+		"DATABASE_URL":            "mysql://user:" + marker + "@db/bdrouter",
+		"API_KEY_PEPPER":          marker,
+		"GATEWAY_BASE_URL":        "http://user:" + marker + "@gateway",
+		"GATEWAY_CANARY_PROVIDER": marker + "/model",
+		"INFERENCE_LISTEN_ADDR":   marker,
+		"MANAGEMENT_LISTEN_ADDR":  ":" + marker,
+		"ADMIN_LISTEN_ADDR":       ":99999" + marker,
+		"INTERNAL_LISTEN_ADDR":    marker,
+		"MAX_REQUEST_BODY_BYTES":  marker,
+		"LOG_LEVEL":               marker,
+		"MIGRATE_DATABASE_URL":    "postgres://owner:" + marker + "@db/bdrouter",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -290,6 +290,18 @@ func TestScriptedUsageCostAndHeaders(t *testing.T) {
 	}
 }
 
+func TestCacheWriteTokens(t *testing.T) {
+	srv := start(t, Options{})
+	for want, usage := range map[string]*Usage{
+		`"cache_write_tokens":16,"cached_tokens":8`: {Cached: ptr[int64](8), CacheWrite: ptr[int64](16)},
+		`"audio_tokens":0,"cached_tokens":8}`:       {Cached: ptr[int64](8)},
+	} {
+		if got := chat(t, srv, Directive{Usage: usage}.String(), nil).body; !strings.Contains(got, want) {
+			t.Errorf("%s does not contain %s", got, want)
+		}
+	}
+}
+
 func TestExplicitZeroUsage(t *testing.T) {
 	srv := start(t, Options{})
 	d := Directive{Usage: &Usage{Prompt: ptr[int64](0), Completion: ptr[int64](0)}}
@@ -414,6 +426,46 @@ func TestHangAfterChunks(t *testing.T) {
 			}
 			awaitRecord(t, srv, id, disconnected)
 		})
+	}
+}
+
+func TestHangAfterFinish(t *testing.T) {
+	srv := start(t, Options{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := Directive{ID: "finish", Scenario: Hang, HangAfterChunks: ptr(1), HangAfterFinish: true}
+	resp, err := post(t, ctx, srv.URL+"/v1/chat/completions", "dev-only-key", chatBody(d.String(), streaming))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body := bufio.NewReader(resp.Body)
+	readEvent(t, body)
+	if last := readEvent(t, body); !strings.Contains(last, `"finish_reason":"stop"`) {
+		t.Errorf("last event %s", last)
+	}
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if rest, err := io.ReadAll(body); !errors.Is(err, context.Canceled) || len(rest) != 0 {
+		t.Errorf("after the finish reason: %q, read error %v", rest, err)
+	}
+}
+
+func TestChunkUsage(t *testing.T) {
+	srv := start(t, Options{})
+	d := Directive{ChunkUsage: true, Chunks: ptr(2), Usage: &Usage{Prompt: ptr(int64(7))}}
+	for name, extra := range map[string]object{
+		"requested":     {"stream": true, "stream_options": object{"include_usage": true}},
+		"not requested": {"stream": true},
+	} {
+		var counts []int64
+		for _, event := range events(t, chat(t, srv, d.String(), extra).body)[:2] {
+			if u := decode[completion](t, event).Usage; u != nil && u.Prompt == 7 && u.Total == 7+u.Completion {
+				counts = append(counts, u.Completion)
+			}
+		}
+		if want := map[string][]int64{"requested": {1, 2}}[name]; !slices.Equal(counts, want) {
+			t.Errorf("%s: completion tokens %v, want %v", name, counts, want)
+		}
 	}
 }
 
@@ -621,6 +673,7 @@ func TestInvalidScriptsAreRefused(t *testing.T) {
 		"idle error_mode":       `[[mock:{"error_mode":"drop"}]]`,
 		"unknown error_mode":    `[[mock:{"scenario":"midstream_error","error_mode":"boom"}]]`,
 		"idle hang":             `[[mock:{"hang_after_chunks":1}]]`,
+		"idle finish":           `[[mock:{"scenario":"hang","hang_after_finish":true}]]`,
 		"negative chunks":       `[[mock:{"chunks":-1}]]`,
 		"negative delay":        `[[mock:{"chunk_delay_ms":-1}]]`,
 		"server header":         `[[mock:{"headers":{"content-length":"1"}}]]`,

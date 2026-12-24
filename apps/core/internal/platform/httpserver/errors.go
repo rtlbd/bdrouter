@@ -19,6 +19,12 @@ type ErrorWriter func(http.ResponseWriter, *http.Request, APIError)
 
 // WriteOpenAIError renders the error object of the Inference API.
 func WriteOpenAIError(w http.ResponseWriter, _ *http.Request, e APIError) {
+	writeJSON(w, "application/json", e.Status, OpenAIErrorBody(e))
+}
+
+// OpenAIErrorBody returns the error object of the Inference API, which a stream sends as an
+// event of its own.
+func OpenAIErrorBody(e APIError) any {
 	type object struct {
 		Message string  `json:"message"`
 		Type    string  `json:"type"`
@@ -29,7 +35,7 @@ func WriteOpenAIError(w http.ResponseWriter, _ *http.Request, e APIError) {
 	if e.Param != "" {
 		body.Param = &e.Param
 	}
-	writeJSON(w, "application/json", e.Status, map[string]object{"error": body})
+	return map[string]object{"error": body}
 }
 
 // OpenAIErrorType returns the type of an error. It follows the error table of the API

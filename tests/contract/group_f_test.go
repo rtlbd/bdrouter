@@ -256,21 +256,20 @@ func fNegativeTokenCount(t *testing.T, r *harness.Recorder) {
 	r.Control("the_process_goes_on_after_counts_of_zero", normal.Status == http.StatusOK && after() == running, "200, and the process runs", normal.Answer())
 
 	// One request with a bad count, and another one of somebody else beside it.
-	other := fSend(t, s, fSlow("ct13-negative-other", time.Minute, false), time.Minute)
-	fArrived(t, s, "ct13-negative-other")
-	bad := send(request("unary", "ct13-negative", counts["prompt"]))
-	outcome := after()
-	seen := object{"process": outcome, "other_request_in_flight": object{"status": "running"}, "row_of_the_request": fHasRow(t, s, bad, 8*time.Second)}
-	select {
-	case ended := <-other:
-		seen["other_request_in_flight"] = ended.seen()
-	default:
+	pair := func(id string) object {
+		t.Helper()
+		other := fSend(t, s, fSlow(id+"-other", 10*time.Second, false), time.Minute)
+		fArrived(t, s, id+"-other")
+		bad := send(request("unary", id, counts["prompt"]))
+		seen := object{"process": after(), "row_of_the_request": fHasRow(t, s, bad, 8*time.Second)}
+		seen["other_request_in_flight"] = (<-other).seen()
+		return seen
 	}
-	r.Expect("a_negative_token_count_does_not_stop_the_process", outcome == running && seen["row_of_the_request"] == true, "the process and the other request go on, and the request has a row", seen)
-	r.Equal("the_gateway_works_again_after_a_new_start", http.StatusOK, s.Send(t, eChat("ct13-negative-after", nil)).Status)
+	r.Equal("a_negative_token_count_does_not_stop_the_process",
+		object{"process": running, "other_request_in_flight": object{"status": 200}, "row_of_the_request": true}, pair("ct13-negative"))
 
-	// Which counts and which kinds of request do it.
-	matrix := object{}
+	// Every kind of request and every count.
+	matrix, want := object{}, object{}
 	for _, kind := range []string{"unary", "stream", "embedding"} {
 		for _, count := range slices.Sorted(maps.Keys(counts)) {
 			if kind == "embedding" && count != "prompt" {
@@ -279,16 +278,22 @@ func fNegativeTokenCount(t *testing.T, r *harness.Recorder) {
 			id := "ct13-negative-" + kind + "-" + count
 			send(request(kind, id, counts[count]))
 			fArrived(t, s, id)
-			matrix[kind+"_"+count] = after()
+			matrix[kind+"_"+count], want[kind+"_"+count] = after(), running
 		}
 	}
-	r.Observe("process_after_a_negative_count", matrix)
+	r.Equal("no_negative_count_stops_the_process", want, matrix)
 
-	// The counter that fails belongs to the built-in Prometheus plugin.
-	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Replace("/plugins", []any{object{"name": "telemetry", "enabled": false}})}})
-	quiet := s.Send(t, request("unary", "ct13-negative-quiet", counts["prompt"]))
-	r.Observe("negative_prompt_count_without_the_telemetry_plugin", object{"process": after(), "status": quiet.Status, "usage.prompt_tokens": quiet.Get("usage.prompt_tokens"),
-		"log_status": s.Admin(t).Log(t, quiet.ID, quiet.SentAt).Get("status")})
+	// The count itself is passed on, so Core has to refuse it.
+	passed := s.Send(t, request("unary", "ct13-negative-passed", counts["prompt"]))
+	r.Observe("negative_prompt_count_as_core_sees_it", object{"status": passed.Status, "usage.prompt_tokens": passed.Get("usage.prompt_tokens"),
+		"log_status": s.Admin(t).Log(t, passed.ID, passed.SentAt).Get("status")})
+
+	// The template switches the built-in telemetry plugin off, because its counter fails on
+	// such a count. The day this control fails, the defect is gone and the plugin is harmless.
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Replace("/plugins", []any{})}})
+	seen := pair("ct13-telemetry")
+	r.Control("with_the_telemetry_plugin_the_process_ends", seen["process"] == "exit code 2, "+panicked, "exit code 2, "+panicked, seen)
+	r.Equal("the_gateway_works_again_after_a_new_start", http.StatusOK, s.Send(t, eChat("ct13-negative-after", nil)).Status)
 }
 
 // TestF_CT27_Overload establishes how Bifrost sheds load, and what /health says
@@ -299,12 +304,8 @@ func TestF_CT27_Overload(t *testing.T) {
 
 	t.Run("queue", func(t *testing.T) {
 		t.Parallel()
-		queue := func(drop bool) harness.Options {
-			return harness.Options{Patch: []harness.PatchOp{
-				harness.Add("/client/drop_excess_requests", drop),
-				harness.Add("/providers/mock-upstream/concurrency_and_buffer_size", object{"concurrency": 1, "buffer_size": 1}),
-			}}
-		}
+		// The switch is the one of the template. Only the queue is shorter, so that a test can fill it.
+		short := harness.Replace("/providers/mock-upstream/concurrency_and_buffer_size", object{"concurrency": 1, "buffer_size": 1})
 		// fill occupies the only worker and the only place in the queue.
 		fill := func(s *harness.Stack, id string, hold time.Duration) (running, queued <-chan fResult) {
 			running = fSend(t, s, fSlow(id+"-running", hold, false), time.Minute)
@@ -313,7 +314,7 @@ func TestF_CT27_Overload(t *testing.T) {
 			time.Sleep(500 * time.Millisecond) // Nothing outside shows that it is in the queue.
 			return running, queued
 		}
-		s := harness.New(t, queue(true))
+		s := harness.New(t, harness.Options{Patch: []harness.PatchOp{short}})
 		running, queued := fill(s, "ct27-drop", 4*time.Second)
 		shed := s.Send(t, eChat("ct27-drop-unary", nil))
 		body := harness.StreamBody(mockupstream.Directive{ID: "ct27-drop-stream"})
@@ -339,8 +340,8 @@ func TestF_CT27_Overload(t *testing.T) {
 		room := s.Send(t, eChat("ct27-room", nil))
 		r.Control("no_request_is_shed_when_there_is_room", room.Status == 200, "200", room.Answer())
 
-		// The default, and the template: nothing is shed, a request waits for a place.
-		s.Reconfigure(t, queue(false))
+		// Without the switch nothing is shed: a request waits for a place, and nothing says so.
+		s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{short, harness.Replace("/client/drop_excess_requests", false)}})
 		running, queued = fill(s, "ct27-wait", 4*time.Second)
 		waiting := <-fSend(t, s, harness.ChatBody(mockupstream.Directive{ID: "ct27-wait-gone"}), time.Second)
 		patient := <-fSend(t, s, harness.ChatBody(mockupstream.Directive{ID: "ct27-wait-patient"}), time.Minute)

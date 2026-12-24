@@ -23,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
+	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
@@ -50,6 +51,7 @@ type environment struct {
 
 	mu    sync.Mutex
 	reply chatFunc
+	play  func(context.Context, aigateway.ChatRequest) (aigateway.ChatStream, error)
 	calls atomic.Int64
 }
 
@@ -70,19 +72,29 @@ func newEnvironment(t *testing.T) *environment {
 		t: t, key: key.Reveal(), pool: pool, owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
 	}
 	log := logging.New(e.log, slog.LevelDebug)
-	e.service = New(pool, pepper, chatFunc(func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
-		e.calls.Add(1)
-		e.mu.Lock()
-		reply := e.reply
-		e.mu.Unlock()
-		return reply(ctx, r)
-	}), log, prometheus.NewRegistry())
+	e.service = New(pool, pepper, fakeGateway{
+		func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
+			e.calls.Add(1)
+			e.mu.Lock()
+			reply := e.reply
+			e.mu.Unlock()
+			return reply(ctx, r)
+		},
+		func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatStream, error) {
+			e.calls.Add(1)
+			e.mu.Lock()
+			play := e.play
+			e.mu.Unlock()
+			return play(ctx, r)
+		},
+	}, log, prometheus.NewRegistry())
 	e.server = httptest.NewServer(httpserver.Surface{
 		Name: "inference", Routes: e.service.Routes(), WriteError: httpserver.WriteOpenAIError,
 		MaxBodyBytes: 10_000, Log: log, Metrics: httpserver.NewMetrics(prometheus.NewRegistry()),
 	}.Handler())
 	t.Cleanup(e.server.Close)
 	e.replies(answer(1000, 500), nil)
+	e.streams(spoken("Dhaka", 1000, 500)...)
 	return e
 }
 
@@ -167,6 +179,9 @@ const (
 	usageRow = `SELECT coalesce((SELECT concat_ws(' ', input_tokens, output_tokens, usage_source, provider_cost_usd,
 	                   coalesce(absorbed_cost_usd::text, '-'), list_price_usd, charge_micros, hold_micros, overage_micros)
 	                   FROM usage_records WHERE request_id = $1), 'none')`
+	// The last number is the grace period in minutes.
+	deferralRow = `SELECT concat_ws(' ', settle_rule, pending_outcome, output_estimate,
+	                      round(extract(epoch FROM evidence_until - now()) / 60)) FROM inference_requests WHERE id = $1`
 	walletRow = "SELECT concat_ws(' ', balance_micros, reserved_micros, non_refundable_micros) FROM wallets"
 	captures  = "SELECT count(*)::text FROM ledger_transactions WHERE type = 'usage_capture'"
 )
@@ -271,7 +286,7 @@ func TestRefusedRequestsLeaveNoTrace(t *testing.T) {
 		cap    string // the header
 	}{
 		"unknown field":      {"", strings.Replace(validBody, "{", `{"store":true,`, 1), 400, "unsupported_parameter", "", noCap},
-		"streaming":          {"", strings.Replace(validBody, "{", `{"stream":true,`, 1), 400, "unsupported_parameter", "", noCap},
+		"stream options":     {"", strings.Replace(validBody, "{", `{"stream_options":{"include_usage":true},`, 1), 400, "invalid_request", "", noCap},
 		"too large":          {"", strings.Replace(validBody, prompt, strings.Repeat("x", 10_000), 1), 413, "request_too_large", "", noCap},
 		"unknown model":      {"", strings.Replace(validBody, "mock-chat-1", "other", 1), 404, "model_not_found", "", noCap},
 		"route disabled":     {"UPDATE model_routes SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
@@ -279,14 +294,22 @@ func TestRefusedRequestsLeaveNoTrace(t *testing.T) {
 		"cap not verified":   {"UPDATE provider_models SET cap_verified = false", validBody, 503, "model_unavailable", "", noCap},
 		"price expired":      {"UPDATE model_price_versions SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
 		"exchange rate gone": {"UPDATE fx_rates SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
-		"wallet frozen":      {"UPDATE wallets SET status = 'frozen'", validBody, 403, "wallet_inactive", "", "4096"},
+		"wallet frozen":      {"UPDATE wallets SET status = 'frozen'", validBody, 403, "wallet_inactive", "", noCap},
+		"wallet closed":      {"UPDATE wallets SET status = 'closed', balance_micros = 0, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
+		"frozen and in debt": {"UPDATE wallets SET status = 'frozen', balance_micros = -1, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
+		"settings gone":      {"REVOKE SELECT ON system_settings FROM bdrouter_app", validBody, 503, "service_unavailable", "", noCap},
 		"balance too small": {
 			"UPDATE wallets SET balance_micros = 5382562, non_refundable_micros = 0", validBody, 402, "insufficient_balance",
 			"this request needs a hold of 5.382563 BDT and 5.382562 BDT is available.", "4096",
 		},
 		"balance negative": {
 			"UPDATE wallets SET balance_micros = -1, non_refundable_micros = 0", validBody, 402, "insufficient_balance",
-			"and -0.000001 BDT is available.", "4096",
+			"-0.000001 BDT is available", noCap,
+		},
+		// Refused before the body is looked at, like a wrong key.
+		"nothing available": {
+			"UPDATE wallets SET balance_micros = 0, non_refundable_micros = 0", "{}", 402, "insufficient_balance",
+			"0.000000 BDT is available", noCap,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -404,12 +427,13 @@ func TestUnknownUsageKeepsTheHold(t *testing.T) {
 		row      string
 		alert    string
 	}{
-		"zero usage":       {answer(0, 0), nil, "settling - 200 - -", "usage_unknown"},
-		"no usage":         {noUsage, nil, "settling - 200 - -", "usage_unknown"},
-		"only a total":     {onlyTotal, nil, "settling - 200 - -", "usage_unknown"},
-		"estimated usage":  {estimated, nil, "settling - 200 - -", "usage_unknown"},
-		"negative usage":   {answer(1000, -1), nil, "settling - 200 - -", "usage_invalid"},
-		"impossible usage": {answer(1<<40, 1), nil, "settling - 200 - -", "usage_invalid"},
+		"zero usage":        {answer(0, 0), nil, "settling - 200 - -", "usage_unknown"},
+		"no usage":          {noUsage, nil, "settling - 200 - -", "usage_unknown"},
+		"only a total":      {onlyTotal, nil, "settling - 200 - -", "usage_unknown"},
+		"estimated usage":   {estimated, nil, "settling - 200 - -", "usage_unknown"},
+		"negative usage":    {answer(1000, -1), nil, "settling - 200 - -", "usage_invalid"},
+		"impossible usage":  {answer(1<<40, 1), nil, "settling - 200 - -", "usage_invalid"},
+		"impossible output": {answer(1, 1<<40), nil, "settling - 200 - -", "usage_invalid"},
 		"connection lost": {
 			aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonOutcomeUnknown},
 			"settling - 502 upstream_error gateway_connection_lost", "outcome_unknown",
@@ -429,9 +453,16 @@ func TestUnknownUsageKeepsTheHold(t *testing.T) {
 				t.Errorf("got %d %s", r.status, r.body)
 			}
 			e.expect(test.row, requestRow, r.id)
+			// "Dhaka" has 5 bytes: 2 tokens and 8 for the message.
+			rule := "estimate_allowed success 10 10"
+			if test.err != nil {
+				rule = "provider_usage_only gateway_error 0 10"
+			}
+			e.expect(rule, deferralRow, r.id)
 			e.expect("held - -", holdRow, r.id)
 			e.expect("none", usageRow, r.id)
 			e.expect("500000000 5382563 500000000", walletRow)
+			e.expect("0", "SELECT count(*)::text FROM reconciliation_items")
 			e.alerted(test.alert)
 			e.invariants()
 		})
@@ -440,7 +471,7 @@ func TestUnknownUsageKeepsTheHold(t *testing.T) {
 
 func TestBackstopTimeout(t *testing.T) {
 	e := newEnvironment(t)
-	e.service.maxDuration = 100 * time.Millisecond
+	e.exec("UPDATE system_settings SET value = '1' WHERE key = 'max_request_duration'")
 	e.onChat(func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
 		<-ctx.Done()
 		e.expect("in_flight - - - core_backstop_timeout", requestRow, r.RequestID)
@@ -449,6 +480,8 @@ func TestBackstopTimeout(t *testing.T) {
 	r := e.post(validBody)
 	r.expect(t, 504, "upstream_timeout")
 	e.expect("settling - 504 upstream_timeout core_backstop_timeout", requestRow, r.id)
+	e.expect("provider_usage_only timeout 0 10", deferralRow, r.id)
+	e.alerted("backstop_timeout")
 	e.expect("held - -", holdRow, r.id)
 	e.invariants()
 }
@@ -500,16 +533,71 @@ func TestChargeAboveTheHold(t *testing.T) {
 	e.post(validBody).expect(t, 402, "insufficient_balance")
 }
 
+// Reported output above the cap is not captured without a person (working default of Q19).
 func TestOutputAboveTheCap(t *testing.T) {
 	e := newEnvironment(t)
-	e.replies(answer(1000, 200), nil)
+	e.replies(answer(1000, 101), nil)
 	r := e.post(strings.Replace(validBody, "{", `{"max_tokens":100,`, 1))
-	if r.status != 200 || r.header.Get("X-Bdrouter-Max-Output-Tokens") != "100" {
+	if r.status != 200 || r.header.Get("X-Bdrouter-Max-Output-Tokens") != "100" || !strings.Contains(r.body, `"completion_tokens":101`) {
 		t.Fatalf("got %d %s", r.status, r.body)
 	}
-	e.expect("captured 562500 inline", holdRow, r.id) // (1,000 x 2.50 + 200 x 10.00) x 125: what was used
+	e.expect("settling - 200 - -", requestRow, r.id)
+	e.expect("manual_review success 10 10", deferralRow, r.id)
+	e.expect("held - -", holdRow, r.id)
+	e.expect("none", usageRow, r.id)
+	e.expect("0", captures)
+	e.expect("usage_above_cap critical 101", `SELECT concat_ws(' ', code, severity, observed ->> 'output_tokens')
+		FROM reconciliation_items WHERE subject_id = $1`, r.id)
 	e.alerted("output_above_cap")
 	e.invariants()
+
+	e.replies(answer(1000, 100), nil) // the cap itself is allowed
+	r = e.post(strings.Replace(validBody, "{", `{"max_tokens":100,`, 1))
+	e.expect("captured 437500 inline", holdRow, r.id)
+}
+
+// The statement that places the hold decides on its own, whatever was seen before it.
+func TestAdmissionDoesNotTrustTheEarlyLook(t *testing.T) {
+	e := newEnvironment(t)
+	principal := apikeys.Principal{}
+	if err := e.pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys").Scan(&principal.KeyID, &principal.OrgID); err != nil {
+		t.Fatal(err)
+	}
+	funds, err := e.service.funds(t.Context(), principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, problem := parseChat([]byte(validBody))
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	for change, status := range map[string]int{
+		"UPDATE wallets SET status = 'frozen', balance_micros = 500000000":                      403,
+		"UPDATE wallets SET status = 'active', balance_micros = 100, non_refundable_micros = 0": 402,
+	} {
+		e.exec(change)
+		_, err := e.service.admit(t.Context(), http.Header{}, principal, funds, call)
+		var refused *refusal
+		if !errors.As(err, &refused) || refused.answer.Status != status {
+			t.Errorf("%s: got %v, want %d", change, err, status)
+		}
+	}
+	e.expect("0", "SELECT count(*)::text FROM wallet_reservations")
+}
+
+func TestSettingsSetTheHoldAndTheCap(t *testing.T) {
+	e := newEnvironment(t)
+	e.exec("UPDATE system_settings SET value = '1000' WHERE key = 'reservation_safety_bps'")
+	e.exec("UPDATE system_settings SET value = '100' WHERE key = 'platform_output_cap'")
+	e.exec("UPDATE system_settings SET value = '60' WHERE key = 'max_request_duration'")
+	e.replies(answer(20, 10), nil)
+	r := e.post(validBody)
+	if limit := r.header.Get("X-Bdrouter-Max-Output-Tokens"); r.status != 200 || limit != "100" {
+		t.Errorf("got %d, cap %s", r.status, limit)
+	}
+	// (20 x 2.50 + 100 x 10.00) x 125 x 1.10; the lease lasts 1 + 1 minutes, the hold 1 + 5 + 10.
+	e.expect("144375 120 960", `SELECT concat_ws(' ', amount_micros, extract(epoch FROM lease_until - created_at)::int,
+		extract(epoch FROM expires_at - created_at)::int) FROM wallet_reservations WHERE request_id = $1`, r.id)
 }
 
 func TestContentFilterWithUsageIsCharged(t *testing.T) {

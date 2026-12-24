@@ -14,12 +14,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// jobInterval is the pause between two rounds of every background job of Core.
+const jobInterval = time.Second
 
 const (
 	repo        = "../.."
@@ -28,16 +32,19 @@ const (
 )
 
 // stack is the development environment of the Compose file under a name of its own, with
-// free ports, the values of .env.example and a seeded database.
+// free ports, the values of .env.example, a seeded database and background jobs that hurry.
+// The defaults of the jobs have tests of their own; here they would only cost time.
 type stack struct {
 	project string
 	env     []string
-	apiKey  string // the seeded key
-	core    string // base URL of the Inference API
-	mock    string // base URL of the mock upstream
-	db      *pgx.Conn
-	gateway *pgx.Conn // the database of the gateway, to see what reached it
-	appURL  string    // the database as Core sees it, for the replay test
+	apiKey  string        // the seeded key
+	core    string        // base URL of the Inference API
+	mock    string        // base URL of the mock upstream
+	db      *pgxpool.Pool // reads only
+	gateway *pgxpool.Pool // the database of the gateway, to see what reached it
+	owner   *pgxpool.Pool // lets time pass and stops Core at a step; never touches money
+	app     *pgxpool.Pool // ends connections of Core
+	appURL  string        // the database as Core sees it, for the replay test
 }
 
 var env *stack
@@ -75,6 +82,9 @@ func newStack() (*stack, error) {
 	s.env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+s.project, "COMPOSE_FILE="+files)
 	for _, port := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "WEB", "ADMIN_WEB", "MAILPIT"} {
 		s.env = append(s.env, port+"_PORT=0") // Docker chooses a free one.
+	}
+	for _, job := range []string{"SETTLEMENT", "OUTBOX", "SWEEPER", "RECONCILIATION"} {
+		s.env = append(s.env, job+"_INTERVAL="+jobInterval.String())
 	}
 	return s, os.MkdirAll(resultsDir, 0o755)
 }
@@ -134,11 +144,9 @@ func (s *stack) start() error {
 	}
 	// Compose may print the output of the image build before the key.
 	s.apiKey = s.apiKey[strings.LastIndex(s.apiKey, "\n")+1:]
-	address, err := s.compose("port", "core", "8080")
-	if err != nil {
+	if err := s.findCore(); err != nil {
 		return err
 	}
-	s.core = "http://" + address
 
 	// PostgreSQL and the mock are on networks that the host cannot reach. The relay is on
 	// those networks and on the ordinary one, which can publish ports.
@@ -165,19 +173,34 @@ func (s *stack) start() error {
 		return fmt.Sprintf("postgres://%s:%s@%s/%s?sslmode=disable", role, password, postgres, database)
 	}
 	s.appURL = url("bdrouter_app", password["BDROUTER_APP_PASSWORD"], "bdrouter")
-	// The test only looks: its role cannot change anything.
+	var err4 error
 	s.db, err1 = connect(url("bdrouter_ro", password["BDROUTER_RO_PASSWORD"], "bdrouter"))
 	s.gateway, err2 = connect(url("bifrost", password["BIFROST_DB_PASSWORD"], "bifrost"))
-	return errors.Join(err1, err2)
+	s.owner, err3 = connect(url("bdrouter_owner", password["BDROUTER_OWNER_PASSWORD"], "bdrouter"))
+	s.app, err4 = connect(s.appURL)
+	return errors.Join(err1, err2, err3, err4)
 }
 
-func connect(url string) (*pgx.Conn, error) {
+// findCore reads the address of the Inference API. Docker chooses a new port at every start.
+func (s *stack) findCore() error {
+	address, err := s.compose("port", "core", "8080")
+	if err == nil {
+		s.core = "http://" + address
+	}
+	return err
+}
+
+func connect(url string) (*pgxpool.Pool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	pool, err := pgxpool.New(context.Background(), url)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		conn, err := pgx.Connect(ctx, url)
+		err := pool.Ping(ctx)
 		if err == nil {
-			return conn, nil
+			return pool, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -207,11 +230,16 @@ func (s *stack) saveLogs() error {
 	return errors.Join(err, os.WriteFile(filepath.Join(resultsDir, "compose.log"), []byte(logs+"\n"), 0o600))
 }
 
-// The results file has what the tests observed, for the Phase 1 report.
-var observations = map[string]any{}
+// The results file has what the tests observed, for the reports of the phases.
+var (
+	observations = map[string]any{}
+	observing    sync.Mutex
+)
 
 func observe(t *testing.T, value any) {
 	t.Helper()
+	observing.Lock()
+	defer observing.Unlock()
 	observations[t.Name()] = map[string]any{"passed": !t.Failed(), "observed": value}
 }
 

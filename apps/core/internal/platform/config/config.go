@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -20,6 +21,11 @@ const (
 
 	// devPrefix marks a secret that is only valid on a developer machine.
 	devPrefix = "dev-only-"
+
+	// A process accepts such a secret only when this variable says "development". Without the
+	// variable, or with any other value, it refuses to start (docs/SECURITY.md section 10.4).
+	environment = "BDROUTER_ENVIRONMENT"
+	development = "development"
 )
 
 // Serve holds the settings of "bdrouter serve".
@@ -40,6 +46,42 @@ type Gateway struct {
 	BaseURL           *url.URL
 	ManagedDefaultKey Secret // credential of the gateway profile "managed-default"
 	CanaryProvider    string // a provider of that profile, by its name in the gateway
+}
+
+// Edge holds the settings of "bdrouter edge", the public part of "bdrouter serve".
+type Edge struct {
+	LogLevel            slog.Level
+	DatabaseURL         Secret // role bdrouter_app
+	InferenceAddr       string
+	InternalAddr        string
+	MaxRequestBodyBytes int64
+	APIKeyPepper        Secret
+	Gateway             Gateway
+}
+
+// Worker holds the settings of "bdrouter worker".
+type Worker struct {
+	LogLevel     slog.Level
+	DatabaseURL  Secret // role bdrouter_app
+	InternalAddr string
+	Evidence     GatewayEvidence
+	Intervals    Intervals
+}
+
+// GatewayEvidence holds what the worker needs to read the records of the AI gateway. The
+// credential gives full control of the gateway, so no process that serves customers gets it.
+type GatewayEvidence struct {
+	BaseURL  *url.URL
+	Username Secret
+	Password Secret
+}
+
+// Intervals are the pauses between two rounds of the background jobs.
+type Intervals struct {
+	Settlement     time.Duration // parked requests, lapsed leases and late evidence
+	Sweeper        time.Duration // holds past their expiry
+	Outbox         time.Duration
+	Reconciliation time.Duration // the incremental runs; full runs are daily
 }
 
 // Migrate holds the settings of "bdrouter migrate".
@@ -66,11 +108,49 @@ func LoadServe(getenv func(string) string) (Serve, error) {
 			CanaryProvider:    r.name("GATEWAY_CANARY_PROVIDER"),
 		},
 	}
-	// The owner role can disable every protection in the database, so a long-running
-	// process refuses to start while it can see that credential.
-	if getenv("MIGRATE_DATABASE_URL") != "" {
-		r.fail("MIGRATE_DATABASE_URL", "must not be given to a serving process; only \"bdrouter migrate\" uses it")
+	r.noOwnerCredential()
+	return c, r.err()
+}
+
+// LoadEdge reads the settings of "bdrouter edge".
+func LoadEdge(getenv func(string) string) (Edge, error) {
+	s, err := LoadServe(getenv)
+	r := reader{getenv: getenv, errs: []error{err}}
+	for _, name := range []string{adminUsername, adminPassword} {
+		if getenv(name) != "" {
+			r.fail(name, "must not be given to a process that serves customers; only \"bdrouter worker\" uses it")
+		}
 	}
+	return Edge{
+		LogLevel: s.LogLevel, DatabaseURL: s.DatabaseURL, InferenceAddr: s.InferenceAddr, InternalAddr: s.InternalAddr,
+		MaxRequestBodyBytes: s.MaxRequestBodyBytes, APIKeyPepper: s.APIKeyPepper, Gateway: s.Gateway,
+	}, r.err()
+}
+
+// The variables of the gateway's administrative credential.
+const (
+	adminUsername = "GATEWAY_ADMIN_USERNAME"
+	adminPassword = "GATEWAY_ADMIN_PASSWORD"
+)
+
+// LoadWorker reads the settings of "bdrouter worker".
+func LoadWorker(getenv func(string) string) (Worker, error) {
+	r := reader{getenv: getenv}
+	c := Worker{
+		LogLevel:     r.logLevel(),
+		DatabaseURL:  r.databaseURL("DATABASE_URL"),
+		InternalAddr: r.internalAddr(),
+		Evidence: GatewayEvidence{
+			BaseURL: r.origin("GATEWAY_BASE_URL"), Username: r.secret(adminUsername), Password: r.secret(adminPassword),
+		},
+		Intervals: Intervals{
+			Settlement:     r.interval("SETTLEMENT_INTERVAL", 5*time.Second),
+			Sweeper:        r.interval("SWEEPER_INTERVAL", 30*time.Second),
+			Outbox:         r.interval("OUTBOX_INTERVAL", 5*time.Second),
+			Reconciliation: r.interval("RECONCILIATION_INTERVAL", 5*time.Minute),
+		},
+	}
+	r.noOwnerCredential()
 	return c, r.err()
 }
 
@@ -88,7 +168,8 @@ type DevSeed struct {
 }
 
 // LoadDevSeed reads the settings of the development seed. It refuses a pepper that is not
-// a development placeholder, because then the database may not be a development one.
+// a development placeholder, because then the database may not be a development one. As every
+// process refuses a placeholder outside development, the seed runs in development only.
 func LoadDevSeed(getenv func(string) string) (DevSeed, error) {
 	r := reader{getenv: getenv}
 	c := DevSeed{DatabaseURL: r.databaseURL("DATABASE_URL"), APIKeyPepper: r.pepper("API_KEY_PEPPER")}
@@ -116,6 +197,14 @@ func (r *reader) fail(name, rule string) {
 
 func (r *reader) err() error { return errors.Join(r.errs...) }
 
+// noOwnerCredential keeps the owner role out of long-running processes: it can disable every
+// protection in the database.
+func (r *reader) noOwnerCredential() {
+	if r.getenv("MIGRATE_DATABASE_URL") != "" {
+		r.fail("MIGRATE_DATABASE_URL", "must not be given to a long-running process; only \"bdrouter migrate\" uses it")
+	}
+}
+
 func (r *reader) required(name string) (string, bool) {
 	v := r.getenv(name)
 	if v == "" {
@@ -126,11 +215,29 @@ func (r *reader) required(name string) (string, bool) {
 
 func (r *reader) secret(name string) Secret {
 	v, _ := r.required(name)
+	r.noPlaceholder(name, v)
 	return NewSecret(v)
+}
+
+// noPlaceholder refuses a development secret outside development. The secret may be a part of
+// the value: a gateway credential has a prefix of its own, and a URL contains a password.
+func (r *reader) noPlaceholder(name, value string) {
+	if r.getenv(environment) != development && isPlaceholder(value) {
+		r.fail(name, "has a development secret (\""+devPrefix+"\"), which is accepted only with "+environment+"="+development)
+	}
+}
+
+func isPlaceholder(value string) bool {
+	if strings.Contains(strings.ToLower(value), devPrefix) {
+		return true
+	}
+	plain, err := url.PathUnescape(value) // a URL may hide it behind an escape such as %2D
+	return err == nil && strings.Contains(strings.ToLower(plain), devPrefix)
 }
 
 func (r *reader) pepper(name string) Secret {
 	v, ok := r.required(name)
+	r.noPlaceholder(name, v)
 	if ok && len(v) < minPepperBytes {
 		r.fail(name, fmt.Sprintf("must be at least %d bytes long", minPepperBytes))
 	}
@@ -142,6 +249,7 @@ func (r *reader) databaseURL(name string) Secret {
 	if !ok {
 		return Secret{}
 	}
+	r.noPlaceholder(name, v)
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" || u.Path == "" || u.Path == "/" {
 		r.fail(name, "must be a URL of the form postgres://user:password@host:port/database")
@@ -202,6 +310,20 @@ func (r *reader) positiveInt(name string, fallback int64) int64 {
 		r.fail(name, "must be a positive integer")
 	}
 	return n
+}
+
+// interval reads a pause such as "5s". The limits keep a job from spinning or falling asleep.
+func (r *reader) interval(name string, fallback time.Duration) time.Duration {
+	const shortest, longest = 100 * time.Millisecond, time.Hour
+	v := r.getenv(name)
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < shortest || d > longest {
+		r.fail(name, fmt.Sprintf("must be a duration from %s to %s, such as 5s", shortest, longest))
+	}
+	return d
 }
 
 func (r *reader) logLevel() slog.Level {

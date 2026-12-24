@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // topLevelKeys are the properties the v2.9.2 configuration schema
@@ -49,9 +50,18 @@ var placement = map[string]string{
 var emptySections = []string{
 	"governance.routing_rules", "governance.pricing_overrides", "governance.model_configs", "governance.providers",
 	"governance.teams", "governance.customers", "governance.budgets", "governance.rate_limits",
-	"plugins", "mcp.client_configs", "mcp.virtual_mcps", "model_routers", "agents", "relays", "webhooks",
+	"mcp.client_configs", "mcp.virtual_mcps", "model_routers", "agents", "relays", "webhooks",
 	"datasheet_overrides",
 }
+
+// The limits of Core. TestTimeoutsOfCore compares them with its source.
+const (
+	// maxRequestDuration bounds one call to the gateway: the value of the setting
+	// max_request_duration that the migrations write, which is also the largest they allow.
+	maxRequestDuration = 300 * time.Second
+	// streamIdle is how long a stream may be silent after its first event.
+	streamIdle = 90 * time.Second
+)
 
 // storeHonouringBases are the base types for which openai_config.disable_store
 // has an effect at v2.9.2.
@@ -184,6 +194,8 @@ func (c *checker) remainingProfile() {
 		c.want(7, store+".type", "postgres")
 	}
 	c.want(7, "client.extra_fields_placement", "body")
+	// Otherwise a request waits without a signal when the queue is full (CT-27).
+	c.want(7, "client.drop_excess_requests", true)
 	c.want(7, "client.enable_logging", true)
 	c.want(7, "client.disable_content_logging", true)
 	c.want(7, "client.allow_per_request_content_storage_override", false)
@@ -197,6 +209,7 @@ func (c *checker) remainingProfile() {
 			c.fail(7, path, "must be the empty list []; without it, entries added through the management API survive a restart")
 		}
 	}
+	c.telemetryOff()
 	c.wantPresent(7, "governance.auth_config.admin_username")
 	c.wantPresent(7, "governance.auth_config.admin_password")
 
@@ -212,6 +225,19 @@ func (c *checker) remainingProfile() {
 	c.virtualKeys()
 }
 
+// telemetryOff requires the entry that switches the built-in telemetry plugin off, and no
+// other plugin. With an empty list the plugin is on, and an answer with a negative number of
+// tokens ends the process of the gateway (CT-13).
+func (c *checker) telemetryOff() {
+	list := listAt(c.root, "plugins")
+	if len(list) == 1 {
+		if plugin, _ := list[0].(object); plugin["name"] == "telemetry" && plugin["enabled"] == false {
+			return
+		}
+	}
+	c.fail(7, "plugins", `must be [{"name": "telemetry", "enabled": false}]`)
+}
+
 func (c *checker) providerProfile(path string, provider object) {
 	if v, _ := lookup(provider, "network_config.max_retries"); v != float64(1) {
 		c.fail(7, path+".network_config.max_retries", "must be 1")
@@ -220,6 +246,13 @@ func (c *checker) providerProfile(path string, provider object) {
 		if v, _ := lookup(provider, "network_config."+key); !positive(v) {
 			c.fail(7, path+".network_config."+key, "must be set explicitly to a positive number")
 		}
+	}
+	// Without the block the queue holds 5000 requests. The management API of the gateway refuses
+	// a queue that is shorter than the number of parallel calls.
+	parallel, _ := lookup(provider, "concurrency_and_buffer_size.concurrency")
+	queue, _ := lookup(provider, "concurrency_and_buffer_size.buffer_size")
+	if !positive(parallel) || !positive(queue) || queue.(float64) < parallel.(float64) {
+		c.fail(7, path+".concurrency_and_buffer_size", "must set concurrency and buffer_size, and buffer_size must not be smaller")
 	}
 	for _, mode := range []string{"unary", "stream"} {
 		if v, ok := lookup(provider, "on_client_disconnect."+mode); ok && v != "cancel" {
@@ -239,6 +272,37 @@ func (c *checker) providerProfile(path string, provider object) {
 	if _, declared := provider["openai_config"]; !declared && slices.Contains(storeHonouringBases, base) {
 		c.fail(7, path+".openai_config", "must be declared: this provider honours disable_store")
 	}
+}
+
+// timeoutHierarchy is rule 8: the gateway gives up on a provider before Core gives up on the
+// gateway (docs/ARCHITECTURE.md section 8.4). The gateway tries another key after a refused
+// one in addition to its retries, so it can call a provider max_retries + keys times.
+func (c *checker) timeoutHierarchy() {
+	c.eachProvider(func(path string, provider object) {
+		number := func(key string) (float64, bool) {
+			v, _ := lookup(provider, "network_config."+key)
+			n, ok := v.(float64)
+			return n, ok
+		}
+		pause, _ := number("retry_backoff_max") // milliseconds
+		if pause <= 0 {
+			c.fail(8, path+".network_config.retry_backoff_max", "must be set explicitly to a positive number")
+			return
+		}
+		if idle, _ := number("stream_idle_timeout_in_seconds"); idle >= streamIdle.Seconds() {
+			c.fail(8, path+".network_config.stream_idle_timeout_in_seconds", "must be less than Core's limit of %s", streamIdle)
+		}
+		timeout, ok1 := number("default_request_timeout_in_seconds")
+		retries, ok2 := number("max_retries")
+		if !ok1 || !ok2 {
+			return // rule 7 reports it
+		}
+		calls := retries + float64(len(listAt(provider, "keys")))
+		if worst := calls*timeout + (calls-1)*pause/1000; worst >= maxRequestDuration.Seconds() {
+			c.fail(8, path+".network_config.default_request_timeout_in_seconds",
+				"(max_retries + number of keys) calls of this length and the pauses between them must take less than Core's limit of %s", maxRequestDuration)
+		}
+	})
 }
 
 func (c *checker) virtualKeys() {

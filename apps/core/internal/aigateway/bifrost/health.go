@@ -89,7 +89,7 @@ func (c *Client) runCanary(ctx context.Context, key config.Secret) error {
 		Route:           aigateway.Route{Provider: c.canaryProvider, Model: canaryModel},
 		Messages:        []aigateway.Message{{Role: "user", Parts: []string{"canary"}}},
 		MaxOutputTokens: aigateway.MinOutputTokens,
-	})
+	}, false)
 	if err != nil {
 		return err
 	}

@@ -33,8 +33,11 @@ type chatBody struct {
 	Seed             *int64   `json:"seed"`
 	Stop             stopList `json:"stop"`
 
-	N      *int64 `json:"n"`
-	Stream *bool  `json:"stream"`
+	N             *int64 `json:"n"`
+	Stream        *bool  `json:"stream"`
+	StreamOptions *struct {
+		IncludeUsage *bool `json:"include_usage"`
+	} `json:"stream_options"`
 
 	// Accepted for the sake of existing clients, neither forwarded nor stored.
 	User             jsontext.Value `json:"user"`
@@ -99,6 +102,8 @@ type chatCall struct {
 	requestedCap int64                 // 0 when the customer set none
 	upstream     aigateway.ChatRequest // the messages and the sampling parameters
 	estimate     pricing.InputEstimate
+	stream       bool
+	includeUsage bool // the customer wants the usage as the last event of the stream
 }
 
 // parseChat reads a request body. Its errors name fields and never quote values.
@@ -110,9 +115,10 @@ func parseChat(body []byte) (chatCall, *httpserver.APIError) {
 		return chatCall{}, decodeError(err)
 	}
 
+	streaming := b.Stream != nil && *b.Stream
 	switch {
-	case b.Stream != nil && *b.Stream:
-		return chatCall{}, unsupported("stream", "Streaming is not supported yet. Send the request without it.")
+	case b.StreamOptions != nil && !streaming:
+		return chatCall{}, invalid("stream_options", "The field stream_options needs stream to be true.")
 	case b.N != nil && *b.N != 1:
 		return chatCall{}, unsupported("n", "Only one choice per request is supported.")
 	case b.Model == nil || *b.Model == "":
@@ -142,7 +148,10 @@ func parseChat(body []byte) (chatCall, *httpserver.APIError) {
 		}
 	}
 
-	call := chatCall{model: *b.Model}
+	call := chatCall{model: *b.Model, stream: streaming}
+	if o := b.StreamOptions; o != nil && o.IncludeUsage != nil {
+		call.includeUsage = *o.IncludeUsage
+	}
 	for _, limit := range []struct {
 		name  string
 		value *int64
@@ -230,9 +239,9 @@ func unsupported(param, message string) *httpserver.APIError {
 
 // outputCap returns the one output cap of a request (docs/BILLING_DESIGN.md section 5.2). A
 // smaller value than the data plane can enforce is raised, so that the hold covers it.
-func outputCap(requested, modelDefault, modelMax int64) int64 {
+func outputCap(requested, modelDefault, modelMax, platformMax int64) int64 {
 	if requested == 0 {
 		requested = modelDefault
 	}
-	return max(min(requested, modelMax, platformOutputCap), aigateway.MinOutputTokens)
+	return max(min(requested, modelMax, platformMax), aigateway.MinOutputTokens)
 }

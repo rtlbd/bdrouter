@@ -43,9 +43,23 @@ func TestParseChat(t *testing.T) {
 			},
 		},
 		"null counts as absent": {
-			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null}`,
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null,"stream_options":null}`,
 			chatCall{
 				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+			},
+		},
+		"stream": {
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`,
+			chatCall{
+				model: "m", stream: true, includeUsage: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+			},
+		},
+		"stream with empty options": {
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}`,
+			chatCall{
+				model: "m", stream: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
 				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
 			},
 		},
@@ -76,8 +90,7 @@ func TestParseChatRefuses(t *testing.T) {
 	message := func(m string) string { return `{"model":"m","messages":[` + m + `]}` }
 	const invalid, unsupported = "invalid_request", "unsupported_parameter"
 	for _, test := range []struct{ body, code, param string }{
-		{with(`"stream":true`), unsupported, "stream"},
-		{with(`"stream_options":{"include_usage":true}`), unsupported, "stream_options"},
+		{with(`"stream":true,"stream_options":{"include_obfuscation":true}`), unsupported, "stream_options.include_obfuscation"},
 		{with(`"n":2`), unsupported, "n"},
 		{with(`"tools":[]`), unsupported, "tools"},
 		{with(`"response_format":{"type":"json_object"}`), unsupported, "response_format"},
@@ -119,6 +132,11 @@ func TestParseChatRefuses(t *testing.T) {
 		{message(`{"role":"user","content":5}`), invalid, "messages[0].content"},
 		{message(`{"role":"user","content":[{"type":"text"}]}`), invalid, "messages[0].content"},
 		{message(`{"role":"user","content":[{"type":"image_url","text":"x"}]}`), invalid, "messages[0].content"},
+		{with(`"stream":"yes"`), invalid, "stream"},
+		{with(`"stream_options":{"include_usage":true}`), invalid, "stream_options"},
+		{with(`"stream":false,"stream_options":{}`), invalid, "stream_options"},
+		{with(`"stream":true,"stream_options":{"include_usage":1}`), invalid, "stream_options.include_usage"},
+		{with(`"stream":true,"stream_options":true`), invalid, "stream_options"},
 		{with(`"max_tokens":0`), invalid, "max_tokens"},
 		{with(`"max_completion_tokens":-1`), invalid, "max_completion_tokens"},
 		{with(`"max_tokens":1.5`), invalid, "max_tokens"},
@@ -160,6 +178,7 @@ func TestErrorsDoNotQuoteContent(t *testing.T) {
 }
 
 func TestOutputCap(t *testing.T) {
+	const platformOutputCap = 32_768
 	for _, test := range []struct{ requested, modelDefault, modelMax, want int64 }{
 		{0, 4096, 16384, 4096},                      // the default of the model
 		{100, 4096, 16384, 100},                     // the customer's value
@@ -170,7 +189,7 @@ func TestOutputCap(t *testing.T) {
 		{15, 4096, 16384, aigateway.MinOutputTokens},
 		{16, 4096, 16384, 16},
 	} {
-		if got := outputCap(test.requested, test.modelDefault, test.modelMax); got != test.want {
+		if got := outputCap(test.requested, test.modelDefault, test.modelMax, platformOutputCap); got != test.want {
 			t.Errorf("%+v: got %d", test, got)
 		}
 	}

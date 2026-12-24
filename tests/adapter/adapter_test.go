@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rtlbd/bdrouter/tests/contract/harness"
 )
@@ -34,36 +35,94 @@ func TestAdapter(t *testing.T) {
 	const replaced = "dev-only-without-prefix" // a value that Bifrost does not take
 	s := harness.New(t, harness.Options{})
 
-	// check runs the test of that name with the key that Core is configured with, which is
-	// not always the one that Bifrost has.
+	// run runs the test of that name with the key that Core is configured with, which is not
+	// always the one that Bifrost has.
 	key := s.VirtualKey()
+	steps := t.TempDir()
+	run := func(name string) ([]byte, error) {
+		test := exec.CommandContext(t.Context(), binary, "-test.v", "-test.count=1", "-test.run", "^TestPinned"+name+"$")
+		test.Dir = filepath.Join(core, "internal/aigateway/bifrost") // where go test would run it
+		test.Env = append(os.Environ(), "TEST_GATEWAY_URL="+s.BifrostURL(), "TEST_MOCK_URL="+s.MockURL(),
+			"TEST_REPLACED_VALUE="+replaced, "TEST_GATEWAY_KEY="+key, "TEST_STEPS="+steps,
+			"TEST_ADMIN_USERNAME="+s.Env("BIFROST_ADMIN_USERNAME"), "TEST_ADMIN_PASSWORD="+s.Env("BIFROST_ADMIN_PASSWORD"))
+		return test.CombinedOutput()
+	}
+	report := func(t *testing.T, name string, output []byte, err error) {
+		t.Helper()
+		t.Logf("\n%s", output)
+		// A test that was renamed or skipped must not look like one that passed.
+		if err != nil || !strings.Contains(string(output), "\n--- PASS: TestPinned"+name+" ") {
+			t.Errorf("the test failed or did not run: %v", err)
+		}
+	}
 	check := func(name string) {
 		t.Run(name, func(t *testing.T) {
-			test := exec.CommandContext(t.Context(), binary, "-test.v", "-test.count=1", "-test.run", "^TestPinned"+name+"$")
-			test.Dir = filepath.Join(core, "internal/aigateway/bifrost") // where go test would run it
-			test.Env = append(os.Environ(), "TEST_GATEWAY_URL="+s.BifrostURL(), "TEST_MOCK_URL="+s.MockURL(),
-				"TEST_REPLACED_VALUE="+replaced, "TEST_GATEWAY_KEY="+key)
-			output, err := test.CombinedOutput()
-			t.Logf("\n%s", output)
-			// A test that was renamed or skipped must not look like one that passed.
-			if err != nil || !strings.Contains(string(output), "\n--- PASS: TestPinned"+name+" ") {
-				t.Errorf("the test failed or did not run: %v", err)
-			}
+			output, err := run(name)
+			report(t, name, output, err)
 		})
 	}
 
 	check("Template")
 	check("Answers")
+	check("Stream")
+	check("Evidence")
+
+	// The test says when it is ready for the next step.
+	t.Run("EvidenceOutage", func(t *testing.T) {
+		var output []byte
+		var failure error
+		ended := make(chan struct{})
+		go func() {
+			output, failure = run("EvidenceOutage")
+			close(ended)
+		}()
+		wait := func(step string) {
+			for {
+				select {
+				case <-ended:
+					report(t, "EvidenceOutage", output, failure)
+					t.Fatalf("the test ended before the step %q", step)
+				case <-time.After(20 * time.Millisecond):
+				}
+				if _, err := os.Stat(filepath.Join(steps, step)); err == nil {
+					return
+				}
+			}
+		}
+		wait("stop")
+		s.Postgres.Stop(t)
+		wait("start")
+		lost := harness.Eventually(30*time.Second, func() bool {
+			return strings.Contains(s.Bifrost.Logs(t), "dropped after transient store failure")
+		})
+		for line := range strings.Lines(s.Bifrost.Logs(t)) {
+			if strings.Contains(line, "batch insert of") {
+				t.Log(strings.TrimSpace(line)) // how many rows were lost
+			}
+		}
+		s.Postgres.Start(t)
+		if !lost {
+			t.Error("Bifrost did not report the loss of the row within 30 s")
+		}
+		wait("restart")
+		s.Bifrost.Restart(t)
+		<-ended
+		report(t, "EvidenceOutage", output, failure)
+	})
+
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Replace("/client/enable_logging", false)}})
+	check("EvidenceWithoutLog")
 
 	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
 		harness.Replace("/providers/mock-upstream/network_config/default_request_timeout_in_seconds", 1),
+		harness.Replace("/providers/mock-upstream/network_config/stream_idle_timeout_in_seconds", 2),
 	}})
 	check("Timeout")
+	check("StreamTimeout")
 
-	// Bifrost sheds a request when its queue is full.
+	// The template lets Bifrost shed a request when its queue is full. Here it is soon full.
 	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
-		harness.Add("/client/drop_excess_requests", true),
-		harness.Add("/providers/mock-upstream/concurrency_and_buffer_size", map[string]any{"concurrency": 1, "buffer_size": 1}),
+		harness.Replace("/providers/mock-upstream/concurrency_and_buffer_size", map[string]any{"concurrency": 1, "buffer_size": 1}),
 	}})
 	check("FullQueue")
 

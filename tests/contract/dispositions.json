@@ -119,21 +119,7 @@
       "basis": "proposed"
     }
   ],
-  "CT-13": [
-    {
-      "check": "a_negative_token_count_does_not_stop_the_process",
-      "outcome": "fail",
-      "observed": {
-        "other_request_in_flight": {
-          "error": "connection"
-        },
-        "process": "exit code 2, panic: counter cannot decrease in value",
-        "row_of_the_request": false
-      },
-      "consequence": "Not covered by B.3. A non-streamed answer of a provider with a negative prompt or completion count makes the built-in telemetry plugin panic, and the whole gateway process ends. One faulty or hostile provider therefore interrupts the requests of every customer, and the log rows of the last seconds are lost. A stream and negative cached or reasoning counts do not stop it (observed). Done in the development environment: a restart policy, which brings the gateway back but not the requests. Proposed: every deployment restarts the process and raises an alert when it ends; Core never charges a negative count; switch the plugin off with {\"name\": \"telemetry\", \"enabled\": false} under plugins, which keeps the process running (observed) and gives up the gateway's own /metrics, once the owner agrees; report the defect to the Bifrost project; and check every new release with this test.",
-      "basis": "proposed"
-    }
-  ],
+  "CT-13": [],
   "CT-14": [
     {
       "check": "refused_chatgpt",

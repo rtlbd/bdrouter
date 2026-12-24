@@ -42,6 +42,9 @@ const (
 	ErrorEvent ErrorMode = "event"
 	// ErrorDrop closes the connection in the middle of the response body.
 	ErrorDrop ErrorMode = "drop"
+	// ErrorEnd ends a stream in an orderly way, but without a finish reason, usage
+	// and [DONE]. It does not exist for a unary response.
+	ErrorEnd ErrorMode = "end"
 )
 
 const (
@@ -98,6 +101,11 @@ type Directive struct {
 	// some OpenAI-compatible servers do: all prompt tokens, and one completion token
 	// per chunk. Like the final usage, it is sent only on request.
 	ChunkUsage bool `json:"chunk_usage,omitempty"`
+	// FinishWithContent puts the finish reason into the last content chunk of a
+	// stream, as some OpenAI-compatible servers do, and not into one of its own.
+	FinishWithContent bool `json:"finish_with_content,omitempty"`
+	// Refusal makes the content chunks of a stream carry their text as a refusal.
+	Refusal bool `json:"refusal,omitempty"`
 	// Steps override the directive for the first attempts of one ID: Steps[0] for
 	// the first request, and so on. Only the fields a step names are overridden.
 	// Attempts beyond the last step use the directive without override.
@@ -254,7 +262,7 @@ func (d *Directive) normalize() error {
 		return fmt.Errorf("unknown scenario %q", d.Scenario)
 	}
 	switch d.ErrorMode {
-	case "", ErrorEvent, ErrorDrop:
+	case "", ErrorEvent, ErrorDrop, ErrorEnd:
 	default:
 		return fmt.Errorf("unknown error_mode %q", d.ErrorMode)
 	}
@@ -295,6 +303,8 @@ func (d Directive) checkEffect() error {
 		return fmt.Errorf("hang_after_chunks has no effect in scenario %q", d.Scenario)
 	case d.HangAfterFinish && d.HangAfterChunks == nil:
 		return errors.New("hang_after_finish has no effect without hang_after_chunks")
+	case d.FinishWithContent && (d.Scenario != Normal && d.Scenario != Slow && d.Scenario != IgnoresCap && d.Scenario != MissingUsage || d.chunks() == 0):
+		return errors.New("finish_with_content needs a completed stream with content")
 	}
 	return nil
 }

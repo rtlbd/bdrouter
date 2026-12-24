@@ -61,9 +61,10 @@ jobs:
         run: make api-client-check
 
   integration:
+    # The property tests of settlement and the crash tests are in here.
     name: Core integration tests (PostgreSQL)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,7 +145,7 @@ jobs:
           retention-days: 90
 
   e2e:
-    name: End-to-end skeleton test
+    name: End-to-end tests (requests, streams, faults)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

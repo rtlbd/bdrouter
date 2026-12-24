@@ -1,12 +1,10 @@
 // Package aigateway is the port through which Core uses an AI data plane (ADR-04). It is
 // Core's own vocabulary; the adapter in a subpackage translates it for one product.
 //
-// Phase 1 implements Chat and Health. Later phases add these operations of
-// docs/ARCHITECTURE.md section 6.3, each as an interface of its own:
+// Each operation is an interface of its own, so that a process gets only what it needs: the
+// one that serves customers reads no evidence, and the one that settles makes no completions.
+// Later phases add the remaining operations of docs/ARCHITECTURE.md section 6.3:
 //
-//   - ChatStream: one streaming chat completion (Phase 2)
-//   - FetchEvidence: what the gateway recorded for one attempt (Phase 2)
-//   - EvidenceHealth: whether the gateway has dropped evidence (Phase 2)
 //   - Probe: whether one catalog route can be served (Phase 4)
 //   - Embed: one embeddings call (Phase 5)
 //   - ListEvidence: evidence in bulk for a time window (Phase 6)
@@ -19,9 +17,9 @@ import (
 	"github.com/google/uuid"
 )
 
-// Gateway is the data plane as Core uses it in Phase 1.
+// Gateway is the data plane as the process that serves customers uses it.
 type Gateway interface {
-	Chatter
+	Completer
 	// Health returns nil when the data plane can serve: it is alive and an authenticated
 	// canary passed for every gateway profile.
 	Health(context.Context) error
@@ -34,6 +32,120 @@ type Chatter interface {
 	// implementation needs no deadline of its own.
 	Chat(context.Context, ChatRequest) (ChatResponse, error)
 }
+
+// Completer makes chat completions with and without streaming.
+type Completer interface {
+	Chatter
+	ChatStreamer
+}
+
+// ChatStreamer makes streaming chat completions.
+type ChatStreamer interface {
+	// ChatStream sends one streaming request to the gateway and never repeats it. It returns
+	// when the gateway has begun to answer, which can take until the provider sends its first
+	// output: Core's own limit has to cover that wait. Every failure is a *Error. The context
+	// bounds the whole stream, not only the call; cancelling it ends the upstream call.
+	ChatStream(context.Context, ChatRequest) (ChatStream, error)
+}
+
+// ChatStream is a running completion. It is used by one goroutine at a time.
+type ChatStream interface {
+	// Next waits for the next event. The events come in this order: any number of Delta and
+	// Progress, at most one Finish, at most one StreamUsage. It returns io.EOF after the gateway
+	// has marked the end of a complete stream, and otherwise a *Error; after either of them it
+	// returns the same again. Each event means that the provider has sent something. Signs of
+	// life of the gateway are not events: they are invisible here and must not reset a timer of
+	// the caller.
+	//
+	// A *Error in the middle of a stream has the BilledUsage that the gateway sent with it. Its
+	// Reason is ReasonTimeout when the gateway ended a silent stream itself, and
+	// ReasonOutcomeUnknown when the connection broke or an event cannot be read.
+	Next() (StreamEvent, error)
+
+	// Close ends the call, if it still runs, and frees its connection. It may be called more
+	// than once. A stream that is not read to its end loses its usage, so Core stores the
+	// reason first (docs/BILLING_DESIGN.md section 6.8).
+	Close() error
+}
+
+// StreamEvent is one of Delta, Progress, Finish and StreamUsage.
+type StreamEvent interface{ streamEvent() }
+
+// Delta is a piece of the answer. At least one of its fields is not empty.
+type Delta struct {
+	Content string
+	Refusal string
+}
+
+// Progress says that the provider has sent something without text for the customer. A model
+// that reasons before it answers can do so for longer than a caller waits for a silent stream.
+type Progress struct{}
+
+// Finish says that the model has stopped.
+type Finish struct {
+	Reason string // as in ChatResponse
+	Served ServedRoute
+}
+
+// StreamUsage reports the token counts. A provider that reports none gives no such event, or
+// one with zero counts; neither means that the request was free.
+type StreamUsage struct{ Usage Usage }
+
+func (Delta) streamEvent()       {}
+func (Progress) streamEvent()    {}
+func (Finish) streamEvent()      {}
+func (StreamUsage) streamEvent() {}
+
+// EvidenceReader looks up what the gateway recorded about upstream calls. Settlement uses it
+// when the usage did not reach Core.
+type EvidenceReader interface {
+	// FetchEvidence returns the record of one upstream call. An error, always a *Error, means
+	// that the gateway could not be asked. It says nothing about the call: ask again later.
+	FetchEvidence(ctx context.Context, attemptID uuid.UUID) (Evidence, error)
+}
+
+// EvidenceState says how much the gateway knows about a call.
+type EvidenceState string
+
+// The states of evidence. Only a terminal record is evidence. The other two mean "not yet"
+// and never "no usage".
+const (
+	// EvidenceNotFound: the call still runs, its record has not been written yet or was lost,
+	// or the call never arrived. The gateway cannot tell these apart.
+	EvidenceNotFound EvidenceState = "not_found"
+	// EvidenceProcessing: a record exists, and the call has not ended.
+	EvidenceProcessing EvidenceState = "processing"
+	// EvidenceTerminal: the call has ended, well or not.
+	EvidenceTerminal EvidenceState = "terminal"
+)
+
+// Evidence is the gateway's record of one upstream call. The fields after State are set only
+// when the record is terminal.
+type Evidence struct {
+	State EvidenceState
+
+	// Succeeded reports whether the call ended with an answer of the model.
+	Succeeded bool
+	// Usage is nil when the record has no token counts. Usage.Estimated separates counts that
+	// the gateway computed itself from counts that the provider reported.
+	Usage          *Usage
+	Served         ServedRoute
+	Retries        int // further provider calls that the gateway made for this one
+	UpstreamStatus int // 0 when the record has none
+}
+
+// EvidenceHealthReader reports on the evidence as a whole.
+type EvidenceHealthReader interface {
+	// EvidenceHealth returns the state of the gateway's record keeping. Its errors are those
+	// of FetchEvidence.
+	EvidenceHealth(context.Context) (EvidenceHealth, error)
+}
+
+// EvidenceHealth counts lost evidence since the gateway started. The counter begins at zero
+// with every start, and records that a crash lost are not in it. A reader therefore keeps the
+// last value: a higher one means lost records, and a lower one means a restart that may have
+// lost any number of them.
+type EvidenceHealth struct{ DroppedRecords int64 }
 
 // ChatRequest is everything the gateway is told. An implementation builds the upstream
 // request from these fields and adds nothing that came from the customer.

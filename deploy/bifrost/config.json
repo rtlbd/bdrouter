@@ -32,6 +32,7 @@
     "enforce_auth_on_inference": true,
     "allow_direct_keys": false,
     "extra_fields_placement": "body",
+    "drop_excess_requests": true,
     "enable_logging": true,
     "disable_content_logging": true,
     "allow_per_request_content_storage_override": false,
@@ -95,7 +96,7 @@
     "budgets": [],
     "rate_limits": []
   },
-  "plugins": [],
+  "plugins": [{ "name": "telemetry", "enabled": false }],
   "mcp": { "client_configs": [], "virtual_mcps": [] },
   "model_routers": [],
   "agents": [],
@@ -123,6 +124,7 @@
         "retry_backoff_initial": 500,
         "retry_backoff_max": 2000
       },
+      "concurrency_and_buffer_size": { "concurrency": 1000, "buffer_size": 1000 },
       "on_client_disconnect": { "unary": "cancel", "stream": "cancel" },
       "passthrough": { "allowed_routes": [] },
       "ignore_provider_cost": true,

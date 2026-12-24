@@ -24,6 +24,7 @@ type chatRequest struct {
 	PresencePenalty     *float64      `json:"presence_penalty,omitempty"`
 	Seed                *int64        `json:"seed,omitempty"`
 	Stop                []string      `json:"stop,omitempty"`
+	Stream              bool          `json:"stream,omitempty"`
 }
 
 type chatMessage struct {
@@ -36,13 +37,13 @@ type textPart struct {
 	Text string `json:"text"`
 }
 
-func encodeChat(r aigateway.ChatRequest) ([]byte, error) {
+func encodeChat(r aigateway.ChatRequest, stream bool) ([]byte, error) {
 	body := chatRequest{
 		Model: r.Route.Provider + "/" + r.Route.Model, MaxCompletionTokens: r.MaxOutputTokens,
 		Messages:    make([]chatMessage, 0, len(r.Messages)),
 		Temperature: r.Temperature, TopP: r.TopP,
 		FrequencyPenalty: r.FrequencyPenalty, PresencePenalty: r.PresencePenalty,
-		Seed: r.Seed, Stop: r.Stop,
+		Seed: r.Seed, Stop: r.Stop, Stream: stream,
 	}
 	for _, m := range r.Messages {
 		message := chatMessage{Role: m.Role}
@@ -138,32 +139,49 @@ func (u *usage) normalized() *aigateway.Usage {
 
 // Chat implements aigateway.Chatter.
 func (c *Client) Chat(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
-	p, known := c.profiles[r.Route.Profile]
-	if !known || r.MaxOutputTokens < aigateway.MinOutputTokens {
-		// A fault of Core or of its catalog. Nothing is sent.
-		return aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway}
+	p, refused := c.prepare(r, false)
+	if refused != nil {
+		return aigateway.ChatResponse{}, refused
 	}
-	body, err := encodeChat(r)
-	if err != nil {
-		return aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway}
-	}
-	if len(body) > maxRequestBytes {
-		return aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultCaller}
-	}
-	a, err := c.send(ctx, post{
-		key: p.key, id: r.AttemptID, traceID: r.RequestID, body: body,
-		labels: map[string]string{"Org": r.OrgID.String(), "Request": r.RequestID.String()},
-	})
-	switch {
-	case errors.Is(err, errNotSent):
-		return aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonUnreachable, Retryable: true}
-	case a.status >= 300:
-		// A failure, even if its text is lost or not JSON.
-		return aigateway.ChatResponse{}, classify(a)
-	case err != nil:
-		return aigateway.ChatResponse{}, outcomeUnknown(a.status)
+	a, err := c.send(ctx, p)
+	if failure := failureOf(a, err); failure != nil {
+		return aigateway.ChatResponse{}, failure
 	}
 	return decodeChat(a)
+}
+
+// prepare builds the request to Bifrost, or refuses one that must not be sent.
+func (c *Client) prepare(r aigateway.ChatRequest, stream bool) (post, *aigateway.Error) {
+	p, known := c.profiles[r.Route.Profile]
+	if !known || r.MaxOutputTokens < aigateway.MinOutputTokens {
+		// A fault of Core or of its catalog.
+		return post{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway}
+	}
+	body, err := encodeChat(r, stream)
+	if err != nil {
+		return post{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway}
+	}
+	if len(body) > maxRequestBytes {
+		return post{}, &aigateway.Error{FaultDomain: aigateway.FaultCaller}
+	}
+	return post{
+		key: p.key, id: r.AttemptID, traceID: r.RequestID, body: body,
+		labels: map[string]string{"Org": r.OrgID.String(), "Request": r.RequestID.String()},
+	}, nil
+}
+
+// failureOf returns the error of a request that has no successful answer, or nil.
+func failureOf(a answer, err error) *aigateway.Error {
+	switch {
+	case errors.Is(err, errNotSent):
+		return &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonUnreachable, Retryable: true}
+	case a.status >= 300:
+		// A failure, even if its text is lost or not JSON.
+		return classify(a)
+	case err != nil:
+		return outcomeUnknown(a.status)
+	}
+	return nil
 }
 
 func decodeChat(a answer) (aigateway.ChatResponse, error) {
@@ -200,12 +218,18 @@ func outcomeUnknown(status int) *aigateway.Error {
 
 // capNotEnforced is the error of a request without an effective output cap. When a model
 // has answered all the same, its provider bills the reported usage.
-func capNotEnforced(status int, billed *aigateway.Usage) *aigateway.Error {
-	if billed != nil && billed.TotalTokens == 0 {
-		billed = nil
-	}
+func capNotEnforced(status int, used *aigateway.Usage) *aigateway.Error {
 	return &aigateway.Error{
 		FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonCapNotEnforced,
-		BilledUsage: billed, UpstreamStatus: status,
+		BilledUsage: billed(used), UpstreamStatus: status,
 	}
+}
+
+// billed returns the usage of a failure. All counts zero means that nothing is known, not
+// that the provider bills nothing.
+func billed(u *aigateway.Usage) *aigateway.Usage {
+	if u == nil || u.InputTokens == 0 && u.OutputTokens == 0 && u.TotalTokens == 0 {
+		return nil
+	}
+	return u
 }

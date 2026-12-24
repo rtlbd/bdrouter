@@ -23,7 +23,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
 
-// These tests run the whole process in front of a fake gateway that gives the answers of the
+// These tests run "bdrouter edge" in front of a fake gateway that gives the answers of the
 // pinned one, headers included. `make test-adapter` checks the recording against the real one.
 
 type gatewayAnswer struct {
@@ -59,14 +59,14 @@ func newCore(t *testing.T, gateway http.HandlerFunc) *core {
 	server := httptest.NewServer(gateway)
 	t.Cleanup(server.Close)
 	roles := migrationstest.New(t)
-	env := serveEnv(t, roles.App.Reveal())
+	env := edgeEnv(serveEnv(t, roles.App.Reveal()))
 	env["GATEWAY_BASE_URL"] = server.URL
 	db := migrationstest.Connect(t, roles.App)
 	key, err := devseed.Run(t.Context(), db, config.NewSecret(env["API_KEY_PEPPER"]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &core{t: t, env: env, key: key.Reveal(), db: db, stop: startServe(t, env)}
+	return &core{t: t, env: env, key: key.Reveal(), db: db, stop: start(t, env, "edge")}
 }
 
 func (c *core) chat() (status int, header http.Header, body string) {

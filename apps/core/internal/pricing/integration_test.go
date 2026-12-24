@@ -85,6 +85,22 @@ func TestCurrentVersions(t *testing.T) {
 	same("list cached write", next.List.CachedWrite.Decimal, "0.24")
 	same("list fee", next.List.PerRequest.Decimal, "0.00024")
 
+	// A hold keeps the versions of its admission, also when they are no longer in force.
+	pinned, err := book.Pinned(t.Context(), v.ProviderPriceID, v.ModelPriceID, v.FXRateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same("pinned provider input", pinned.Provider.Input, "2")
+	same("pinned list output", pinned.List.Output, "10")
+	pinned, err = book.Pinned(t.Context(), next.ProviderPriceID, next.ModelPriceID, next.FXRateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same("pinned list input with a mark-up", pinned.List.Input, "0.18")
+	if _, err := book.Pinned(t.Context(), v.ProviderPriceID, v.ModelPriceID, uuid.New()); !errors.Is(err, pricing.ErrUnavailable) {
+		t.Errorf("a version that does not exist: %v", err)
+	}
+
 	if _, err := book.Current(t.Context(), model, providerModel, "USD"); !errors.Is(err, pricing.ErrUnavailable) {
 		t.Errorf("no rate for the currency: %v", err)
 	}

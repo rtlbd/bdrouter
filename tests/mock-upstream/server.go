@@ -212,9 +212,9 @@ func answerUnary(w http.ResponseWriter, r *http.Request, d Directive, body objec
 	case Hang:
 		return hang(r.Context())
 	case MidstreamError:
-		if d.ErrorMode == ErrorEvent {
+		if d.ErrorMode == ErrorEvent || d.ErrorMode == ErrorEnd {
 			return writeJSON(w, http.StatusBadRequest,
-				errorBody("mock_script_error", "", "error_mode event needs a streaming request"))
+				errorBody("mock_script_error", "", "error_mode "+string(d.ErrorMode)+" needs a streaming request"))
 		}
 		return writePartialJSON(w, body)
 	default:

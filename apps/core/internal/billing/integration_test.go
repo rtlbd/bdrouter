@@ -81,6 +81,17 @@ func (f *fixture) dispatched() uuid.UUID {
 	return r.ID
 }
 
+// withPool continues with a pool of another configuration.
+func (f *fixture) withPool(c *pgxpool.Config) {
+	f.t.Helper()
+	pool, err := pgxpool.NewWithConfig(f.t.Context(), c)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(pool.Close)
+	f.pool, f.billing = pool, New(pool)
+}
+
 func (f *fixture) priced(input, output int64) Priced {
 	f.t.Helper()
 	p, err := Price(f.prices, aigateway.Usage{InputTokens: input, OutputTokens: output, TotalTokens: input + output})
@@ -126,7 +137,7 @@ func TestReplayChangesNothing(t *testing.T) {
 		if err := f.billing.Release(t.Context(), id, Result{Outcome: OutcomeTimeout}, nil); !errors.Is(err, wallet.ErrClosed) {
 			t.Errorf("second release: %v", err)
 		}
-		if err := f.billing.Park(t.Context(), id, "", success); !errors.Is(err, errState) {
+		if err := f.billing.Defer(t.Context(), id, Deferral{Rule: RuleEstimateAllowed, Result: success, Grace: time.Minute}); !errors.Is(err, wallet.ErrClosed) {
 			t.Errorf("parking a closed request: %v", err)
 		}
 		if after := f.state(id); after != before {
@@ -177,7 +188,7 @@ func TestSettlementAfterLostCommitAnswer(t *testing.T) {
 	closed, err := f.billing.close(t.Context(), func(ctx context.Context, tx pgx.Tx) (wallet.Closed, error) {
 		tries++
 		if tries > 1 {
-			return wallet.Capture(ctx, tx, id, 937_500)
+			return wallet.CaptureOrder(ctx, tx, wallet.Order{RequestID: id, ChargeMicros: 937_500, By: wallet.Inline})
 		}
 		closed, err := f.billing.Settle(ctx, id, f.priced(1000, 500), success) // on a connection of its own
 		if err != nil {
@@ -200,7 +211,8 @@ func TestSettlementIgnoresCancellation(t *testing.T) {
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := f.billing.Settle(gone, settled, f.priced(1000, 500), success)
-	if err := errors.Join(err, f.billing.Release(gone, released, success, nil), f.billing.Park(gone, parked, "", success)); err != nil {
+	park := f.billing.Defer(gone, parked, Deferral{Rule: RuleEstimateAllowed, Result: success, Grace: time.Minute})
+	if err := errors.Join(err, f.billing.Release(gone, released, success, nil), park); err != nil {
 		t.Error(err)
 	}
 }

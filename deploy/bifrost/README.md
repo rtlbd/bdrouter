@@ -43,8 +43,10 @@ the pinned image.
 | `max_request_body_size_mb` | 10 (10 × 1024 × 1024 bytes) | Equal to Core's `MAX_REQUEST_BODY_BYTES` |
 | `log_retention_days` | 30 | Proposal of SECURITY.md section 12.3 |
 | `allowed_origins` | empty | Bifrost still accepts `localhost` origins; an absent list would mean "every origin" |
+| `drop_excess_requests` | `true` | A full queue answers 503 `request_dropped` within milliseconds and sends nothing to the provider (CT-27). Otherwise a request waits without a signal, and Core's limit goes on running. |
+| `concurrency_and_buffer_size` | 1000 parallel calls, 1000 requests in the queue, per provider | The number of parallel calls is Bifrost's default, now stated. Its default queue is 5000. The management API refuses a queue shorter than the number of parallel calls, so this is the shortest one: at most one waiting request for each call in progress. Both are working values, because no load has been measured |
 | `usage_estimation_tokenizers` | empty | Estimates use OpenAI vocabularies. Review when a model of another family is added. |
-| Request timeout, retries, backoff | 120 s, 1, at most 2 s | A request ends after at most about 242 s; Core's maximum request duration must be longer |
+| Request timeout, retries, backoff | 120 s, 1, at most 2 s | A request ends after at most 242 s, plus its time in the queue. The provider can be called `max_retries` + number of keys times, so a second key already breaks the limit of Core, which is 300 s. Rule 8 of the lint checks this |
 | Stream idle timeout | 60 s | Core's stream idle timeout must be longer |
 
 Development values, to be replaced with the hosting target: the database host, `ssl_mode: "disable"`, and the
@@ -60,8 +62,12 @@ each one that an addition survives without it and is gone after a restart with i
 
 - under `governance`: `routing_rules`, `pricing_overrides`, `model_configs`, `providers`, `teams`, `customers`,
   `budgets`, `rate_limits`;
-- at the top level: `plugins`, `mcp`, `model_routers`, `agents`, `relays`, `webhooks`, `datasheet_overrides`,
+- at the top level: `mcp`, `model_routers`, `agents`, `relays`, `webhooks`, `datasheet_overrides`,
   `proxy_config`.
+
+`plugins` has one entry, `telemetry` with `enabled` false. The section is as complete as the empty ones: another
+plugin that somebody adds, and the telemetry plugin when somebody switches it on through the API, are gone after a
+restart (CT-21). An empty list would be wrong: the telemetry plugin is on unless an entry says otherwise.
 
 A feature flag in the file is locked: the API answers 409. A value of `null` counts as absent.
 
@@ -78,7 +84,7 @@ Not covered, observed on the pinned image:
 
 | Setting in Compose | Value | Reason |
 |---|---|---|
-| `restart` | `on-failure` | The known defect below |
+| `restart` | `on-failure` | Bifrost is the only way to every model |
 | `stop_grace_period` | 5 min 40 s | On SIGTERM Bifrost takes no new connections and finishes the requests in flight, without a limit of its own. Core waits at most 5 min for a request. The clean-up afterwards, which writes the last log rows, takes at most 30 s. Docker's default of 10 s would cut both off. |
 
 A stop is quick when nothing is in flight. A deployment needs the same two settings, under whatever name its
@@ -103,22 +109,25 @@ allowed, `POST /v1/responses` still succeeds, because Bifrost converts it to a c
 Bifrost v2.9.2 does not check the file against its schema when it starts. An unknown key, at the top level or
 deeper, is ignored without a warning. The lint is therefore the only protection against a misspelled setting.
 Rules 1 to 6 are those of work package 1.5 in the roadmap. Rule 7 covers the remaining file properties of the
-profile.
+profile. Rule 8 is the timeout formula of section 8.4 in ARCHITECTURE.md: (`max_retries` + number of keys) × request
+timeout, plus the longest pause between two calls each time, must be less than Core's maximum request duration. It uses
+the value that Core's migrations set. A smaller value in `system_settings` needs a new calculation by hand.
 
-## Known defect: a negative token count stops the process
+## Why the telemetry plugin is off
 
-Observed on the pinned image (CT-13): when a non-streamed answer of a provider has a negative `prompt_tokens` or
-`completion_tokens`, the built-in telemetry plugin panics (`counter cannot decrease in value`) outside any recovery,
-and the whole process exits with code 2. Every request in flight loses its answer, and the log rows that were not
-written yet are lost. Core keeps the holds of these requests, and it answers 503 until the gateway runs again. A
-stream, and a negative count of cached or reasoning tokens, do not stop the process.
+With the built-in telemetry plugin, one non-streamed answer of a provider with a negative `prompt_tokens` or
+`completion_tokens` ends the whole process with code 2 (`counter cannot decrease in value`). Every request in flight
+loses its answer, and the log rows that were not written yet are lost. With the plugin off, no such answer stops the
+process, and other requests go on; CT-13 checks both. The template therefore has
+`"plugins": [{"name": "telemetry", "enabled": false}]`, and the lint requires exactly this entry.
 
-In the development environment Docker starts the process again; `make dev-check` tests it. A production deployment
-needs a restart policy too, and an alert on it, because one faulty provider can repeat this with every answer.
+This is a working default, easy to reverse. What it changes:
 
-Proposal, owner to confirm: declare `"plugins": [{"name": "telemetry", "enabled": false}]`. With it the process went
-on in CT-13. The gateway then has no `/metrics`, which BDRouter does not use, and passes the negative count on, which
-Core refuses. The lint would then have to require this entry instead of an empty list.
+- Bifrost has no `/metrics`: the route answers 404 also with an admin session (CT-02). BDRouter does not use it.
+- The negative count reaches Core and the log row, so Core has to refuse it.
+
+A deployment still needs a restart policy, because another defect can end the process, and an alert on every restart.
+In development Docker starts the process again; `make dev-check` tests it.
 
 ## Signature status
 

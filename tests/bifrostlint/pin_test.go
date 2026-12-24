@@ -63,29 +63,66 @@ func TestStopGracePeriods(t *testing.T) {
 		}
 		return period
 	}
-	units := map[string]time.Duration{"Second": time.Second, "Minute": time.Minute}
-	constant := func(file, name string) time.Duration {
-		pattern := regexp.MustCompile(`(?m)\b` + name + `\s*= (?:(\d+) \* )?time\.(Second|Minute)$`)
-		match := pattern.FindStringSubmatch(string(readFile(t, "../../apps/core/internal/"+file)))
-		if match == nil {
-			t.Fatalf("%s has no constant %s as this test reads it", file, name)
-		}
-		factor := 1
-		if match[1] != "" {
-			factor, _ = strconv.Atoi(match[1])
-		}
-		return time.Duration(factor) * units[match[2]]
-	}
-
-	request := constant("inference/inference.go", "maxRequestDuration")
+	constant := func(file, name string) time.Duration { t.Helper(); return constantOfCore(t, file, name) }
+	request := constant("internal/inference/inference.go", "longestRequest")
 	const bifrostCleanUp = 30 * time.Second // transports/bifrost-http/server/server.go at v2.9.2
 	if got, limit := grace("bifrost"), request+bifrostCleanUp; got <= limit {
 		t.Errorf("bifrost is killed after %s, but a request and the clean-up take up to %s", got, limit)
 	}
-	// This is shutdownGrace of cmd/bdrouter/serve.go.
-	limit := constant("platform/httpserver/surface.go", "BodyReadTimeout") + request + constant("inference/inference.go", "leaseMargin")
+	// The first line is shutdownGrace of cmd/bdrouter/serve.go. The others follow it when requests are cut off.
+	limit := constant("internal/platform/httpserver/surface.go", "BodyReadTimeout") + request + constant("internal/inference/inference.go", "leaseMargin") +
+		constant("internal/platform/httpserver/server.go", "lastWords") + constant("internal/platform/httpserver/server.go", "lastListener") +
+		constant("cmd/bdrouter/process.go", "jobGrace")
 	if got := grace("core"); got <= limit {
-		t.Errorf("core is killed after %s, but waits up to %s for its requests", got, limit)
+		t.Errorf("core is killed after %s, but takes up to %s to stop", got, limit)
+	}
+}
+
+// constantOfCore reads a duration from the source of Core, which is another Go module.
+func constantOfCore(t *testing.T, file, name string) time.Duration {
+	t.Helper()
+	pattern := regexp.MustCompile(`(?m)\b` + name + `\s*= (?:(\d+) \* )?time\.(Second|Minute)$`)
+	match := pattern.FindStringSubmatch(string(readFile(t, "../../apps/core/"+file)))
+	if match == nil {
+		t.Fatalf("%s has no constant %s as this test reads it", file, name)
+	}
+	factor := 1
+	if match[1] != "" {
+		factor, _ = strconv.Atoi(match[1])
+	}
+	return time.Duration(factor) * map[string]time.Duration{"Second": time.Second, "Minute": time.Minute}[match[2]]
+}
+
+// TestTimeoutsOfCore compares the limits that rule 8 uses with those of Core.
+func TestTimeoutsOfCore(t *testing.T) {
+	if got := constantOfCore(t, "internal/inference/inference.go", "longestRequest"); got != maxRequestDuration {
+		t.Errorf("the longest request of Core is %s, the lint has %s", got, maxRequestDuration)
+	}
+	if got := constantOfCore(t, "internal/inference/inference.go", "streamIdle"); got != streamIdle {
+		t.Errorf("the idle limit of Core is %s, the lint has %s", got, streamIdle)
+	}
+	// A later migration that changes the setting has to change this file name too.
+	migration := string(readFile(t, "../../apps/core/migrations/0011_system_settings.sql"))
+	if want := fmt.Sprintf("('max_request_duration', '%d')", int(maxRequestDuration.Seconds())); !strings.Contains(migration, want) {
+		t.Errorf("the migration does not contain %s", want)
+	}
+}
+
+// TestWhoGetsTheAdministrativeCredential: it gives full control of the gateway, so only the
+// gateway itself and the process with the background jobs have it (docs/SECURITY.md section 10.4).
+func TestWhoGetsTheAdministrativeCredential(t *testing.T) {
+	services := map[string]bool{}
+	service := ""
+	for line := range strings.Lines(string(readFile(t, "../../deploy/compose/docker-compose.dev.yml"))) {
+		if match := regexp.MustCompile(`^  ([a-z-]+):\s*$`).FindStringSubmatch(line); match != nil {
+			service = match[1]
+		}
+		if regexp.MustCompile(`^\s+(GATEWAY|BIFROST)_ADMIN_(USERNAME|PASSWORD):`).MatchString(line) {
+			services[service] = true
+		}
+	}
+	if len(services) != 2 || !services["bifrost"] || !services["core"] {
+		t.Errorf("the services with the credential are %v", services)
 	}
 }
 

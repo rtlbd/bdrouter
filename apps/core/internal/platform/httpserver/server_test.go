@@ -82,6 +82,7 @@ func TestShutdownEndsAfterTheGracePeriod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	group.lastWords = 50 * time.Millisecond
 	ctx, stop := context.WithCancel(t.Context())
 	go func() {
 		_, _ = get(t, "http://"+group.Addr("public"))
@@ -89,6 +90,41 @@ func TestShutdownEndsAfterTheGracePeriod(t *testing.T) {
 	go func() { <-started; stop() }()
 	if err := group.Serve(ctx, 50*time.Millisecond); err == nil {
 		t.Error("cutting a running request was not reported")
+	}
+}
+
+// A handler that outlives the grace period can still put its work in order and answer.
+func TestGraceOver(t *testing.T) {
+	if GraceOver(t.Context()) != nil {
+		t.Error("a request outside a group has a grace period")
+	}
+	started, waited := make(chan struct{}), make(chan bool, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-GraceOver(r.Context())
+		waited <- r.Context().Err() == nil
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	group, err := Listen(t.Context(), quiet, Listener{"public", "127.0.0.1:0", handler}, Listener{"internal", "127.0.0.1:0", ok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	answered := make(chan int, 1)
+	go func() {
+		code, _ := get(t, "http://"+group.Addr("public"))
+		answered <- code
+	}()
+	go func() { <-started; stop() }()
+	if err := group.Serve(ctx, 50*time.Millisecond); err == nil {
+		t.Error("a request that did not end in time was not reported")
+	}
+	if !<-waited {
+		t.Error("the end of the grace period looks like a caller who has gone")
+	}
+	if code := <-answered; code != http.StatusServiceUnavailable {
+		t.Errorf("got %d", code)
 	}
 }
 

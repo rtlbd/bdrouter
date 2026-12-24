@@ -54,7 +54,8 @@ func TestAbsurdUsage(t *testing.T) {
 		"sums that overflow":   {aigateway.Usage{InputTokens: 10, CachedReadTokens: math.MaxInt64, CachedWriteTokens: math.MaxInt64, TotalTokens: 10}, "held - -", "usage_invalid"},
 		"total too small":      {aigateway.Usage{InputTokens: 1000, OutputTokens: 500, TotalTokens: 1}, "captured 937500 inline", "usage_anomaly"},
 		"no output reported":   {aigateway.Usage{InputTokens: 1000, TotalTokens: 1000}, "captured 312500 inline", "usage_anomaly"},
-		"largest that is kept": {aigateway.Usage{InputTokens: 1, OutputTokens: math.MaxInt32, TotalTokens: math.MaxInt32}, "captured 2684354559063 inline", "output_above_cap"},
+		"largest that is kept": {aigateway.Usage{InputTokens: math.MaxInt32, OutputTokens: 1, TotalTokens: math.MaxInt32}, "captured 671088640938 inline", "overage"},
+		"far above the cap":    {aigateway.Usage{InputTokens: 1, OutputTokens: math.MaxInt32, TotalTokens: math.MaxInt32}, "held - -", "output_above_cap"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnvironment(t)

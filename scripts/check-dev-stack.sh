@@ -54,6 +54,9 @@ compose() { docker compose --env-file .env.example "$@"; }
 start() { compose up --detach --build --wait ${services[@]+"${services[@]}"}; }
 in_service() { local service=$1; shift; compose exec -T "$service" "$@"; }
 
+# Quiet, because `refused` looks at the output.
+on_db_net() { compose --progress quiet run --rm --no-deps --entrypoint nc postgres-init -z -w 3 "$@"; }
+
 container() { compose ps --all --quiet "$1"; }
 running() { [[ -n "$(compose ps --quiet --status running "$1")" ]]; }
 inspect() { docker inspect --format "$2" "$(container "$1")"; }
@@ -111,9 +114,10 @@ check_health() {
 expected_networks() {
   case $1 in
     core) echo 'app-net cache-net db-net gw-net' ;;
-    bifrost) echo 'db-net gw-net' ;;
+    bifrost) echo 'gw-db-net gw-net' ;;
     mock-upstream) echo 'gw-net' ;;
-    postgres | postgres-init | migrate) echo 'db-net' ;;
+    postgres) echo 'db-net gw-db-net' ;;
+    postgres-init | migrate) echo 'db-net' ;;
     valkey) echo 'cache-net' ;;
     web | admin | mailpit) echo 'app-net' ;;
     *) echo 'unknown service' ;;
@@ -129,7 +133,7 @@ check_networks() {
     networks=$(sed "/^$/d; s/^${project}_//" <<<"$networks" | sort | paste -sd ' ' -)
     equal "$service is attached to $networks" "$networks" "$(expected_networks "$service")"
   done
-  for network in gw-net db-net cache-net; do
+  for network in gw-net db-net gw-db-net cache-net; do
     docker network inspect "${project}_$network" >/dev/null 2>&1 || continue
     equal "$network has no route to the internet" \
       "$(docker network inspect --format '{{.Internal}}' "${project}_$network")" true
@@ -149,6 +153,14 @@ check_networks() {
   if running bifrost; then
     check 'control: the gateway answers on gw-net' \
       in_service mock-upstream /mock-upstream healthcheck -url http://bifrost:8080/health
+    # postgres-init stands for every service that has db-net and not gw-net: migrate and seed,
+    # which have no shell, and later the parts of Core that do not need the gateway.
+    check 'control: a service of db-net alone reaches PostgreSQL' on_db_net postgres 5432
+    refused 'a service of db-net alone cannot resolve the gateway' 'bad address' on_db_net bifrost 8080
+    for ip in $(inspect bifrost '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'); do
+      refused 'a service of db-net alone cannot reach the gateway by address' '^$|unreachable|timed out' \
+        on_db_net "$ip" 8080
+    done
     for ip in $(inspect bifrost '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'); do
       refused 'the host cannot reach the gateway by its container address' 'curl: \((7|28)\)' \
         curl -sS --connect-timeout 3 --noproxy '*' -o /dev/null "http://$ip:8080/health"
@@ -285,14 +297,25 @@ check_gateway() {
   refused 'a request with another key is refused' 'HTTP/1.1 401' gateway_request 'dev-only-wrong-key'
 }
 
-# A negative token count from a provider ends the process of the pinned release (CT-13).
+# An answer with a negative number of tokens ended the gateway while its telemetry plugin was on
+# (CT-13).
+check_negative_count() {
+  section 'An impossible answer of a provider'
+  running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
+  local before
+  before=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
+  check 'the gateway answers' gateway_request "$BIFROST_VK_MANAGED_DEFAULT" '[[mock:{\"usage\":{\"prompt\":-10}}]]'
+  sleep 2
+  equal 'the process of the gateway goes on' "$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')" "$before"
+}
+
+# SIGQUIT ends a Go process with an error, as a panic does.
 check_recovery() {
   section 'Recovery of the gateway'
   running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
   local before after
   before=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
-  # The answer to this request may or may not arrive before the process ends.
-  gateway_request "$BIFROST_VK_MANAGED_DEFAULT" '[[mock:{\"usage\":{\"prompt\":-10}}]]' >/dev/null 2>&1 || true
+  check 'end the process with an error' in_service bifrost sh -c 'kill -QUIT 1'
   for _ in {1..60}; do
     after=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
     running bifrost || { sleep 5; running bifrost || break; }
@@ -303,7 +326,7 @@ check_recovery() {
     fail 'the process ended, and Docker did not start it again'
     return
   elif [[ "$after" == "$before" ]]; then
-    fail 'the process did not end: the defect is gone, or this check no longer triggers it'
+    fail 'the process did not end'
     return
   fi
   equal 'Docker has started the process again' "${after%% *}" "$((${before%% *} + 1))"
@@ -344,6 +367,7 @@ check_roles
 check_migrated_schema
 check_valkey
 check_gateway
+check_negative_count
 check_recovery
 check_restart
 check_reset

@@ -276,7 +276,7 @@ func TestPinnedAnswers(t *testing.T) {
 			return r
 		}(),
 	} {
-		body, err := encodeChat(call)
+		body, err := encodeChat(call, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -379,6 +379,10 @@ func TestPinnedFullQueue(t *testing.T) {
 
 // Bifrost drops the cap in one configuration and converts the request type in another.
 func TestPinnedCapNotEnforced(t *testing.T) {
+	// A stream says so in its first chunk, before any text is passed on.
+	if events, err := run(t, pinned(t), scripted("")); len(events) != 0 || portError(err).Reason != aigateway.ReasonCapNotEnforced {
+		t.Errorf("stream: got %+v, %v", events, err)
+	}
 	response, err := pinned(t).Chat(t.Context(), scripted(""))
 	got := failed(t, response, err)
 	if got.FaultDomain != aigateway.FaultGateway || got.Reason != aigateway.ReasonCapNotEnforced ||

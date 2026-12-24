@@ -22,13 +22,13 @@ const (
 const usage = `Usage: bdrouter <command>
 
 Commands:
-  serve        run every listener in one process (development)
+  serve        run every listener and every background job in one process (development)
+  edge         public inference ingress
+  worker       background jobs: deferred settlement, expiry of holds, reconciliation
   migrate      apply the database migrations, then exit
   healthcheck  ask the local process whether it is ready (for container health checks)
 
 Not available yet:
-  edge         public inference ingress (Phase 2)
-  worker       background jobs (Phase 2)
   api          customer management API (Phase 3)
   admin        staff admin API (Phase 3)
   staff        operator command line (Phase 3)
@@ -38,7 +38,7 @@ Settings come from environment variables; see .env.example.
 
 // plannedPhase names the roadmap phase that delivers a command which only exists as an
 // entry point today.
-var plannedPhase = map[string]int{"edge": 2, "worker": 2, "api": 3, "admin": 3, "staff": 3}
+var plannedPhase = map[string]int{"api": 3, "admin": 3, "staff": 3}
 
 // environment is what a command receives from the operating system.
 type environment struct {
@@ -73,6 +73,10 @@ func run(ctx context.Context, args []string, env environment) int {
 	switch command {
 	case "serve":
 		err = serve(ctx, env)
+	case "edge":
+		err = edge(ctx, env)
+	case "worker":
+		err = worker(ctx, env)
 	case "migrate":
 		err = runMigrations(ctx, env)
 	case "healthcheck":

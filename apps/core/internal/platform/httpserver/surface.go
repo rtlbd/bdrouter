@@ -22,6 +22,13 @@ import (
 // BodyReadTimeout bounds how long a caller may take to send a request body.
 const BodyReadTimeout = 60 * time.Second
 
+// WriteTimeout bounds how long a caller may take to accept a piece of the answer. A caller
+// that reads slowly but steadily keeps its connection; one that has stopped reading loses it.
+const WriteTimeout = 30 * time.Second
+
+// writePiece is the size of such a piece.
+const writePiece = 64 << 10
+
 // unmatched is the route label of a request that no route serves. The requested path
 // is caller-supplied text, so neither the log nor the metrics carry it.
 const unmatched = "unmatched"
@@ -43,13 +50,16 @@ type Surface struct {
 	Log          *slog.Logger
 	Metrics      *Metrics
 
-	bodyReadTimeout time.Duration // set by tests
+	bodyReadTimeout, writeTimeout time.Duration // set by tests
 }
 
 // Handler returns the HTTP handler of the surface.
 func (s Surface) Handler() http.Handler {
 	if s.bodyReadTimeout == 0 {
 		s.bodyReadTimeout = BodyReadTimeout
+	}
+	if s.writeTimeout == 0 {
+		s.writeTimeout = WriteTimeout
 	}
 	mux := http.NewServeMux()
 	for _, route := range s.Routes {
@@ -78,7 +88,9 @@ func (s Surface) observe(next http.Handler) http.Handler {
 		w.Header().Set("X-Request-Id", id.String())
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
-		rec := &recorder{ResponseWriter: w}
+		rec := &recorder{ResponseWriter: w, conn: http.NewResponseController(w), timeout: s.writeTimeout}
+		// The connection may still have the deadline of the answer before this one.
+		_ = rec.conn.SetWriteDeadline(time.Time{})
 
 		inFlight := s.Metrics.inFlight.WithLabelValues(s.Name)
 		inFlight.Inc()
@@ -92,6 +104,7 @@ func (s Surface) observe(next http.Handler) http.Handler {
 				"response_bytes", rec.bytes)
 		}()
 		next.ServeHTTP(rec, r)
+		rec.extendDeadline() // for what the server still has in its buffer
 	})
 }
 
@@ -174,11 +187,18 @@ func (b *timedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// recorder remembers the status and size of an answer.
+// recorder remembers the status and size of an answer, and gives each piece of it a deadline.
 type recorder struct {
 	http.ResponseWriter
-	code  int
-	bytes int64
+	conn    *http.ResponseController
+	timeout time.Duration
+	code    int
+	bytes   int64
+}
+
+func (r *recorder) extendDeadline() {
+	// A writer without deadlines (in a unit test) simply has no timeout.
+	_ = r.conn.SetWriteDeadline(time.Now().Add(r.timeout))
 }
 
 func (r *recorder) WriteHeader(code int) {
@@ -192,9 +212,16 @@ func (r *recorder) Write(p []byte) (int, error) {
 	if r.code == 0 {
 		r.code = http.StatusOK
 	}
-	n, err := r.ResponseWriter.Write(p)
-	r.bytes += int64(n)
-	return n, err
+	written := 0
+	for {
+		r.extendDeadline()
+		n, err := r.ResponseWriter.Write(p[written:min(written+writePiece, len(p))])
+		written += n
+		r.bytes += int64(n)
+		if err != nil || written == len(p) {
+			return written, err
+		}
+	}
 }
 
 // Unwrap lets http.ResponseController reach the connection.

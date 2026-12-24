@@ -16,8 +16,9 @@ func command(t *testing.T, env map[string]string, args ...string) (code int, std
 func TestRefusesToRunOutsideDevelopment(t *testing.T) {
 	// The address is closed, so an attempt to connect would fail with another message.
 	env := map[string]string{
-		"DATABASE_URL":   "postgres://app:dev-only-password@127.0.0.1:1/bdrouter",
-		"API_KEY_PEPPER": "dev-only-test-pepper",
+		"BDROUTER_ENVIRONMENT": "development",
+		"DATABASE_URL":         "postgres://app:dev-only-password@127.0.0.1:1/bdrouter",
+		"API_KEY_PEPPER":       "dev-only-test-pepper",
 	}
 	for _, args := range [][]string{{}, {"-dev=false"}, {"-dev", "extra"}, {"-production"}} {
 		if code, stdout, _ := command(t, env, args...); code != exitUsage || stdout != "" {

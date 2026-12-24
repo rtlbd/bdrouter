@@ -12,6 +12,7 @@ import (
 // them: they can quote the prompt or name accounts of the platform.
 type failure struct {
 	IsBifrostError bool `json:"is_bifrost_error"`
+	StatusCode     int  `json:"status_code"` // counts only in a stream, where the HTTP status is 200
 	Error          struct {
 		Type string `json:"type"`
 		Code any    `json:"code"` // a string; other types exist among providers and are ignored
@@ -31,12 +32,35 @@ func classify(a answer) *aigateway.Error {
 		// Not an answer of Bifrost, or a part of one. The status alone says that it failed.
 		return &aigateway.Error{FaultDomain: aigateway.FaultGateway, Retryable: a.status >= 500, UpstreamStatus: a.status}
 	}
+	return f.translate(a.status)
+}
+
+func (f failure) translate(status int) *aigateway.Error {
+	used := f.ExtraFields.BilledUsage.normalized()
 	if f.ExtraFields.capNotEnforced() {
-		return capNotEnforced(a.status, f.ExtraFields.BilledUsage.normalized())
+		return capNotEnforced(status, used)
 	}
-	e := &aigateway.Error{BilledUsage: f.ExtraFields.BilledUsage.normalized(), UpstreamStatus: a.status}
-	e.FaultDomain, e.Reason, e.Retryable = f.cause(a.status)
+	e := &aigateway.Error{BilledUsage: billed(used), UpstreamStatus: status}
+	e.FaultDomain, e.Reason, e.Retryable = f.cause(status)
 	return e
+}
+
+// classifyEvent is classify for an error event of a running stream (CT-06, CT-09). The
+// event is valid JSON, but it can have an unusual shape: what does not fit is left out, and
+// the rest is still read, because it can hold the billed usage.
+func classifyEvent(data []byte) *aigateway.Error {
+	var f failure
+	_ = json.Unmarshal(data, &f)
+	if f.IsBifrostError && f.StatusCode == 0 && f.Error.Type == "" && f.ExtraFields.ErrorType == "" {
+		// Bifrost stopped reading: the stream was silent for longer than the idle timeout, or
+		// had a line above Bifrost's limit (providers/utils.ProcessAndSendError at the tag). It
+		// reports a read that failed in another way alike, but then never with billed usage.
+		return &aigateway.Error{
+			FaultDomain: aigateway.FaultProvider, Reason: aigateway.ReasonTimeout, Retryable: true,
+			BilledUsage: billed(f.ExtraFields.BilledUsage.normalized()),
+		}
+	}
+	return f.translate(f.StatusCode)
 }
 
 func (f failure) cause(status int) (domain aigateway.FaultDomain, reason aigateway.Reason, retryable bool) {

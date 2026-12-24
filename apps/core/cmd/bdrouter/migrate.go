@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
@@ -15,7 +14,7 @@ import (
 func runMigrations(ctx context.Context, env environment) error {
 	cfg, err := config.LoadMigrate(env.getenv)
 	if err != nil {
-		return fmt.Errorf("invalid configuration:\n%w", err)
+		return invalidConfiguration(err)
 	}
 	log := logging.New(env.stdout, cfg.LogLevel)
 

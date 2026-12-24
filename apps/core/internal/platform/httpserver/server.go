@@ -18,6 +18,10 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 120 * time.Second
 	maxHeaderBytes    = 32 << 10
+
+	// lastWords is what the handlers get after the grace period to record that their request
+	// was cut off. It is part of the time that the platform must wait before it kills the process.
+	lastWords = 15 * time.Second
 )
 
 // Listener is one address and the handler that serves it.
@@ -29,8 +33,10 @@ type Listener struct {
 
 // Group is a set of bound listeners that start and stop together.
 type Group struct {
-	log     *slog.Logger
-	servers []*server
+	log       *slog.Logger
+	servers   []*server
+	graceOver chan struct{}
+	lastWords time.Duration
 }
 
 type server struct {
@@ -39,10 +45,22 @@ type server struct {
 	net  net.Listener
 }
 
+type graceOverKey struct{}
+
+// GraceOver returns a channel that is closed when the process has to stop and the grace
+// period for running requests has passed. The handler then has a few seconds to put its work
+// in order. The context of the request does not end at that moment, because that would look like
+// a caller who has gone. Outside a Group the channel is nil, which never delivers.
+func GraceOver(ctx context.Context) <-chan struct{} {
+	over, _ := ctx.Value(graceOverKey{}).(chan struct{})
+	return over
+}
+
 // Listen binds every address, or none. The last listener is shut down after the
 // others, so that health and metrics stay available while requests finish.
 func Listen(ctx context.Context, log *slog.Logger, listeners ...Listener) (*Group, error) {
-	g := &Group{log: log}
+	g := &Group{log: log, graceOver: make(chan struct{}), lastWords: lastWords}
+	base := context.WithValue(context.WithoutCancel(ctx), graceOverKey{}, g.graceOver)
 	for _, l := range listeners {
 		bound, err := new(net.ListenConfig).Listen(ctx, "tcp", l.Addr)
 		if err != nil {
@@ -54,6 +72,7 @@ func Listen(ctx context.Context, log *slog.Logger, listeners ...Listener) (*Grou
 			ReadHeaderTimeout: readHeaderTimeout,
 			IdleTimeout:       idleTimeout,
 			MaxHeaderBytes:    maxHeaderBytes,
+			BaseContext:       func(net.Listener) context.Context { return base },
 			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		}})
 	}
@@ -71,7 +90,8 @@ func (g *Group) Addr(name string) string {
 }
 
 // Serve answers requests until ctx ends or a listener fails. It then accepts no new
-// connection and gives running requests the grace period to finish.
+// connection and gives running requests the grace period to finish. Handlers that still run
+// after it learn that from GraceOver, and a moment later every connection is cut.
 func (g *Group) Serve(ctx context.Context, grace time.Duration) error {
 	failed := make(chan error, len(g.servers))
 	for _, s := range g.servers {
@@ -92,23 +112,38 @@ func (g *Group) Serve(ctx context.Context, grace time.Duration) error {
 }
 
 func (g *Group) shutdown(ctx context.Context, grace time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
-	defer cancel()
+	ctx = context.WithoutCancel(ctx)
 	defer g.close()
-
-	errs := make([]error, len(g.servers))
-	stop := func(i int) {
-		if err := g.servers[i].http.Shutdown(ctx); err != nil {
-			errs[i] = fmt.Errorf("shut down %s: %w", g.servers[i].name, err)
-		}
+	public, last := g.servers[:len(g.servers)-1], g.servers[len(g.servers)-1:]
+	if len(public) == 0 {
+		public, last = last, nil
 	}
-	last := len(g.servers) - 1
+	err := stop(ctx, grace, public)
+	if err != nil {
+		g.log.WarnContext(ctx, "the grace period is over")
+		close(g.graceOver)
+		_ = stop(ctx, g.lastWords, public) // the first error says that requests were cut off
+	}
+	return errors.Join(err, stop(ctx, lastListener, last))
+}
+
+// lastListener is what a request for health or metrics may still take at the very end.
+const lastListener = time.Second
+
+// stop shuts servers down and waits for their requests, at most for the given time.
+func stop(ctx context.Context, wait time.Duration, servers []*server) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	errs := make([]error, len(servers))
 	var wg sync.WaitGroup
-	for i := range last {
-		wg.Go(func() { stop(i) })
+	for i, s := range servers {
+		wg.Go(func() {
+			if err := s.http.Shutdown(ctx); err != nil {
+				errs[i] = fmt.Errorf("shut down %s: %w", s.name, err)
+			}
+		})
 	}
 	wg.Wait()
-	stop(last)
 	return errors.Join(errs...)
 }
 

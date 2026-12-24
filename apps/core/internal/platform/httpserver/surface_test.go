@@ -233,6 +233,67 @@ func TestBodyDeadlineEndsWithTheBody(t *testing.T) {
 	}
 }
 
+// Every piece of an answer has its own deadline: it ends a caller who has stopped reading,
+// and neither a long answer nor the next request on the connection.
+func TestWriteDeadline(t *testing.T) {
+	const limit, size = 200 * time.Millisecond, 32 << 20
+	type end struct{ written, canceled error }
+	ends := make(chan end, 1)
+	s, _, _ := newSurface(WriteOpenAIError,
+		Route{"GET /large", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, err := w.Write(make([]byte, size))
+			ends <- end{err, r.Context().Err()}
+		})},
+		Route{"GET /slow", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for range 3 {
+				time.Sleep(2 * limit)
+				_, _ = io.WriteString(w, "piece ")
+				_ = http.NewResponseController(w).Flush()
+			}
+		})},
+	)
+	s.writeTimeout = limit
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, "GET /large HTTP/1.1\r\nHost: x\r\n\r\n")
+	select {
+	case got := <-ends:
+		if got.written == nil || got.canceled == nil {
+			t.Errorf("nobody read the answer: write error %v, request %v", got.written, got.canceled)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the handler waits for a caller who does not read")
+	}
+
+	for _, path := range []string{"/slow", "/large", "/slow"} {
+		response, err := server.Client().Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, pieces := 0, make([]byte, 1<<20)
+		for err == nil {
+			var read int
+			read, err = response.Body.Read(pieces)
+			n += read
+			if path == "/large" {
+				time.Sleep(time.Millisecond) // steady, and longer than the limit in total
+			}
+		}
+		_ = response.Body.Close()
+		if want := map[string]int{"/slow": len("piece ") * 3, "/large": size}[path]; !errors.Is(err, io.EOF) || n != want {
+			t.Errorf("%s: %d bytes of %d, %v", path, n, want, err)
+		}
+		time.Sleep(2 * limit) // the connection stays open, with the deadline of this answer
+	}
+	<-ends
+}
+
 func TestMetrics(t *testing.T) {
 	s, _, registry := newSurface(WriteOpenAIError, Route{"POST /echo", http.HandlerFunc(echo)})
 	h := s.Handler()

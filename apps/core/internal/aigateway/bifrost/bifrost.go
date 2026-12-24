@@ -36,16 +36,22 @@ const (
 	// keyPrefix is what the value of a virtual key has to start with: see New.
 	keyPrefix = "sk-bf-"
 
-	// maxResponseBytes is far above what the largest output cap can produce.
+	// maxResponseBytes is far above what the largest output cap can produce. It limits a
+	// whole answer, and in a stream each event.
 	maxResponseBytes = 8 << 20
 )
 
 // Client speaks to one Bifrost instance. It implements aigateway.Gateway.
 type Client struct {
+	link
+	profiles       map[string]*profile
+	canaryProvider string
+}
+
+// link is the HTTP connection to Bifrost.
+type link struct {
 	http             *http.Client
 	baseURL          *url.URL
-	profiles         map[string]*profile
-	canaryProvider   string
 	maxResponseBytes int64
 }
 
@@ -67,9 +73,17 @@ func New(cfg config.Gateway) (*Client, error) {
 		return nil, errors.New("GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with \"" + keyPrefix +
 			"\": the gateway silently replaces any other key")
 	}
+	return &Client{
+		link:           newLink(cfg.BaseURL),
+		profiles:       map[string]*profile{"managed-default": {key: cfg.ManagedDefaultKey}},
+		canaryProvider: cfg.CanaryProvider,
+	}, nil
+}
+
+func newLink(baseURL *url.URL) link {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
-	return &Client{
+	return link{
 		http: &http.Client{
 			// Without a Timeout: Core bounds a call by its context, for longer than Bifrost's
 			// own timeouts, so that Bifrost gives up first (docs/ARCHITECTURE.md section 8.4).
@@ -86,11 +100,9 @@ func New(cfg config.Gateway) (*Client, error) {
 			// A redirect would carry the credential to another place.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		baseURL:          cfg.BaseURL,
-		profiles:         map[string]*profile{"managed-default": {key: cfg.ManagedDefaultKey}},
-		canaryProvider:   cfg.CanaryProvider,
+		baseURL:          baseURL,
 		maxResponseBytes: maxResponseBytes,
-	}, nil
+	}
 }
 
 // post is one inference request to Bifrost.
@@ -102,9 +114,12 @@ type post struct {
 	body    []byte
 }
 
-// send sends a request to the chat endpoint. The headers below are the complete list; none
-// of them comes from the customer (ADR-13, CT-11).
-func (c *Client) send(ctx context.Context, p post) (answer, error) {
+// chatPath is the only inference endpoint that is used.
+const chatPath = "/v1/chat/completions"
+
+// header returns the complete list of headers. None of them comes from the customer
+// (ADR-13, CT-11).
+func (p post) header() http.Header {
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Bf-Vk", p.key.Reveal())
@@ -113,7 +128,12 @@ func (c *Client) send(ctx context.Context, p post) (answer, error) {
 	for name, value := range p.labels {
 		header.Set("X-Bf-Lh-"+name, value)
 	}
-	return c.roundTrip(ctx, http.MethodPost, "/v1/chat/completions", header, p.body)
+	return header
+}
+
+// send sends a request to the chat endpoint and reads the whole answer.
+func (c *Client) send(ctx context.Context, p post) (answer, error) {
+	return c.roundTrip(ctx, http.MethodPost, chatPath, p.header(), p.body)
 }
 
 // answer is a response that was read to its end.
@@ -130,7 +150,18 @@ var (
 )
 
 // roundTrip makes one HTTP request. With errLost, the status is set when it had arrived.
-func (c *Client) roundTrip(ctx context.Context, method, path string, header http.Header, body []byte) (answer, error) {
+func (l link) roundTrip(ctx context.Context, method, path string, header http.Header, body []byte) (answer, error) {
+	response, err := l.open(ctx, method, path, header, body)
+	if err != nil {
+		return answer{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	return l.read(response)
+}
+
+// open makes one HTTP request and returns when the headers of the answer have arrived. The
+// error is errNotSent or errLost.
+func (l link) open(ctx context.Context, method, path string, header http.Header, body []byte) (*http.Response, error) {
 	// Once there is a connection, the request may have been sent. net/http repeats a POST by
 	// itself only when nothing was written, and then it asks for a connection again.
 	var connected atomic.Bool
@@ -138,23 +169,27 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, header http
 		GetConn: func(string) { connected.Store(false) },
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 	})
-	request, err := http.NewRequestWithContext(ctx, method, c.baseURL.String()+path, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, method, l.baseURL.String()+path, bytes.NewReader(body))
 	if err != nil {
-		return answer{}, errNotSent
+		return nil, errNotSent
 	}
 	header.Set("User-Agent", "") // keeps net/http from sending its own
 	request.Header = header
-	response, err := c.http.Do(request)
+	response, err := l.http.Do(request)
 	if err != nil {
 		if connected.Load() {
-			return answer{}, errLost
+			return nil, errLost
 		}
-		return answer{}, errNotSent
+		return nil, errNotSent
 	}
-	defer func() { _ = response.Body.Close() }()
-	a := answer{status: response.StatusCode}
-	a.body, err = io.ReadAll(io.LimitReader(response.Body, c.maxResponseBytes+1))
-	if err != nil || int64(len(a.body)) > c.maxResponseBytes {
+	return response, nil
+}
+
+// read reads the whole body.
+func (l link) read(response *http.Response) (answer, error) {
+	body, err := io.ReadAll(io.LimitReader(response.Body, l.maxResponseBytes+1))
+	a := answer{status: response.StatusCode, body: body}
+	if err != nil || int64(len(body)) > l.maxResponseBytes {
 		return a, errLost
 	}
 	return a, nil

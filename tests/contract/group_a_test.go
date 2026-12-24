@@ -215,12 +215,14 @@ func TestA_CT02_Authentication(t *testing.T) {
 		r.Expect("login_refuses_a_wrong_password", session == nil && resp.Status == http.StatusUnauthorized, "status 401", resp.Answer())
 		admitted := object{}
 		for _, route := range routes {
-			if path, isGet := strings.CutPrefix(route, "GET "); isGet && !strings.Contains(path, "some-id") {
+			if path, isGet := strings.CutPrefix(route, "GET "); isGet && path != "/metrics" && !strings.Contains(path, "some-id") {
 				admitted[path] = s.Admin(t).Do(t, http.MethodGet, path, nil).Status
 			}
 		}
 		r.Control("the_same_routes_with_the_admin_session", !slices.ContainsFunc(slices.Collect(maps.Values(admitted)),
 			func(status any) bool { return status != http.StatusOK }), "status 200 on every GET route", admitted)
+		// The template switches the telemetry plugin off, and this route with it.
+		r.Equal("there_is_no_metrics_route_even_for_the_admin", http.StatusNotFound, s.Admin(t).Do(t, http.MethodGet, "/metrics", nil).Status)
 
 		// What the listener answers to anyone who can reach it.
 		public := object{}
@@ -620,7 +622,8 @@ func TestA_CT21_Authority(t *testing.T) {
 }
 
 // aEmptySections are the sections that are in the template only to say that they
-// are empty, and the row in the database that aAddToEverySection leaves in each.
+// are empty, and the row in the database that aAddToEverySection leaves in each. The
+// section of the plugins has one entry, which switches a built-in one off.
 var aEmptySections = map[string]string{
 	"/governance/routing_rules":     "SELECT 1 FROM routing_rules WHERE name = 'added'",
 	"/governance/pricing_overrides": "SELECT 1 FROM governance_pricing_overrides WHERE name = 'added'",
@@ -732,6 +735,15 @@ func aSections(t *testing.T, r *harness.Recorder) {
 	aAddToEverySection(t, s)
 	s.Bifrost.Restart(t)
 	r.Equal("additions_are_pruned_by_a_plain_restart", none, object{"sections": added(), "chat": chat()})
+
+	// The telemetry plugin is on unless an entry says otherwise, and it can end the process (CT-13).
+	metrics := func() int { return s.Admin(t).Do(t, http.MethodGet, "/metrics", nil).Status }
+	if resp := s.Admin(t).Do(t, http.MethodPut, "/api/plugins/telemetry", object{"enabled": true, "config": object{}}); resp.Status != http.StatusOK {
+		t.Fatalf("switch the telemetry plugin on: status %d: %s", resp.Status, resp.Body)
+	}
+	r.Control("the_telemetry_plugin_can_be_switched_on_through_the_api", metrics() == http.StatusOK, "/metrics answers 200", metrics())
+	s.Bifrost.Restart(t)
+	r.Equal("the_telemetry_plugin_is_off_again_after_a_restart", http.StatusNotFound, metrics())
 
 	admin := s.Admin(t)
 	flags := object{}

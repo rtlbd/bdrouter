@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,8 +49,6 @@ func TestCommandsWithoutWork(t *testing.T) {
 		code int
 		text string
 	}{
-		{[]string{"edge"}, exitNotAvailable, "not available until Phase 2"},
-		{[]string{"worker"}, exitNotAvailable, "not available until Phase 2"},
 		{[]string{"api"}, exitNotAvailable, "not available until Phase 3"},
 		{[]string{"admin"}, exitNotAvailable, "not available until Phase 3"},
 		{[]string{"staff", "create"}, exitNotAvailable, "not available until Phase 3"},
@@ -56,6 +56,9 @@ func TestCommandsWithoutWork(t *testing.T) {
 		{[]string{"unknown"}, exitUsage, `unknown command "unknown"`},
 		{[]string{"serve", "extra"}, exitUsage, "takes no arguments"},
 		{[]string{"serve"}, exitFailure, "DATABASE_URL is required"},
+		{[]string{"serve"}, exitFailure, "GATEWAY_ADMIN_PASSWORD is required"},
+		{[]string{"edge"}, exitFailure, "API_KEY_PEPPER is required"},
+		{[]string{"worker"}, exitFailure, "GATEWAY_ADMIN_PASSWORD is required"},
 		{[]string{"migrate"}, exitFailure, "MIGRATE_DATABASE_URL is required"},
 	}
 	for _, c := range cases {
@@ -82,11 +85,14 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 		t.Fatal(err)
 	}
 	env := map[string]string{
+		"BDROUTER_ENVIRONMENT":                "development",
 		"DATABASE_URL":                        databaseURL,
 		"API_KEY_PEPPER":                      "dev-only-pepper-" + secretMarker,
 		"GATEWAY_BASE_URL":                    "http://127.0.0.1:1",
 		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": strings.TrimSpace(string(key)),
 		"GATEWAY_CANARY_PROVIDER":             "a-provider",
+		"GATEWAY_ADMIN_USERNAME":              "dev-only-admin",
+		"GATEWAY_ADMIN_PASSWORD":              "dev-only-" + secretMarker,
 		"LOG_LEVEL":                           "debug",
 	}
 	for _, name := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "INTERNAL"} {
@@ -100,9 +106,22 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 	return env
 }
 
-// startServe runs "bdrouter serve" until the returned function stops it. That function
-// returns the exit code and everything the process printed.
+// edgeEnv turns the settings of "bdrouter serve" into those of "bdrouter edge", which refuses
+// the administrative credential of the gateway.
+func edgeEnv(env map[string]string) map[string]string {
+	delete(env, "GATEWAY_ADMIN_USERNAME")
+	delete(env, "GATEWAY_ADMIN_PASSWORD")
+	return env
+}
+
 func startServe(t *testing.T, env map[string]string) (stop func() (int, string)) {
+	t.Helper()
+	return start(t, env, "serve")
+}
+
+// start runs a command until the returned function stops it. That function returns the exit
+// code and everything the process printed.
+func start(t *testing.T, env map[string]string, name string) (stop func() (int, string)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -112,7 +131,7 @@ func startServe(t *testing.T, env map[string]string) (stop func() (int, string))
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, stdout, stderr := command(ctx, env, "serve")
+		code, stdout, stderr := command(ctx, env, name)
 		done <- result{code, stdout + stderr}
 	}()
 	deadline := time.Now().Add(10 * time.Second)
@@ -124,11 +143,11 @@ func startServe(t *testing.T, env map[string]string) (stop func() (int, string))
 		}
 		select {
 		case r := <-done:
-			t.Fatalf("serve ended with code %d: %s", r.code, r.text)
+			t.Fatalf("%s ended with code %d: %s", name, r.code, r.text)
 		case <-time.After(20 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("serve does not listen")
+			t.Fatalf("%s does not listen", name)
 		}
 	}
 	return func() (int, string) {
@@ -175,6 +194,69 @@ func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
 	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with") ||
 		strings.Contains(stderr, secretMarker) {
 		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+// The placeholders of .env.example are public. Every process needs a word before it takes them.
+func TestDevelopmentSecretsNeedDevelopment(t *testing.T) {
+	env := serveEnv(t, "postgres://app:dev-only-"+secretMarker+"@127.0.0.1:1/bdrouter")
+	env["MIGRATE_DATABASE_URL"] = env["DATABASE_URL"]
+	env["BDROUTER_ENVIRONMENT"] = "staging"
+	for _, name := range []string{"serve", "edge", "worker", "migrate"} {
+		code, stdout, stderr := command(t.Context(), env, name)
+		if code != exitFailure || stdout != "" || !strings.Contains(stderr, "DATABASE_URL has a development secret") || strings.Contains(stderr, secretMarker) {
+			t.Errorf("%s: exit code %d, stdout %q, stderr %q", name, code, stdout, stderr)
+		}
+	}
+	// A variable that two parts of the process read is reported once.
+	if _, _, stderr := command(t.Context(), env, "serve"); strings.Count(stderr, "\nDATABASE_URL has") != 1 {
+		t.Errorf("serve: %s", stderr)
+	}
+}
+
+func listens(addr string) bool {
+	conn, err := net.Dial("tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err == nil
+}
+
+// Each process has the listeners and the dependencies of its own part only.
+func TestEdgeAndWorkerAreParts(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		public []string
+		checks map[string]string
+		jobs   int
+	}{
+		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 2},
+		{"edge", []string{"INFERENCE"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 0},
+		{"worker", nil, map[string]string{"postgres": "unavailable"}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			env := serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker))
+			if c.name == "edge" {
+				env = edgeEnv(env)
+			}
+			stop := start(t, env, c.name)
+			if code, checks := readiness(t, env); code != 503 || !maps.Equal(checks, c.checks) {
+				t.Errorf("/readyz: %d %v", code, checks)
+			}
+			for _, name := range []string{"INFERENCE", "MANAGEMENT", "ADMIN"} {
+				if got, want := listens(env[name+"_LISTEN_ADDR"]), slices.Contains(c.public, name); got != want {
+					t.Errorf("%s listens: %t, want %t", name, got, want)
+				}
+			}
+			code, text := stop()
+			if code != exitOK || strings.Contains(text, secretMarker) || strings.Count(text, `"msg":"job started"`) != c.jobs {
+				t.Errorf("exit code %d, output %s", code, text)
+			}
+		})
+	}
+	env := serveEnv(t, "postgres://app@127.0.0.1:1/bdrouter")
+	if code, _, stderr := command(t.Context(), env, "edge"); code != exitFailure || !strings.Contains(stderr, "GATEWAY_ADMIN_PASSWORD must not be given") {
+		t.Errorf("edge with the administrative credential: exit code %d, %s", code, stderr)
 	}
 }
 

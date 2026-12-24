@@ -100,6 +100,7 @@ func TestSecondRunChangesNothing(t *testing.T) {
 				UNION SELECT 'history ' || version || ':' || xmin FROM migration.history
 				UNION SELECT 'profile ' || id || ':' || xmin FROM gateway_profiles
 				UNION SELECT 'account ' || id || ':' || xmin FROM ledger_accounts
+				UNION SELECT 'setting ' || key || ':' || xmin FROM system_settings
 			) AS catalog (entry)`)[0]
 	}
 	before := state()
@@ -111,8 +112,8 @@ func TestSecondRunChangesNothing(t *testing.T) {
 	}
 }
 
-// Privileges of the two runtime roles. SELECT on a table with secret columns is granted
-// to bdrouter_ro by column; see the test below.
+// Privileges of the two runtime roles on whole tables. What is granted by column, SELECT for
+// bdrouter_ro on tables with secret columns and some UPDATEs, is in the test below.
 var privileges = map[string]struct{ app, ro string }{
 	"organizations":           {"DELETE INSERT SELECT UPDATE", "SELECT"},
 	"staff_users":             {"DELETE INSERT SELECT UPDATE", ""},
@@ -127,12 +128,18 @@ var privileges = map[string]struct{ app, ro string }{
 	"model_price_versions":    {"INSERT SELECT", "SELECT"},
 	"fx_rates":                {"INSERT SELECT", "SELECT"},
 	"wallets":                 {"INSERT SELECT", "SELECT"},
-	"wallet_reservations":     {"INSERT SELECT UPDATE", "SELECT"},
+	"wallet_reservations":     {"INSERT SELECT", "SELECT"},
 	"ledger_accounts":         {"INSERT SELECT", "SELECT"},
 	"ledger_transactions":     {"INSERT SELECT", "SELECT"},
 	"ledger_entries":          {"INSERT SELECT", "SELECT"},
-	"inference_requests":      {"DELETE INSERT SELECT UPDATE", "SELECT"},
+	"inference_requests":      {"INSERT SELECT", "SELECT"},
 	"usage_records":           {"INSERT SELECT", "SELECT"},
+
+	"outbox_events":              {"DELETE INSERT SELECT", "SELECT"},
+	"reconciliation_runs":        {"INSERT SELECT", "SELECT"},
+	"reconciliation_items":       {"INSERT SELECT", "SELECT"},
+	"ledger_balance_checkpoints": {"INSERT SELECT", "SELECT"},
+	"system_settings":            {"SELECT", "SELECT"},
 }
 
 func TestPrivileges(t *testing.T) {
@@ -153,7 +160,7 @@ func TestPrivileges(t *testing.T) {
 		want, listed := privileges[table]
 		partition := strings.HasPrefix(table, "inference_requests_") || strings.HasPrefix(table, "usage_records_")
 		if !listed && !partition {
-			t.Errorf("table %s is not expected in Phase 1", table)
+			t.Errorf("table %s has no expected privileges", table)
 		}
 		if listed {
 			found++
@@ -183,9 +190,22 @@ func TestPrivileges(t *testing.T) {
 	if got := strings.Join(updatable, " "); got != "fx_rates.effective_to model_price_versions.effective_to provider_price_versions.effective_to" {
 		t.Errorf("version columns bdrouter_app may update: %s", got)
 	}
-	updatable = query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, []string{"wallets"})
-	if got := strings.Join(updatable, " "); got != "wallets.balance_micros wallets.non_refundable_micros wallets.reserved_micros wallets.updated_at" {
-		t.Errorf("wallet columns bdrouter_app may update: %s", got)
+	for table, want := range map[string]string{
+		"wallets":             "balance_micros non_refundable_micros reserved_micros updated_at",
+		"wallet_reservations": "captured_micros closed_at closed_by lease_owner lease_until status",
+		"inference_requests": "completed_at duration_ms error_code error_type evidence_until fault_domain first_byte_at http_status " +
+			"outcome output_estimate pending_outcome served_model served_provider settle_after settle_attempts settle_rule " +
+			"status termination_cause ttfb_ms upstream_retries upstream_status",
+		"outbox_events":              "attempts available_at processed_at",
+		"reconciliation_runs":        "finished_at status summary",
+		"reconciliation_items":       "",
+		"ledger_balance_checkpoints": "",
+		"system_settings":            "",
+	} {
+		updatable := query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, []string{table})
+		if got := strings.ReplaceAll(strings.Join(updatable, " "), table+".", ""); got != want {
+			t.Errorf("columns of %s that bdrouter_app may update: %s", table, got)
+		}
 	}
 }
 
@@ -212,6 +232,25 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 		"UPDATE usage_records SET charge_micros = 0",
 		"DELETE FROM usage_records",
 		"DELETE FROM wallet_reservations",
+		"UPDATE wallet_reservations SET wallet_id = wallet_id",
+		"UPDATE wallet_reservations SET amount_micros = 0",
+		"UPDATE wallet_reservations SET price_snapshot = '{}'",
+		"UPDATE wallet_reservations SET expires_at = now()",
+		"UPDATE wallet_reservations SET status = 'held', request_id = request_id", // one allowed column does not help
+		"ALTER TABLE wallet_reservations DISABLE TRIGGER transition",
+		"DELETE FROM inference_requests",
+		"UPDATE inference_requests SET org_id = org_id",
+		"UPDATE inference_requests SET attempt_id = gen_random_uuid()",
+		"UPDATE inference_requests SET output_cap = 1",
+		"UPDATE inference_requests SET created_at = now()",
+		"UPDATE outbox_events SET payload = '{}'",
+		"UPDATE reconciliation_runs SET kind = 'margin'",
+		"UPDATE reconciliation_items SET status = 'ignored'",
+		"DELETE FROM reconciliation_items",
+		"UPDATE ledger_balance_checkpoints SET balance_micros = 0",
+		"DELETE FROM ledger_balance_checkpoints",
+		"UPDATE system_settings SET value = '0'",
+		"INSERT INTO system_settings (key, value) VALUES ('platform_output_cap', '1')",
 		"DELETE FROM wallets",
 		"UPDATE wallets SET id = gen_random_uuid()",
 		"UPDATE wallets SET org_id = org_id",
@@ -228,13 +267,13 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 	for _, statement := range []string{
 		"UPDATE ledger_accounts SET kind = 'revenue_byok_fee' WHERE kind = 'promo_expense'",
 		"DELETE FROM ledger_accounts WHERE kind = 'rounding'",
-		"TRUNCATE ledger_accounts, ledger_transactions, ledger_entries, usage_records",
+		"TRUNCATE ledger_accounts, ledger_transactions, ledger_entries, usage_records, reconciliation_items, ledger_balance_checkpoints",
 		"UPDATE ledger_transactions SET description = 'changed'",
 		"DELETE FROM ledger_transactions",
-		"TRUNCATE ledger_transactions, ledger_entries, usage_records",
+		"TRUNCATE ledger_transactions, ledger_entries, usage_records, reconciliation_items, ledger_balance_checkpoints",
 		"UPDATE ledger_entries SET amount_micros = 1",
 		"DELETE FROM ledger_entries",
-		"TRUNCATE ledger_entries",
+		"TRUNCATE ledger_entries, ledger_balance_checkpoints",
 	} {
 		expect(t, owner, restrictViolation, "append-only", statement)
 	}
@@ -321,11 +360,17 @@ func header(key string) string {
 	        VALUES (md5('` + key + `')::uuid, 'usage_capture', '` + key + `', 'test')`
 }
 
-// entry inserts an entry of that transaction on the account of the kind.
+// entry inserts an entry of that transaction on the account of the kind. On a customer's
+// wallet it carries a balance, as every such entry has to.
 func entry(key, kind, direction string, amount int, currency string) string {
-	return fmt.Sprintf(`INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency)
-	                    SELECT gen_random_uuid(), md5('%s')::uuid, id, '%s', %d, '%s'
-	                      FROM ledger_accounts WHERE kind = '%s'`, key, direction, amount, currency, kind)
+	balance := "NULL"
+	if kind == wallet {
+		balance = "0"
+	}
+	return fmt.Sprintf(`INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency,
+	                                                wallet_balance_after_micros)
+	                    SELECT gen_random_uuid(), md5('%s')::uuid, id, '%s', %d, '%s', %s
+	                      FROM ledger_accounts WHERE kind = '%s'`, key, direction, amount, currency, balance, kind)
 }
 
 func TestLedgerTransactionsMustBalance(t *testing.T) {
@@ -534,7 +579,7 @@ func TestNumericColumnsRefuseNaN(t *testing.T) {
 }
 
 func TestConstraints(t *testing.T) {
-	_, app := seeded(t)
+	owner, app := seeded(t)
 	reservation := func(columns, values string) string {
 		return `INSERT INTO wallet_reservations (id, wallet_id, request_id, original_amount_micros, amount_micros,
 		                                         price_snapshot, expires_at` + columns + `)
@@ -549,7 +594,6 @@ func TestConstraints(t *testing.T) {
 
 		{"", "", reservation("", "")},
 		{uniqueViolation, "wallet_reservations_request_id_key", reservation("", "")},
-		{checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = 11"},
 		{checkViolation, "wallet_reservations_close", "UPDATE wallet_reservations SET status = 'released'"},
 		{checkViolation, "wallet_reservations_captured_check",
 			"UPDATE wallet_reservations SET status = 'captured', closed_at = now(), closed_by = 'inline'"},
@@ -580,6 +624,9 @@ func TestConstraints(t *testing.T) {
 	} {
 		expect(t, app, c.code, c.constraint, c.statement)
 	}
+	// The application role may not change the amount at all.
+	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = 11")
+	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = -1")
 }
 
 func TestMoneyIsNeverFloatingPoint(t *testing.T) {

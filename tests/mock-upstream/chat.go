@@ -80,6 +80,10 @@ func (c *chatCall) answer(w http.ResponseWriter, r *http.Request, d Directive, a
 		}
 		return c.stream(w, r, d, id)
 	}
+	if d.FinishWithContent || d.Refusal {
+		return writeJSON(w, http.StatusBadRequest,
+			errorBody("mock_script_error", "", "finish_with_content and refusal need a streaming request"))
+	}
 	usage, finishReason := c.usage(d)
 	message := object{"role": "assistant", "content": content(d.chunks()), "refusal": nil}
 	if d.ToolCall != nil {
@@ -209,11 +213,19 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 		contentChunks = *d.HangAfterChunks
 	}
 	for i := range contentChunks {
-		delta := object{"content": word(i)}
+		field := "content"
+		if d.Refusal {
+			field = "refusal"
+		}
+		delta := object{field: word(i)}
 		if i == 0 {
 			delta["role"] = "assistant"
 		}
-		event := chunk(object{"index": 0, "delta": delta, "finish_reason": nil})
+		choice := object{"index": 0, "delta": delta, "finish_reason": nil}
+		if d.FinishWithContent && i == contentChunks-1 {
+			choice["finish_reason"] = finishReason
+		}
+		event := chunk(choice)
 		if d.ChunkUsage && c.StreamOptions.IncludeUsage {
 			prompt, completion := usage["prompt_tokens"].(int64), int64(i+1)
 			event["usage"] = object{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
@@ -232,12 +244,16 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 		return hang(r.Context())
 	case d.Scenario == MidstreamError && d.ErrorMode == ErrorDrop:
 		return errDrop
+	case d.Scenario == MidstreamError && d.ErrorMode == ErrorEnd:
+		return nil
 	case d.Scenario == MidstreamError:
 		return send(errorBody("server_error", "", cmp.Or(d.ErrorMessage, "The mock was scripted to fail in mid-stream.")))
 	}
 
-	if err := send(finish); err != nil {
-		return err
+	if !d.FinishWithContent {
+		if err := send(finish); err != nil {
+			return err
+		}
 	}
 	if c.StreamOptions.IncludeUsage && d.Scenario != MissingUsage {
 		last := chunk()

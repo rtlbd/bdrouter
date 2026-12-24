@@ -1,5 +1,5 @@
 // Package inference serves the OpenAI-compatible API: it takes a request through the ten
-// steps of docs/ARCHITECTURE.md section 8.1, as far as Phase 1 implements them.
+// steps of docs/ARCHITECTURE.md section 8.2, as far as they are implemented.
 package inference
 
 import (
@@ -25,28 +25,34 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/settings"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
 )
 
-// Starting values of what become system settings in a later phase.
 const (
-	reservationSafetyBps = 500
-	platformOutputCap    = 32_768
-
-	// maxRequestDuration bounds the call to the gateway. It must be longer than the gateway's
-	// own timeout, all its retries and back-off included, so that the gateway gives up first.
-	maxRequestDuration = 5 * time.Minute
+	// longestRequest is the largest value that the setting max_request_duration can have.
+	longestRequest = 5 * time.Minute
 
 	// leaseMargin covers what the owner of a hold does around the call to the gateway.
 	leaseMargin = time.Minute
 
 	// HoldLease is how long the owner of a hold may need from placing it to closing it.
-	HoldLease = maxRequestDuration + leaseMargin
+	HoldLease = longestRequest + leaseMargin
+
+	// A stream renews its lease this often.
+	leaseRenewal = time.Minute
 
 	// The hold outlives the call by the time in which evidence of it can still arrive.
 	gatewayRetryBudget = 5 * time.Minute
-	evidenceGrace      = 10 * time.Minute
+
+	// evidenceGrace is longer than the longest call and the time that the gateway takes to
+	// write its record of it.
+	evidenceGrace = 10 * time.Minute
+
+	// streamIdle is how long a stream may be silent after its first event. The gateway gives
+	// up after 60 seconds and reports the billed usage then, so it has to be the first.
+	streamIdle = 90 * time.Second
 )
 
 // retryAfter is what 429 and 503 answers tell the client to wait, in seconds.
@@ -54,32 +60,34 @@ const retryAfter = "5"
 
 // Service serves the Inference API.
 type Service struct {
-	keys    apikeys.Authenticator
-	catalog catalog.Catalog
-	prices  pricing.Book
-	billing *billing.Billing
-	gateway aigateway.Chatter
-	log     *slog.Logger
-	alerts  *prometheus.CounterVec
+	keys     apikeys.Authenticator
+	catalog  catalog.Catalog
+	prices   pricing.Book
+	billing  *billing.Billing
+	settings *settings.Settings
+	gateway  aigateway.Completer
+	log      *slog.Logger
+	alerts   *prometheus.CounterVec
 
-	maxDuration time.Duration
+	streamIdle, leaseRenewal time.Duration // set by tests
 }
 
 // New returns the service. Without a gateway (nil) it refuses every request before it
 // touches a wallet.
-func New(pool *pgxpool.Pool, pepper config.Secret, gateway aigateway.Chatter, log *slog.Logger, registry prometheus.Registerer) *Service {
+func New(pool *pgxpool.Pool, pepper config.Secret, gateway aigateway.Completer, log *slog.Logger, registry prometheus.Registerer) *Service {
 	s := &Service{
-		keys:    apikeys.Authenticator{Pool: pool, Pepper: pepper},
-		catalog: catalog.Catalog{Pool: pool},
-		prices:  pricing.Book{Pool: pool},
-		billing: billing.New(pool),
-		gateway: gateway,
-		log:     log,
+		keys:     apikeys.Authenticator{Pool: pool, Pepper: pepper},
+		catalog:  catalog.Catalog{Pool: pool},
+		prices:   pricing.Book{Pool: pool},
+		billing:  billing.New(pool),
+		settings: settings.New(pool),
+		gateway:  gateway,
+		log:      log,
 		alerts: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "bdrouter_inference_alerts_total",
 			Help: "Events of the inference path that staff must look at.",
 		}, []string{"event"}),
-		maxDuration: maxRequestDuration,
+		streamIdle: streamIdle, leaseRenewal: leaseRenewal,
 	}
 	registry.MustRegister(s.alerts)
 	return s
@@ -93,6 +101,11 @@ func (s *Service) Routes() []httpserver.Route {
 func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	principal, err := s.authenticate(r)
+	if err != nil {
+		s.refuse(w, r, err)
+		return
+	}
+	funds, err := s.funds(ctx, principal)
 	if err != nil {
 		s.refuse(w, r, err)
 		return
@@ -112,9 +125,13 @@ func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, &refusal{*problem})
 		return
 	}
-	a, err := s.admit(ctx, w.Header(), principal, call)
+	a, err := s.admit(ctx, w.Header(), principal, funds, call)
 	if err != nil {
 		s.refuse(w, r, err)
+		return
+	}
+	if call.stream {
+		s.stream(w, r, a, call.includeUsage)
 		return
 	}
 	answer, problem := s.run(ctx, a)
@@ -163,6 +180,32 @@ func (s *Service) authenticate(r *http.Request) (apikeys.Principal, error) {
 	return principal, err
 }
 
+// funds returns the wallet of the caller, or refuses at once when no request can be admitted.
+// It only refuses early. The statement that places the hold decides.
+func (s *Service) funds(ctx context.Context, p apikeys.Principal) (wallet.Wallet, error) {
+	funds, err := s.billing.Wallet(ctx, p.OrgID)
+	switch {
+	case err != nil:
+		return wallet.Wallet{}, err
+	case !funds.Active: // whatever its balance
+		return wallet.Wallet{}, &refusal{errWalletInactive}
+	case funds.AvailableMicros <= 0:
+		return wallet.Wallet{}, noBalance("Insufficient balance: %s is available, and a request needs more than zero.",
+			amount(funds.AvailableMicros, funds.Currency))
+	}
+	return funds, nil
+}
+
+func noBalance(format string, amounts ...any) error {
+	answer := errNoBalance
+	answer.Message = fmt.Sprintf(format, amounts...)
+	return &refusal{answer}
+}
+
+func amount(micros int64, currency string) string {
+	return decimal.New(micros, -6).StringFixed(6) + " " + currency
+}
+
 // admitted is a request with a hold.
 type admitted struct {
 	id        uuid.UUID
@@ -170,11 +213,14 @@ type admitted struct {
 	modelSlug string
 	versions  pricing.Versions
 	upstream  aigateway.ChatRequest
+
+	maxDuration time.Duration // of the call to the gateway
+	admittedAt  time.Time
 }
 
 // admit routes and prices a request and places its hold. It sets the header that tells the
 // customer the output cap.
-func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Principal, call chatCall) (admitted, error) {
+func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Principal, funds wallet.Wallet, call chatCall) (admitted, error) {
 	route, err := s.catalog.ChatRoute(ctx, call.model)
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
@@ -184,13 +230,14 @@ func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Princ
 	case err != nil:
 		return admitted{}, err
 	}
-	limit := outputCap(call.requestedCap, route.DefaultOutputCap, route.MaxOutputTokens)
+	current, err := s.settings.Current(ctx)
+	if err != nil {
+		s.log.Error("request refused without settings", "request_id", httpserver.RequestID(ctx).String(), "error", err.Error())
+		return admitted{}, &refusal{errUnavailable}
+	}
+	limit := outputCap(call.requestedCap, route.DefaultOutputCap, route.MaxOutputTokens, current.PlatformOutputCap)
 	header.Set("X-Bdrouter-Max-Output-Tokens", strconv.FormatInt(limit, 10))
 
-	funds, err := s.billing.Wallet(ctx, p.OrgID)
-	if err != nil {
-		return admitted{}, err
-	}
 	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, funds.Currency)
 	if errors.Is(err, pricing.ErrUnavailable) {
 		s.alert("pricing_unavailable", httpserver.RequestID(ctx), "model", route.ModelSlug)
@@ -199,7 +246,7 @@ func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Princ
 	if err != nil {
 		return admitted{}, err
 	}
-	quote, err := versions.Quote(call.estimate, limit, reservationSafetyBps)
+	quote, err := versions.Quote(call.estimate, limit, current.ReservationSafetyBps)
 	if err != nil {
 		return admitted{}, err
 	}
@@ -209,7 +256,7 @@ func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Princ
 
 	a := admitted{
 		id: httpserver.RequestID(ctx), routeID: route.RouteID, modelSlug: route.ModelSlug, versions: versions,
-		upstream: call.upstream,
+		upstream: call.upstream, maxDuration: current.MaxRequestDuration,
 	}
 	a.upstream.AttemptID, a.upstream.RequestID, a.upstream.OrgID = ids.New(), a.id, p.OrgID
 	a.upstream.Route, a.upstream.MaxOutputTokens = route.Gateway, limit
@@ -217,10 +264,11 @@ func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Princ
 		ID: a.id, AttemptID: a.upstream.AttemptID, OrgID: p.OrgID, APIKeyID: p.KeyID,
 		ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
 		GatewayProfileID: route.GatewayProfileID, GatewayInstance: route.GatewayInstance,
-		WalletID: funds.ID, Quote: quote,
-		Lease:  s.maxDuration + leaseMargin,
-		Expiry: s.maxDuration + gatewayRetryBudget + evidenceGrace,
+		Stream: call.stream, WalletID: funds.ID, Quote: quote,
+		Lease:  a.maxDuration + leaseMargin,
+		Expiry: a.maxDuration + gatewayRetryBudget + evidenceGrace,
 	})
+	a.admittedAt = time.Now()
 	if errors.Is(err, wallet.ErrNotAdmitted) {
 		return admitted{}, s.notAdmitted(ctx, p.OrgID, quote.HoldMicros)
 	}
@@ -237,123 +285,204 @@ func (s *Service) notAdmitted(ctx context.Context, orgID uuid.UUID, holdMicros i
 	if !funds.Active {
 		return &refusal{errWalletInactive}
 	}
-	units := func(micros int64) string { return decimal.New(micros, -6).StringFixed(6) }
-	return &refusal{httpserver.APIError{
-		Status: http.StatusPaymentRequired, Code: "insufficient_balance",
-		Message: fmt.Sprintf("Insufficient balance: this request needs a hold of %[1]s %[3]s and %[2]s %[3]s is available.",
-			units(holdMicros), units(funds.AvailableMicros), funds.Currency),
-	}}
+	return noBalance("Insufficient balance: this request needs a hold of %s and %s is available.",
+		amount(holdMicros, funds.Currency), amount(funds.AvailableMicros, funds.Currency))
+}
+
+// start marks the request as dispatched. If that fails, it gives the hold back and returns
+// the answer for the customer.
+func (s *Service) start(ctx context.Context, a admitted) *httpserver.APIError {
+	err := s.billing.Start(ctx, a.id)
+	if err == nil {
+		return nil
+	}
+	s.log.Error("request not dispatched", "request_id", a.id.String(), "error", err.Error())
+	s.release(ctx, a, answered(ctx, billing.Result{Outcome: billing.OutcomePlatformError}, errInternal, progress{}), nil)
+	return &errInternal
 }
 
 // run takes an admitted request to its end. From here on nothing depends on the customer
 // staying connected: the upstream call is always drained (ADR-16), and the hold is always
 // closed or knowingly left open. Exactly one of the results is set.
 func (s *Service) run(ctx context.Context, a admitted) (*chatCompletion, *httpserver.APIError) {
-	if err := s.billing.Start(ctx, a.id); err != nil {
-		s.log.Error("request not dispatched", "request_id", a.id.String(), "error", err.Error())
-		s.release(ctx, a, errInternal, billing.Result{Outcome: billing.OutcomePlatformError}, nil)
-		return nil, &errInternal
+	if answer := s.start(ctx, a); answer != nil {
+		return nil, answer
 	}
-	response, timedOut, err := dispatch(ctx, s.gateway, a.upstream, s.maxDuration, func() {
-		if err := s.billing.MarkTermination(ctx, a.id, billing.CauseBackstopTimeout); err != nil {
-			s.log.Error("termination cause not stored", "request_id", a.id.String(), "error", err.Error())
-		}
-	})
+	response, closedByCore, err := dispatch(ctx, s.gateway, a.upstream, s.limits(ctx, a))
 	if err != nil {
-		answer := s.fail(ctx, a, err, timedOut)
-		return nil, &answer
+		f := explain(err, closedByCore)
+		s.fail(ctx, a, f, progress{})
+		return nil, &f.answer
 	}
-	usage := s.succeed(ctx, a, response)
-	answer := encodeChat(a.id, a.modelSlug, time.Now(), response, usage)
+	got := progress{
+		finishReason: response.FinishReason, served: response.Served, usage: response.Usage, upstreamStatus: response.UpstreamStatus,
+		left: ctx.Err() != nil,
+	}
+	for _, text := range []*string{response.Content, response.Refusal} {
+		if text != nil {
+			got.receive(*text)
+		}
+	}
+	usage := readUsage(a, response.Usage)
+	s.succeed(ctx, a, usage, got)
+	var shown *aigateway.Usage
+	if usage.known() {
+		shown = response.Usage
+	}
+	answer := encodeChat(a.id, a.modelSlug, time.Now(), response, shown)
 	return &answer, nil
 }
 
-// dispatch makes the upstream call and waits for its end, also when the customer has gone.
-// After the limit, Core gives up: it calls beforeClose, which stores the reason, and only
-// then closes the connection. timedOut reports whether it did.
-func dispatch(ctx context.Context, gateway aigateway.Chatter, r aigateway.ChatRequest, limit time.Duration, beforeClose func()) (response aigateway.ChatResponse, timedOut bool, err error) {
-	call, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	defer cancel(nil)
-	timer := time.AfterFunc(limit, func() {
-		beforeClose()
-		cancel(errBackstop)
-	})
-	defer timer.Stop()
-	response, err = gateway.Chat(call, r)
-	return response, errors.Is(context.Cause(call), errBackstop), err
+// limits returns when Core gives up the call of a request.
+func (s *Service) limits(ctx context.Context, a admitted) limits {
+	return limits{
+		total: a.maxDuration, idle: s.streamIdle, graceOver: httpserver.GraceOver(ctx),
+		beforeClose: func(cause billing.Cause) {
+			if err := s.billing.MarkTermination(ctx, a.id, cause); err != nil {
+				s.log.Error("termination cause not stored", "request_id", a.id.String(), "error", err.Error())
+			}
+		},
+	}
 }
 
-var errBackstop = errors.New("the maximum request duration is over")
+// dispatch makes the upstream call and waits for its end, also when the customer has gone.
+// The cause is not empty when Core closed the call itself.
+func dispatch(ctx context.Context, gateway aigateway.Chatter, r aigateway.ChatRequest, l limits) (aigateway.ChatResponse, billing.Cause, error) {
+	call, watch := newWatch(ctx, l)
+	defer watch.stop()
+	response, err := gateway.Chat(call, r)
+	return response, watch.stop(), err
+}
 
-// succeed settles an answered request. It returns the usage, or nil when it is not known.
-func (s *Service) succeed(ctx context.Context, a admitted, r aigateway.ChatResponse) *aigateway.Usage {
-	result := billing.Result{Outcome: billing.OutcomeSuccess, UpstreamStatus: r.UpstreamStatus, Served: r.Served}
-	switch {
-	case ctx.Err() != nil:
-		result.Outcome = billing.OutcomeClientCancelled
-	case r.FinishReason == aigateway.FinishContentFilter:
-		result.Outcome = billing.OutcomeContentFiltered
-	}
-	if ctx.Err() == nil {
-		result.HTTPStatus = http.StatusOK
-	}
-	if want := (aigateway.ServedRoute{Provider: a.upstream.Route.Provider, Model: a.upstream.Route.Model}); r.Served != want && r.Served != (aigateway.ServedRoute{}) {
-		s.alert("served_by_another_route", a.id)
-	}
+// progress is what Core has received from the gateway and sent to the customer when a call ends.
+type progress struct {
+	finishReason   string
+	served         aigateway.ServedRoute
+	usage          *aigateway.Usage
+	upstreamStatus int
+	text           pricing.InputEstimate // counts of the text received
+	left           bool                  // the customer had gone when the call ended
 
-	// Only usage that the provider reported may be charged here. For everything else,
-	// evidence has to be looked up first, which Phase 2 adds.
-	u := r.Usage
-	if u == nil || u.TotalTokens == 0 || u.InputTokens == 0 && u.OutputTokens == 0 || u.Estimated {
-		s.park(ctx, a, "usage_unknown", "", result)
-		return nil
+	// The rest is set for streams only.
+	begun      bool          // an event has arrived
+	firstByte  time.Duration // from admission to the first output
+	sentStatus int           // the status that the customer has got already, or 0
+}
+
+func (p *progress) receive(texts ...string) {
+	for _, text := range texts {
+		p.text.Add(text)
+	}
+	p.text.TextParts = 1 // one answer, in however many pieces it came
+}
+
+// outputEstimate returns an upper bound of the output tokens that Core has received.
+func (p *progress) outputEstimate(a admitted) int64 {
+	return min(p.text.Tokens(), a.upstream.MaxOutputTokens)
+}
+
+// usageReading is what Core makes of the usage that came with an answer.
+type usageReading struct {
+	priced   billing.Priced
+	unusable string // why it cannot be charged, as the name of an alert, or ""
+	err      error  // the detail, if there is one
+	aboveCap bool   // it is known, and reports more output than Core allowed
+}
+
+// known reports whether the provider said what the request used. The customer is shown it.
+func (u usageReading) known() bool { return u.unusable == "" }
+
+// readUsage prices usage. Only usage that the provider reported may be charged at once. For
+// everything else evidence has to be looked up first.
+func readUsage(a admitted, u *aigateway.Usage) usageReading {
+	if billing.Unknown(u) || u.Estimated {
+		return usageReading{unusable: "usage_unknown"}
 	}
 	priced, err := billing.Price(a.versions, *u)
 	if err != nil {
-		s.log.Error("usage not priced", "request_id", a.id.String(), "error", err.Error())
-		s.park(ctx, a, "usage_invalid", "", result)
-		return nil
+		return usageReading{unusable: "usage_invalid", err: err}
 	}
-	if anomaly := a.versions.Anomaly(*u); anomaly != "" {
+	return usageReading{priced: priced, aboveCap: u.OutputTokens > a.upstream.MaxOutputTokens}
+}
+
+// succeed settles an answered request, or hands it over to the worker when its usage is not
+// known.
+func (s *Service) succeed(ctx context.Context, a admitted, usage usageReading, got progress) {
+	result := billing.Result{
+		Outcome: billing.OutcomeSuccess, HTTPStatus: got.sentStatus,
+		UpstreamStatus: got.upstreamStatus, Served: got.served, FirstByte: got.firstByte,
+	}
+	switch {
+	case got.left:
+		result.Outcome = billing.OutcomeClientCancelled
+	case got.finishReason == aigateway.FinishContentFilter:
+		result.Outcome = billing.OutcomeContentFiltered
+	}
+	if !got.left {
+		result.HTTPStatus = http.StatusOK
+	}
+	if want := (aigateway.ServedRoute{Provider: a.upstream.Route.Provider, Model: a.upstream.Route.Model}); got.served != want && got.served != (aigateway.ServedRoute{}) {
+		s.alert("served_by_another_route", a.id)
+	}
+	if usage.known() {
+		s.settle(ctx, a, usage, result, got)
+		return
+	}
+	if usage.err != nil {
+		s.log.Error("usage not priced", "request_id", a.id.String(), "error", usage.err.Error())
+	}
+	s.alert(usage.unusable, a.id, "model", a.modelSlug)
+	s.deferTo(ctx, a, billing.Deferral{Rule: billing.RuleEstimateAllowed, Result: result, OutputEstimate: got.outputEstimate(a)})
+}
+
+// settle captures known usage. The one exception is output above the cap that Core sent: the
+// hold is no upper bound then, so a person has to look at it first.
+func (s *Service) settle(ctx context.Context, a admitted, usage usageReading, r billing.Result, got progress) {
+	u := usage.priced.Usage
+	if anomaly := a.versions.Anomaly(u); anomaly != "" {
 		s.alert("usage_anomaly", a.id, "anomaly", anomaly)
 	}
-	if u.OutputTokens > a.upstream.MaxOutputTokens {
+	if usage.aboveCap {
 		s.alert("output_above_cap", a.id, "output_tokens", u.OutputTokens, "output_cap", a.upstream.MaxOutputTokens)
+		s.deferTo(ctx, a, billing.Deferral{
+			Rule: billing.RuleManualReview, Result: r, OutputEstimate: got.outputEstimate(a), Reported: &u,
+		})
+		return
 	}
-	closed, err := s.billing.Settle(ctx, a.id, priced, result)
+	closed, err := s.billing.Settle(ctx, a.id, usage.priced, r)
+	s.settled(a, closed, err)
+}
+
+// settled reports what is remarkable about a settlement.
+func (s *Service) settled(a admitted, closed wallet.Closed, err error) {
 	switch {
 	case errors.Is(err, wallet.ErrClosed):
 		s.alert("hold_already_closed", a.id)
 	case err != nil:
-		// The hold stays. The customer still gets the answer.
+		// The hold stays, and the worker finds it. The customer still gets the answer.
 		s.alert("settlement_failed", a.id, "error", err.Error())
 	case closed.OverageMicros() > 0:
 		s.alert("overage", a.id, "hold_micros", closed.HoldMicros, "charge_micros", closed.ChargeMicros,
 			"overage_micros", closed.OverageMicros(), "balance_after_micros", closed.BalanceAfterMicros)
 	}
-	return u
 }
 
-// fail closes a request that got no answer from the model and returns the customer's error.
-func (s *Service) fail(ctx context.Context, a admitted, err error, timedOut bool) httpserver.APIError {
-	var e *aigateway.Error
-	if !errors.As(err, &e) {
-		// The port promises one error type. Without it, nobody knows what was billed.
-		e = &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonOutcomeUnknown}
-	}
-	result := billing.Result{FaultDomain: e.FaultDomain, UpstreamStatus: e.UpstreamStatus}
-	if timedOut {
-		result.FaultDomain = aigateway.FaultGateway
-		s.park(ctx, a, "backstop_timeout", billing.CauseBackstopTimeout, answered(ctx, result, errTimeout))
-		return errTimeout
-	}
-	f := classify(e)
-	if f.unknown {
-		s.park(ctx, a, f.alert, billing.CauseConnectionLost, answered(ctx, result, f.answer))
-		return f.answer
-	}
+// fail closes a request without a complete answer, or hands it over to the worker when nobody
+// knows how it ended.
+func (s *Service) fail(ctx context.Context, a admitted, f failure, got progress) {
+	e := f.upstream
+	result := answered(ctx, billing.Result{
+		Outcome: f.outcome, FaultDomain: e.FaultDomain, UpstreamStatus: e.UpstreamStatus,
+		Served: got.served, FirstByte: got.firstByte,
+	}, f.answer, got)
 	if f.alert != "" {
-		s.alert(f.alert, a.id, "fault_domain", string(e.FaultDomain), "upstream_status", e.UpstreamStatus)
+		s.alert(f.alert, a.id, "model", a.modelSlug, "fault_domain", string(e.FaultDomain), "upstream_status", e.UpstreamStatus)
+	}
+	if f.cause != "" {
+		s.deferTo(ctx, a, billing.Deferral{
+			Rule: billing.RuleProviderUsageOnly, Cause: f.cause, Result: result, OutputEstimate: got.outputEstimate(a),
+		})
+		return
 	}
 	if e.Reason == aigateway.ReasonCapNotEnforced {
 		// Without the cap, a hold is no upper bound. No further request may use the route.
@@ -363,37 +492,50 @@ func (s *Service) fail(ctx context.Context, a admitted, err error, timedOut bool
 			s.alert("route_not_disabled", a.id, "error", err.Error())
 		}
 	}
-	var absorbed *billing.Priced
-	if e.BilledUsage != nil {
-		if priced, err := billing.Price(a.versions, *e.BilledUsage); err != nil {
-			s.alert("usage_invalid", a.id, "error", err.Error())
-		} else {
-			absorbed = &priced
-		}
+	if billing.Unknown(e.BilledUsage) {
+		s.release(ctx, a, result, nil)
+		return
 	}
-	result.Outcome = f.outcome
-	s.release(ctx, a, f.answer, result, absorbed)
-	return f.answer
+	priced, err := billing.Price(a.versions, *e.BilledUsage)
+	switch {
+	case err != nil:
+		s.alert("usage_invalid", a.id, "error", err.Error())
+		s.release(ctx, a, result, nil)
+	case e.Reason != aigateway.ReasonTimeout || !got.begun:
+		s.release(ctx, a, result, &priced)
+	case e.BilledUsage.Estimated:
+		// The gateway ended a stream that had fallen silent. This is the only estimate that is
+		// charged without a look at the evidence, and never above the hold.
+		closed, err := s.billing.SettleEstimate(ctx, a.id, priced, result)
+		s.settled(a, closed, err)
+	default:
+		s.settle(ctx, a, readUsage(a, e.BilledUsage), result, got)
+	}
 }
 
-func (s *Service) release(ctx context.Context, a admitted, answer httpserver.APIError, r billing.Result, absorbed *billing.Priced) {
-	if err := s.billing.Release(ctx, a.id, answered(ctx, r, answer), absorbed); err != nil {
+func (s *Service) release(ctx context.Context, a admitted, r billing.Result, absorbed *billing.Priced) {
+	if err := s.billing.Release(ctx, a.id, r, absorbed); err != nil {
 		s.alert("release_failed", a.id, "error", err.Error())
 	}
 }
 
-// park leaves the hold in place for deferred settlement, which Phase 2 adds.
-func (s *Service) park(ctx context.Context, a admitted, event string, cause billing.Cause, r billing.Result) {
-	s.alert(event, a.id, "model", a.modelSlug)
-	if err := s.billing.Park(ctx, a.id, cause, r); err != nil {
+// deferTo leaves the hold in place and hands the request over to the worker.
+func (s *Service) deferTo(ctx context.Context, a admitted, d billing.Deferral) {
+	d.Grace = evidenceGrace
+	switch err := s.billing.Defer(ctx, a.id, d); {
+	case errors.Is(err, wallet.ErrClosed):
+		s.alert("hold_already_closed", a.id)
+	case err != nil:
+		// The hold stays, and the worker finds it by its lease.
 		s.alert("park_failed", a.id, "error", err.Error())
 	}
 }
 
-// answered adds the error that the customer gets, if the customer is still there.
-func answered(ctx context.Context, r billing.Result, e httpserver.APIError) billing.Result {
-	r.ErrorType, r.ErrorCode = httpserver.OpenAIErrorType(e.Status), e.Code
-	if ctx.Err() == nil {
+// answered adds the error that the customer gets, if the customer is still there. A stream has
+// sent its status before.
+func answered(ctx context.Context, r billing.Result, e httpserver.APIError, got progress) billing.Result {
+	r.ErrorType, r.ErrorCode, r.HTTPStatus = httpserver.OpenAIErrorType(e.Status), e.Code, got.sentStatus
+	if ctx.Err() == nil && got.sentStatus == 0 {
 		r.HTTPStatus = e.Status
 	}
 	return r

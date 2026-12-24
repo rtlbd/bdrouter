@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
@@ -15,6 +16,7 @@ var (
 	errModelNoRoute   = httpserver.APIError{Status: http.StatusServiceUnavailable, Code: "model_unavailable", Message: "This model is not available at the moment."}
 	errPricing        = httpserver.APIError{Status: http.StatusServiceUnavailable, Code: "pricing_unavailable", Message: "This model cannot be priced at the moment."}
 	errWalletInactive = httpserver.APIError{Status: http.StatusForbidden, Code: "wallet_inactive", Message: "The wallet of this organization is not active."}
+	errNoBalance      = httpserver.APIError{Status: http.StatusPaymentRequired, Code: "insufficient_balance"} // Message states the amounts
 	errInternal       = httpserver.APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "The request failed because of an internal error."}
 
 	errInvalidUpstream = httpserver.APIError{Status: http.StatusBadRequest, Code: "invalid_request", Message: "The model rejected the request as invalid."}
@@ -26,19 +28,50 @@ var (
 	errTimeout         = httpserver.APIError{Status: http.StatusGatewayTimeout, Code: "upstream_timeout", Message: "The model did not answer in time."}
 )
 
-// failure is what Core does about an error of the gateway port: one row of the failure
+// failure is what Core does about a call without a complete answer: one row of the failure
 // table in docs/ARCHITECTURE.md section 8.5.
 type failure struct {
 	answer  httpserver.APIError
 	outcome billing.Outcome
 	alert   string // the event that staff must look at, or ""
-	unknown bool   // the provider may bill the request, so the hold must stay
+	// cause is set when Core does not know how the call ended. The provider may bill the
+	// request, so the hold must stay.
+	cause billing.Cause
+
+	upstream aigateway.Error // what the gateway reported
+}
+
+// explain finds the failure behind an error of the gateway port. closedByCore is not empty when
+// Core ended the call itself. That explains why its outcome is unknown; an answer of the
+// gateway that came first still counts.
+func explain(err error, closedByCore billing.Cause) failure {
+	var e *aigateway.Error
+	if !errors.As(err, &e) {
+		// The port promises one error type. Without it, nobody knows what was billed.
+		e = &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonOutcomeUnknown}
+	}
+	f := classify(e)
+	f.upstream = *e
+	if f.cause == "" || closedByCore == "" {
+		return f
+	}
+	f.cause, f.answer, f.outcome, f.upstream.FaultDomain = closedByCore, errTimeout, billing.OutcomeTimeout, aigateway.FaultGateway
+	switch closedByCore {
+	case billing.CauseBackstopTimeout:
+		f.alert = "backstop_timeout"
+	case billing.CauseIdleTimeout:
+		f.alert = "core_idle_timeout"
+	case billing.CauseShutdown:
+		// Nobody outside Core is to blame, so there is no fault domain.
+		f.alert, f.answer, f.outcome, f.upstream.FaultDomain = "core_shutdown", errUnavailable, billing.OutcomePlatformError, ""
+	}
+	return f
 }
 
 func classify(e *aigateway.Error) failure {
 	switch e.Reason {
 	case aigateway.ReasonOutcomeUnknown:
-		return failure{answer: errUpstream, unknown: true, alert: "outcome_unknown"}
+		return failure{answer: errUpstream, outcome: billing.OutcomeGatewayError, alert: "outcome_unknown", cause: billing.CauseConnectionLost}
 	case aigateway.ReasonContextLength:
 		return failure{answer: errContextLength, outcome: billing.OutcomeUpstreamError}
 	case aigateway.ReasonContentFilter:

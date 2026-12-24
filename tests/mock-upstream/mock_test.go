@@ -406,6 +406,31 @@ func TestMidstreamErrorDrop(t *testing.T) {
 	}
 }
 
+func TestMidstreamErrorEnd(t *testing.T) {
+	srv := start(t, Options{})
+	r := chat(t, srv, Directive{Scenario: MidstreamError, ErrorMode: ErrorEnd, Chunks: ptr(2)}.String(), streaming)
+	if r.status != 200 || r.err != nil || len(events(t, r.body)) != 2 || strings.Contains(r.body, `"finish_reason":"`) {
+		t.Errorf("status %d, read error %v, body %q", r.status, r.err, r.body)
+	}
+}
+
+func TestFinishWithContent(t *testing.T) {
+	srv := start(t, Options{})
+	ev := events(t, chat(t, srv, Directive{FinishWithContent: true, Chunks: ptr(2)}.String(), streaming).body)
+	if len(ev) != 4 || strings.Contains(ev[0], `"finish_reason":"`) || ev[3] != "[DONE]" ||
+		!strings.Contains(ev[1], `"content":"mock-2 "`) || !strings.Contains(ev[1], `"finish_reason":"stop"`) {
+		t.Errorf("events = %q", ev)
+	}
+}
+
+func TestRefusal(t *testing.T) {
+	srv := start(t, Options{})
+	ev := events(t, chat(t, srv, Directive{Refusal: true, Chunks: ptr(1)}.String(), streaming).body)
+	if len(ev) != 4 || !strings.Contains(ev[0], `"refusal":"mock-1 "`) || strings.Contains(ev[0], `"content"`) {
+		t.Errorf("events = %q", ev)
+	}
+}
+
 func TestHangWithoutAnswer(t *testing.T) {
 	srv := start(t, Options{})
 	for name, extra := range map[string]object{"unary": nil, "stream": streaming} {
@@ -706,6 +731,11 @@ func TestInvalidScriptsAreRefused(t *testing.T) {
 		"mistake in later step": `[[mock:{"id":"b","steps":[{},{"scenario":"nope"}]}]]`,
 		"idle field in a step":  `[[mock:{"id":"c","steps":[{"error_mode":"drop"}]}]]`,
 		"event without stream":  `[[mock:{"scenario":"midstream_error","error_mode":"event"}]]`,
+		"end without stream":    `[[mock:{"scenario":"midstream_error","error_mode":"end"}]]`,
+		"refusal, no stream":    `[[mock:{"refusal":true}]]`,
+		"finish, no stream":     `[[mock:{"finish_with_content":true}]]`,
+		"finish, no content":    `[[mock:{"finish_with_content":true,"chunks":0}]]`,
+		"finish and failure":    `[[mock:{"finish_with_content":true,"scenario":"midstream_error"}]]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := chat(t, srv, inline, nil)

@@ -12,8 +12,9 @@ import (
 
 func TestPrintsTheKeyAloneAndOnce(t *testing.T) {
 	env := map[string]string{
-		"DATABASE_URL":   migrationstest.New(t).App.Reveal(),
-		"API_KEY_PEPPER": "dev-only-test-pepper",
+		"BDROUTER_ENVIRONMENT": "development",
+		"DATABASE_URL":         migrationstest.New(t).App.Reveal(),
+		"API_KEY_PEPPER":       "dev-only-test-pepper",
 	}
 	code, stdout, stderr := command(t, env, "-dev")
 	key, err := apikeys.Parse(strings.TrimSuffix(stdout, "\n"))

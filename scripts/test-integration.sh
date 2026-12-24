@@ -3,6 +3,9 @@
 #
 # Uses the server named by TEST_DATABASE_URL when it is set; its role must be a
 # superuser. Otherwise starts a throwaway container and removes it afterwards.
+#
+#   scripts/test-integration.sh                               every package
+#   scripts/test-integration.sh -run Name ./internal/wallet/  arguments of go test
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../apps/core"
 
@@ -31,4 +34,5 @@ if [[ -z "${TEST_DATABASE_URL:-}" ]]; then
   export TEST_DATABASE_URL="postgres://postgres:$password@$address/postgres?sslmode=disable"
 fi
 
-go test -tags integration -race -count=1 ./...
+if (($# == 0)); then set -- ./...; fi
+go test -tags integration -race -count=1 "$@"

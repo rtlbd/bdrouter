@@ -26,7 +26,7 @@ func TestTemplatePasses(t *testing.T) {
 // rule 7 for each path in "also", and no other.
 func TestNegativeFixtures(t *testing.T) {
 	template := readFile(t, templatePath)
-	for rule := 1; rule <= 7; rule++ {
+	for rule := 1; rule <= 8; rule++ {
 		var fixtures []struct {
 			Name  string   `json:"name"`
 			Path  string   `json:"path"`

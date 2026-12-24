@@ -11,6 +11,7 @@ run:
     - gateway
     - integration
     - lifecycle
+    - measure
 
 linters:
   default: standard

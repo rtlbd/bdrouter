@@ -26,11 +26,17 @@ paths:
       operationId: createChatCompletion
       summary: Create a chat completion
       description: |
-        Text only and not streamed. Before the model is called, the price of the worst case is held
-        on the wallet; afterwards the reported usage is charged and the rest of the hold is freed.
+        Text only. Before the model is called, the price of the worst case is held on the wallet;
+        afterwards the reported usage is charged and the rest of the hold is freed.
 
-        Closing the connection does not stop the request: it runs to its end and is charged. There
-        is no idempotency key, so a repeated request is a new request with its own charge.
+        With `stream: true` the answer arrives as server-sent events while the model produces it.
+        An error before the first event is an ordinary error answer. After it the status is already
+        200, so the error is an event, and the stream ends without `[DONE]`. A stream without
+        `[DONE]` is incomplete, whether or not an error event came.
+
+        Closing the connection does not stop the request, streamed or not: it runs to its end and is
+        charged. There is no idempotency key, so a repeated request is a new request with its own
+        charge.
       requestBody:
         required: true
         content:
@@ -49,6 +55,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatCompletion"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Only with `stream: true`. Every event is one line `data: ` followed by an empty line.
+                  The data is a `ChatCompletionChunk` or, once and as the last event, an `Error`. A
+                  complete stream ends with `data: [DONE]`. There are no other fields and no comments.
+
+                  A client that does not take the events, for 30 seconds or while more than 4 MiB of
+                  them are waiting, loses the connection. That counts as a closed connection.
+              examples:
+                complete:
+                  summary: A complete stream, with `stream_options.include_usage`
+                  value: |+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{"role":"assistant","content":"<text>"},"finish_reason":null}]}
+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":9,"total_tokens":21}}
+
+                    data: [DONE]
+
+                failed:
+                  summary: A stream that failed on the way
+                  value: |+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{"role":"assistant","content":"<text>"},"finish_reason":null}]}
+
+                    data: {"error":{"message":"The model could not answer the request.","type":"upstream_error","code":"upstream_error","param":null}}
+
         "400":
           description: |
             `invalid_request`: the body is not valid, or the model rejected it.
@@ -63,10 +98,11 @@ paths:
           description: |
             `insufficient_balance`: the wallet cannot cover the hold. The message states both
             amounts. Repeating the request does not help before a top-up; a smaller `max_tokens`
-            makes the hold smaller.
+            makes the hold smaller. When nothing is available at all, every request is refused before
+            its body is read.
           $ref: "#/components/responses/Error"
         "403":
-          description: "`wallet_inactive`: the wallet is frozen or closed."
+          description: "`wallet_inactive`: the wallet is frozen or closed, whatever its balance."
           $ref: "#/components/responses/Error"
         "404":
           description: "`model_not_found`"
@@ -187,8 +223,17 @@ components:
           description: Only one choice is supported.
         stream:
           type: [boolean, "null"]
-          enum: [false, null]
-          description: Streaming is not supported yet.
+          description: Send the answer as server-sent events.
+        stream_options:
+          type: [object, "null"]
+          additionalProperties: false
+          description: Allowed only with `stream` set to true.
+          properties:
+            include_usage:
+              type: [boolean, "null"]
+              description: |
+                Send one more event with the usage before `[DONE]`. Its `choices` array is empty. The
+                event does not come when the provider did not report usage.
         user:
           description: Accepted and dropped. It is neither forwarded nor stored.
         safety_identifier:
@@ -262,34 +307,83 @@ components:
                 description: As the provider reports it.
                 examples: [stop, length, content_filter]
         usage:
+          $ref: "#/components/schemas/Usage"
+    ChatCompletionChunk:
+      type: object
+      required: [id, object, created, model, choices]
+      description: One event of a streamed answer.
+      properties:
+        id:
+          type: string
+          description: "`chatcmpl-` followed by the value of `x-request-id`; the same in every event."
+        object:
+          type: string
+          const: chat.completion.chunk
+        created:
+          type: integer
+          description: Unix time in seconds; the same in every event.
+        model:
+          type: string
+          description: The requested slug.
+        choices:
+          type: array
+          maxItems: 1
+          description: Empty only in the event with the usage.
+          items:
+            type: object
+            required: [index, delta, finish_reason]
+            properties:
+              index:
+                type: integer
+                const: 0
+              delta:
+                type: object
+                description: What the event adds to the message.
+                properties:
+                  role:
+                    type: string
+                    const: assistant
+                    description: In the first event only.
+                  content:
+                    type: string
+                  refusal:
+                    type: string
+                    description: Present when the model refuses.
+              finish_reason:
+                type: [string, "null"]
+                description: As the provider reports it, in the last event with a choice.
+                examples: [stop, length, content_filter]
+        usage:
+          $ref: "#/components/schemas/Usage"
+    Usage:
+      type: object
+      description: |
+        Informative; the charge is computed by BDRouter. Absent when the provider did not report
+        usage; the request can still be charged later.
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens:
+          type: integer
+          description: Includes tokens read from or written to the provider's prompt cache.
+        completion_tokens:
+          type: integer
+          description: Includes reasoning tokens.
+        total_tokens:
+          type: integer
+        prompt_tokens_details:
           type: object
-          description: |
-            Informative; the charge is computed by BDRouter. Absent when the provider did not report
-            usage; the request can still be charged later.
-          required: [prompt_tokens, completion_tokens, total_tokens]
+          description: Present when tokens were read from the provider's prompt cache.
+          required: [cached_tokens]
           properties:
-            prompt_tokens:
+            cached_tokens:
               type: integer
-              description: Includes tokens read from or written to the provider's prompt cache.
-            completion_tokens:
+        completion_tokens_details:
+          type: object
+          description: Present when the provider reports reasoning tokens.
+          required: [reasoning_tokens]
+          properties:
+            reasoning_tokens:
               type: integer
-              description: Includes reasoning tokens.
-            total_tokens:
-              type: integer
-            prompt_tokens_details:
-              type: object
-              description: Present when tokens were read from the provider's prompt cache.
-              required: [cached_tokens]
-              properties:
-                cached_tokens:
-                  type: integer
-            completion_tokens_details:
-              type: object
-              description: Present when the provider reports reasoning tokens.
-              required: [reasoning_tokens]
-              properties:
-                reasoning_tokens:
-                  type: integer
     Error:
       type: object
       required: [error]

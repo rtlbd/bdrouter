@@ -170,9 +170,16 @@ images: ## Build every container image
 # --- Suites that need Docker ---------------------------------------------------
 # Results go to tests/results/<suite>/, which Git ignores and CI uploads.
 
+# The settlement tests are here too: the interleavings of T2, crashes, and an unavailable
+# database. PACKAGE and RUN select a part, for example PACKAGE=./internal/settlement/
+# RUN=EveryOrder. CI runs everything.
 .PHONY: test-integration
-test-integration: ## Run the Core tests that need PostgreSQL
-	./scripts/test-integration.sh
+test-integration: ## Run the Core tests that need PostgreSQL (PACKAGE=./internal/wallet/, RUN=Name)
+	./scripts/test-integration.sh $(if $(RUN),-run '$(RUN)') '$(or $(PACKAGE),./...)'
+
+.PHONY: measure-wallet
+measure-wallet: ## Measure contention on one busy wallet (T16); prints numbers and passes no judgement
+	./scripts/test-integration.sh -tags integration,measure -race=false -timeout 15m -v -run '^TestMeasureHotWallet$$' ./internal/billing/
 
 # GROUP=A runs the tests of one group, RUN=CT21 the tests whose name matches. The
 # summary decides only without a filter: then every test of the gate must have left a
@@ -195,6 +202,6 @@ test-adapter: ## Run the tests of the gateway adapter against the pinned image
 	cd tests && go test -tags adapter -count=1 -timeout 15m -v ./adapter/
 
 .PHONY: test-e2e
-test-e2e: ## Run the end-to-end test of the walking skeleton
+test-e2e: ## Run the end-to-end tests: requests, streams and faults on the whole stack
 	mkdir -p tests/results/e2e
 	cd tests && go test -tags e2e -count=1 -timeout 20m -v ./e2e/... 2>&1 | tee results/e2e/test.log

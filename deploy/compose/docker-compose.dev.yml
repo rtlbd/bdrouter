@@ -36,7 +36,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
-    networks: [db-net]
+    networks: [db-net, gw-db-net]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
       # Over TCP: while the image initialises a new volume, its server listens on the socket only.
@@ -119,8 +119,10 @@ services:
       - ../bifrost/config.json:/app/data/config.json:ro
       - ../bifrost/datasheets:/app/datasheets:ro
     tmpfs: [/tmp]
-    networks: [gw-net, db-net]
-    # An answer of a provider can end the process (deploy/bifrost/README.md, known defect).
+    # Not db-net: Bifrost listens on every network that it is on, and the services of db-net
+    # that do not need it must have no way to it.
+    networks: [gw-net, gw-db-net]
+    # When the process ends with an error, every model is out of service until it runs again.
     restart: on-failure
     # On SIGTERM Bifrost finishes the requests in flight, for as long as Core waits for them
     # (5 min), and then cleans up for up to 30 s. An idle gateway stops within a second.
@@ -143,6 +145,7 @@ services:
     build: *core-build
     command: ["migrate"]
     environment:
+      BDROUTER_ENVIRONMENT: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # The owner credential is given to this one-shot service only.
       MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?}
@@ -151,9 +154,13 @@ services:
       postgres-init: { condition: service_completed_successfully }
     <<: *hardened
 
+  # `bdrouter serve`: every listener and the background jobs in one process. Run apart, `edge`
+  # and `worker` need the networks of this service, and `edge` refuses GATEWAY_ADMIN_*.
   core:
     build: *core-build
     environment:
+      # Accepts the placeholders of .env.example as secrets. Never set it anywhere else.
+      BDROUTER_ENVIRONMENT: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
       MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
       DATABASE_URL: ${DATABASE_URL:?}
@@ -161,6 +168,14 @@ services:
       GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
       GATEWAY_PROFILE_KEY_MANAGED_DEFAULT: ${GATEWAY_PROFILE_KEY_MANAGED_DEFAULT:?}
       GATEWAY_CANARY_PROVIDER: ${GATEWAY_CANARY_PROVIDER:?}
+      # Full control of the gateway. Only the background jobs use it, to read its records.
+      GATEWAY_ADMIN_USERNAME: ${GATEWAY_ADMIN_USERNAME:?}
+      GATEWAY_ADMIN_PASSWORD: ${GATEWAY_ADMIN_PASSWORD:?}
+      # An empty value selects the default of the binary.
+      SETTLEMENT_INTERVAL: ${SETTLEMENT_INTERVAL:-}
+      SWEEPER_INTERVAL: ${SWEEPER_INTERVAL:-}
+      OUTBOX_INTERVAL: ${OUTBOX_INTERVAL:-}
+      RECONCILIATION_INTERVAL: ${RECONCILIATION_INTERVAL:-}
       # The *_LISTEN_ADDR defaults of the image match the container ports below.
     ports:
       - "127.0.0.1:${INFERENCE_PORT:-8080}:8080"
@@ -178,9 +193,9 @@ services:
       retries: 5
       start_period: 60s
       start_interval: 1s
-    # Longer than Core's own shutdown grace period of 7 min (shutdownGrace in
-    # apps/core/cmd/bdrouter/serve.go). Without requests in flight Core stops at once.
-    stop_grace_period: 7m20s
+    # Core lets requests finish for up to 7 min (shutdownGrace in apps/core/cmd/bdrouter/serve.go)
+    # and then puts its work in order for up to 31 s. Without requests in flight it stops at once.
+    stop_grace_period: 7m45s
     <<: *hardened
 
   # Not started by `up`. `make seed` runs it once and prints a new API key.
@@ -192,6 +207,7 @@ services:
     pull_policy: build
     command: ["-dev"]
     environment:
+      BDROUTER_ENVIRONMENT: development
       DATABASE_URL: ${DATABASE_URL:?}
       API_KEY_PEPPER: ${API_KEY_PEPPER:?}
     networks: [db-net]
@@ -275,7 +291,8 @@ networks:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
-  db-net: *isolated
+  db-net: *isolated     # PostgreSQL for Core
+  gw-db-net: *isolated  # PostgreSQL for Bifrost
   cache-net: *isolated
 
 volumes:

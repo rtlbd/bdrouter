@@ -1,11 +1,19 @@
 //go:build e2e
 
-// Package e2e tests the walking skeleton (work package 1.10 of docs/DEVELOPMENT_ROADMAP.md):
-// real HTTP requests with the seeded key against the whole development environment, with the
-// real gateway in between, and then a look at the database.
+// Package e2e sends real HTTP requests with the seeded key to the whole development
+// environment, with the real gateway in between, and then looks at the database.
+//
+//   - faults_test.go: parts of the platform fail in the middle of a request
+//   - relay_test.go: streaming
+//   - skeleton_test.go: requests without streaming (work package 1.10 of the roadmap)
+//
+// All tests share one stack and one wallet. The skeleton spends the wallet, so it is the last
+// file by name, which is the order in which Go runs them.
 package e2e
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	mockupstream "github.com/rtlbd/bdrouter/tests/mock-upstream"
 )
@@ -72,18 +80,26 @@ func chat(d mockupstream.Directive, extra object) object {
 	return body
 }
 
-func send(body object) (reply, error) {
+func newRequest(ctx context.Context, body object) (*http.Request, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return reply{}, err
+		return nil, err
 	}
-	request, err := http.NewRequest(http.MethodPost, env.core+"/v1/chat/completions", strings.NewReader(string(data)))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, env.core+"/v1/chat/completions", bytes.NewReader(data))
 	if err != nil {
-		return reply{}, err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+env.apiKey)
 	request.Header.Set("Content-Type", "application/json")
-	client := http.Client{Timeout: time.Minute}
+	return request, nil
+}
+
+func send(body object) (reply, error) {
+	request, err := newRequest(context.Background(), body)
+	if err != nil {
+		return reply{}, err
+	}
+	client := http.Client{Timeout: 5 * time.Minute, Transport: &http.Transport{DisableKeepAlives: true}} // Core restarts
 	response, err := client.Do(request)
 	if err != nil {
 		return reply{}, err
@@ -106,7 +122,7 @@ func post(t *testing.T, body object, wantStatus int) reply {
 }
 
 // one returns the single value of a query.
-func one[T any](t *testing.T, db *pgx.Conn, sql string, args ...any) T {
+func one[T any](t *testing.T, db *pgxpool.Pool, sql string, args ...any) T {
 	t.Helper()
 	var value T
 	if err := db.QueryRow(t.Context(), sql, args...).Scan(&value); err != nil {
@@ -171,8 +187,8 @@ func noTrace(t *testing.T, id string) {
 		(SELECT count(*) FROM inference_requests WHERE id = $1) + (SELECT count(*) FROM wallet_reservations WHERE request_id = $1)`, id), 0)
 }
 
-// upstream returns how many requests of that directive reached the mock.
-func upstream(t *testing.T, id string) int {
+// received returns what the mock upstream has recorded under the id of a directive.
+func received(t *testing.T, id string) []mockupstream.Record {
 	t.Helper()
 	response, err := http.Get(env.mock + "/_mock/requests?id=" + url.QueryEscape(id))
 	if err != nil {
@@ -183,7 +199,13 @@ func upstream(t *testing.T, id string) int {
 	if err := json.NewDecoder(response.Body).Decode(&list); err != nil {
 		t.Fatal(err)
 	}
-	return len(list.Requests)
+	return list.Requests
+}
+
+// upstream returns how many requests of that directive reached the mock.
+func upstream(t *testing.T, id string) int {
+	t.Helper()
+	return len(received(t, id))
 }
 
 func usage(prompt, completion int64) *mockupstream.Usage {
@@ -453,8 +475,8 @@ func TestSkeleton(t *testing.T) {
 		observe(t, object{"balance_micros": before.Balance, "status": r.status, "body": json.RawMessage(r.body)})
 	})
 
-	// docs/BILLING_DESIGN.md section 7.1. This is the last case, because Phase 1 has no worker
-	// that would settle these requests: their holds stay.
+	// docs/BILLING_DESIGN.md section 7.1: the worker looks for evidence, finds a finished call
+	// without counts, and charges Core's own estimate.
 	t.Run("success without usage is not free", func(t *testing.T) {
 		seen := object{}
 		for name, d := range map[string]mockupstream.Directive{
@@ -466,14 +488,18 @@ func TestSkeleton(t *testing.T) {
 			if strings.Contains(r.body, `"usage"`) || !strings.Contains(r.body, `"content":"mock-1`) {
 				t.Errorf("%s: %s", name, r.body)
 			}
-			equal(t, "request", one[string](t, env.db, "SELECT concat_ws(' ', status, outcome, http_status) FROM inference_requests WHERE id = $1", r.id()), "settling 200")
-			equal(t, "reservation", one[string](t, env.db, "SELECT status FROM wallet_reservations WHERE request_id = $1", r.id()), "held")
-			equal(t, "usage records", one[int64](t, env.db, "SELECT count(*) FROM usage_records WHERE request_id = $1", r.id()), 0)
-			hold := one[int64](t, env.db, "SELECT amount_micros FROM wallet_reservations WHERE request_id = $1", r.id())
-			equal(t, "wallet", theWallet(t), wallet{before.Balance, before.Reserved + hold})
-			invariants(t)
-			seen[name] = object{"held_micros": hold, "body": json.RawMessage(r.body)}
+			charge := ended(t, r.id(), "settled success captured worker core_estimate")
+			if hold := heldFor(t, r.id()); charge <= 0 || charge > hold {
+				t.Errorf("%s: charged %d of a hold of %d", name, charge, hold)
+			}
+			equal(t, "http status", one[int64](t, env.db, "SELECT http_status FROM inference_requests WHERE id = $1", r.id()), 200)
+			equal(t, "marked as an estimate", one[bool](t, env.db, "SELECT estimated FROM usage_records WHERE request_id = $1", r.id()), true)
+			equal(t, "wallet", theWallet(t), wallet{before.Balance - charge, before.Reserved})
+			seen[name] = object{"charge_micros": charge, "body": json.RawMessage(r.body)}
 		}
 		observe(t, seen)
 	})
+
+	reconciled(t)
+	nothingOpen(t)
 }

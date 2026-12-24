@@ -23,10 +23,10 @@ var (
 	// ErrClosed says that no open hold exists for the request: another actor has closed it,
 	// or it was never placed. The caller changes nothing.
 	ErrClosed = errors.New("the hold is not open")
+	// ErrNoAccount says that the wallet or the revenue of its currency has no ledger account.
+	// Nothing can be posted until somebody creates it.
+	ErrNoAccount = errors.New("a ledger account is missing")
 )
-
-// closedBy is the actor recorded on a hold. Phase 2 adds the worker and the sweeper.
-const closedBy = "inline"
 
 // Wallet is the state of a wallet at one moment. It never decides whether a request is
 // admitted; only Reserve does.
@@ -94,69 +94,6 @@ func Reserve(ctx context.Context, tx pgx.Tx, h Hold) error {
 	return nil
 }
 
-// Closed describes a hold that this transaction has closed, and its wallet afterwards.
-type Closed struct {
-	WalletID           uuid.UUID
-	Currency           string
-	HoldMicros         int64
-	ChargeMicros       int64
-	BalanceAfterMicros int64
-}
-
-// OverageMicros is the part of the charge above the hold.
-func (c Closed) OverageMicros() int64 { return max(0, c.ChargeMicros-c.HoldMicros) }
-
-// The single settlement gate (ADR-17): only the transaction that gets the row back may
-// touch the wallet and the ledger for this request.
-const closeHold = `
-UPDATE wallet_reservations
-   SET status = $2, captured_micros = $3, closed_by = $4, closed_at = now()
- WHERE request_id = $1
-   AND status = 'held'
-RETURNING wallet_id, amount_micros`
-
-// Capture closes the hold of a request, charges the wallet and frees the whole hold. The
-// charge may exceed the hold and may make the balance negative. It returns ErrClosed when
-// the hold is not open.
-func Capture(ctx context.Context, tx pgx.Tx, requestID uuid.UUID, chargeMicros int64) (Closed, error) {
-	return closeReservation(ctx, tx, requestID, "captured", &chargeMicros)
-}
-
-// Release closes the hold of a request without a charge. It returns ErrClosed when the
-// hold is not open.
-func Release(ctx context.Context, tx pgx.Tx, requestID uuid.UUID) (Closed, error) {
-	return closeReservation(ctx, tx, requestID, "released", nil)
-}
-
-func closeReservation(ctx context.Context, tx pgx.Tx, requestID uuid.UUID, status string, captured *int64) (Closed, error) {
-	var c Closed
-	if captured != nil {
-		c.ChargeMicros = *captured
-	}
-	err := tx.QueryRow(ctx, closeHold, requestID, status, captured, closedBy).Scan(&c.WalletID, &c.HoldMicros)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Closed{}, ErrClosed
-	}
-	if err != nil {
-		return Closed{}, fmt.Errorf("close the reservation: %w", err)
-	}
-	// The one statement that touches the wallet. It does not look at the wallet's status:
-	// freezing a wallet must not lose a valid charge.
-	err = tx.QueryRow(ctx, `
-		UPDATE wallets
-		   SET balance_micros        = balance_micros - $2,
-		       reserved_micros       = reserved_micros - $3,
-		       non_refundable_micros = greatest(0, non_refundable_micros - $2),
-		       updated_at            = now()
-		 WHERE id = $1
-		RETURNING balance_micros, currency`,
-		c.WalletID, c.ChargeMicros, c.HoldMicros).Scan(&c.BalanceAfterMicros, &c.Currency)
-	if err != nil {
-		return Closed{}, fmt.Errorf("update the wallet: %w", err)
-	}
-	return c, nil
-}
-
 // PostUsage records a capture in the ledger as transaction id: a debit of the customer's
 // account and a credit of usage revenue. The charge must be above zero.
 func PostUsage(ctx context.Context, tx pgx.Tx, id, requestID uuid.UUID, c Closed) error {
@@ -180,7 +117,7 @@ func PostUsage(ctx context.Context, tx pgx.Tx, id, requestID uuid.UUID, c Closed
 		return fmt.Errorf("insert the ledger entries: %w", err)
 	}
 	if tag.RowsAffected() != 2 {
-		return errors.New("insert the ledger entries: a ledger account is missing")
+		return fmt.Errorf("insert the ledger entries: %w", ErrNoAccount)
 	}
 	return nil
 }

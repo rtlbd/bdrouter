@@ -7,10 +7,11 @@ which runs unmodified behind a private network and is spoken to over HTTP only.
 
 > **There is no production environment.** No server, domain, hosting account, payment gateway or AI provider
 > account exists. This repository runs on a developer machine and in CI, against a mock provider. The
-> code of Phases 1 and 2 of the [roadmap](docs/DEVELOPMENT_ROADMAP.md) is built and awaits the owner's review: it bills
-> chat requests, with and without streaming, against the mock provider, and settles them after crashes and outages. There
-> are no customer accounts, no top-ups and no consoles yet. It is not usable as a service. The
-> [Phase 2 report](docs/PHASE2_REPORT.md) has the results, the limits and the open decisions.
+> code of Phases 1 to 3 of the [roadmap](docs/DEVELOPMENT_ROADMAP.md) is built and awaits the owner's review: it bills
+> chat requests, with and without streaming, against the mock provider, settles them after crashes and outages, and has
+> customer accounts, API keys, rate limits, staff accounts with a second factor, approvals and an audit log. Customers
+> have an API but no console yet, and there are no top-ups. It is not usable as a service. The
+> [Phase 3 report](docs/PHASE3_REPORT.md) has the results, the limits and the open decisions of the current state.
 
 ## Requirements
 
@@ -29,7 +30,7 @@ make dev-up           # creates .env from .env.example, builds, starts, waits un
 make seed             # creates a development organization and prints its API key once
 ```
 
-A `.env` from Phase 1 lacks new variables. Copy them from `.env.example`, or delete the file if you changed nothing in it.
+A `.env` from Phase 1 or 2 lacks new variables. Copy them from `.env.example`, or delete the file if you changed nothing in it.
 
 No account and no credential is needed. Every secret in `.env.example` is a placeholder marked
 `dev-only-`. All ports are published on `127.0.0.1` only:
@@ -40,7 +41,7 @@ No account and no credential is needed. Every secret in `.env.example` is a plac
 | `http://localhost:8081` | Management API |
 | `http://localhost:8082` | Admin API |
 | `http://localhost:5173` | Customer console (placeholder page) |
-| `http://localhost:5174` | Staff console (placeholder page) |
+| `http://localhost:5174` | Staff console |
 | `http://localhost:8025` | Mailpit, the development mail catcher |
 
 The gateway publishes no port on purpose. Core is the only thing that talks to it.
@@ -57,6 +58,20 @@ curl http://localhost:8080/v1/chat/completions \
 The answer comes from the mock provider. Add `"stream": true` to receive it as server-sent events. Prices and the
 exchange rate in the seed are illustrative.
 
+A customer of your own signs up through the Management API ([docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md)
+section 4), and Mailpit shows the emails. Nobody can pay yet, so give the organization development credit. Staff accounts
+come from the command line; the first login asks for an authenticator app.
+
+```sh
+make credit ORG=<organization id>
+make staff ARGS='create -email you@example.invalid -role owner'   # prints the password once
+```
+
+`make staff` also runs `reset-password` and `reset-totp`. A console is accepted only from the
+address that `.env` names: when you change `ADMIN_WEB_PORT` or `WEB_PORT`, change `ADMIN_BASE_URL` or
+`CONSOLE_BASE_URL` with it. The links in the emails lead to pages of the customer console that do not exist yet; pass
+the token in the link to the Management API yourself.
+
 ```sh
 make dev-down         # stop, keep the data
 make dev-reset        # stop and delete the local data
@@ -70,11 +85,11 @@ make arch-check       # only the adapter package may know the gateway
 make bifrost-lint     # the gateway configuration template is safe
 make web-check        # type-check, lint, test and build the frontend workspace
 make secret-scan      # scan the full Git history
-make test-integration # Core tests against PostgreSQL (needs Docker)
+make test-integration # Core tests against PostgreSQL and Valkey (needs Docker)
 make test-adapter     # Core's gateway adapter against the pinned image (needs Docker)
 make test-contract    # gateway contract tests against the pinned image (needs Docker)
-make test-e2e         # end-to-end tests: requests, streams, killed and missing parts (needs Docker)
-make dev-check        # isolation, roles, gateway recovery, restart, reset on a throwaway stack (needs Docker)
+make test-e2e         # end-to-end tests: sign-up, staff, requests, streams, killed and missing parts (needs Docker)
+make dev-check        # isolation, roles, secrets of each process, recovery, restart, reset on a throwaway stack (needs Docker)
 ```
 
 `make measure-wallet` measures how many requests one busy wallet can take; it prints numbers and is no test.
@@ -90,14 +105,14 @@ since.
 | Path | Content |
 |---|---|
 | `apps/core` | BDRouter Core: Go module, SQL migrations, OpenAPI files |
-| `apps/web`, `apps/admin` | Customer console and staff console (Vue 3, TypeScript) |
+| `apps/web`, `apps/admin` | Customer console (still a placeholder) and staff console (Vue 3, TypeScript) |
 | `packages/api-client` | TypeScript client generated from the OpenAPI files |
 | `deploy/compose`, `deploy/docker` | Development Compose file and Dockerfiles |
 | `deploy/bifrost` | Gateway pin, configuration template and pinned datasheets |
 | `tests` | Mock upstream, gateway contract tests, end-to-end tests, configuration lint |
-| `docs` | Product, architecture, database, API, billing and security design |
+| `docs` | Product, architecture, database, API, billing and security design, and a report for each phase |
 
-Start reading with the [Phase 2 report](docs/PHASE2_REPORT.md) for the current state, or with
+Start reading with the [Phase 3 report](docs/PHASE3_REPORT.md) for the current state, or with
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## Contributing, security, licence

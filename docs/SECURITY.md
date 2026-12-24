@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning); updated in Phases 1 and 2 |
-| Date | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
+| Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
+| Date | 2026-12-20; Phase 1, Phase 2 and Phase 3 notes added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -13,11 +13,15 @@ This document describes how BDRouter is meant to be secured: what has to be prot
 are, which controls are required at each boundary, how secrets are handled, what is logged and detected, and which
 security risks remain open. It is a design document. The repository holds a development environment, CI workflows,
 migrations, contract tests of the gateway and a Core that bills chat requests, streamed or not, against a mock
-provider. The staging milestone of Phase 2 is not built. There is still no production server, domain, hosting
-environment, payment gateway, provider account or email provider. A control below is a requirement, not a
-description of something that runs, unless a note marked **Phase 1 status** or **Phase 2 status** says that it
-exists. Nothing here assumes a domain or a server; base URLs are written as placeholders such as
-`{INFERENCE_BASE_URL}`.
+provider. Since Phase 3 it also holds customer accounts, API keys, limits, staff accounts with approvals, the audit
+chain and a staff console. The console pages for customers are not built, and neither is the staging milestone of
+Phase 2. There is still no production server, domain, hosting environment, payment gateway, provider account, email
+provider or customer. A control below is a requirement, not a description of something that runs, unless a note
+marked **Phase 1 status**, **Phase 2 status** or **Phase 3 status** says that it exists. Nothing here assumes a
+domain or a server; base URLs are written as placeholders such as `{INFERENCE_BASE_URL}`.
+
+Every number that Phase 3 chose is a **working default, awaiting the owner**. This holds for all lifetimes, limits,
+waits, counts and intervals below, also where the words are not repeated.
 
 This document owns the security architecture, the secrets inventory, the privacy and data-retention
 proposals, the abuse-response procedure and the security risk register. Topics owned by other documents
@@ -234,15 +238,15 @@ flowchart LR
   EDGE -->|"TB-3: private HTTP, profile credential"| BIFROST
   WORKER -->|"TB-3: private HTTP, admin session, and the profile credential for probes and drift checks"| BIFROST
   WORKER -->|"TB-4: all Core processes"| PG
-  WORKER -->|"TB-4: all Core processes"| VALKEY
+  EDGE -->|"TB-4: core-edge, core-api, core-admin"| VALKEY
   BIFROST -->|"TB-4: database bifrost only"| PG
   BIFROST -->|"TB-5: HTTPS, provider keys"| PROVIDERS
   API -->|"TB-6: server-side verification - later"| PAYGW
-  WORKER -->|"TB-7: later, sending process not fixed"| MAIL
+  API -->|"TB-7: later"| MAIL
 ```
 
-For readability, the edges labelled "all Core processes" are drawn from one process only: every Core process
-connects to PostgreSQL and Valkey.
+For readability, two edges are drawn from one process only: every Core process connects to PostgreSQL, and every one
+except `core-worker` connects to Valkey.
 
 The eighth boundary, TB-8, is between the public source repository and the CI system that builds from it;
 it is not a runtime path and is not drawn.
@@ -297,7 +301,7 @@ deliberately compact; the controls are specified in the sections named in the la
 | Boundary | Category | Threat | Control | Section |
 |---|---|---|---|---|
 | TB-1 | S | Stolen, leaked or guessed API key | 256-bit secret, keyed hash, checksum, revocation within 30 s, per-key limits and allow-lists | 4.3 |
-| TB-1 | S | Credential stuffing or password guessing on the console | argon2id, throttling per account and per IP, optional TOTP, uniform responses | 4.1 |
+| TB-1 | S | Credential stuffing or password guessing on the console | argon2id, throttling per address of the account and per network, optional TOTP, uniform responses | 4.1 |
 | TB-1 | S | Session theft | HttpOnly + Secure cookies, hashed opaque tokens, rotation, session list and revoke | 4.1 |
 | TB-1 | T | Smuggling gateway controls through request headers or body fields | Core builds the upstream request from scratch; unknown fields rejected | 6.2, 6.5 |
 | TB-1 | R | Customer disputes a charge | `request_id` on every response, per-request usage record, immutable ledger | 14, [BILLING_DESIGN.md](./BILLING_DESIGN.md) |
@@ -308,7 +312,7 @@ deliberately compact; the controls are specified in the sections named in the la
 | TB-2 | S | Staff account takeover | Mandatory TOTP, short sessions, listener not routed publicly, CLI bootstrap | 4.2, 8 |
 | TB-2 | T, E | Insider creates balance, changes a price or FX rate, or lifts a limit | Fixed roles, maker-checker approvals, invariant I9 | 5.4, 5.5 |
 | TB-2 | R | Staff member denies an action | Hash-chained audit log with an externally exported chain head | 14.1 |
-| TB-2 | I | Staff browse tenant data without need | Permission matrix, no impersonation, no stored content; auditing of reads recommended | 5.4, 5.6 |
+| TB-2 | I | Staff browse tenant data without need | Permission matrix, no impersonation, no stored content; reads of customer data are audited | 5.4, 5.6 |
 | TB-3 | S | Anything that can reach Bifrost with a profile credential spends platform keys with no Core billing | Bifrost port never published, segmented network, credential held only by `core-edge` and `core-worker`, reconciliation of gateway logs without a Core request (R3b) | 7, 8, 14.3 |
 | TB-3 | T | Gateway configuration changed through its admin API or dashboard | Configuration file authoritative on every start; drift check; admin credential only in `core-worker` | 7.3, 7.4 |
 | TB-3 | T | Gateway silently alters a request (drops the output cap, converts the request type) | Compatibility plugin fully disabled; adapter treats any reported drop or conversion as a gateway fault | 6.3, 7.7 |
@@ -318,6 +322,7 @@ deliberately compact; the controls are specified in the sections named in the la
 | TB-4 | T | Valkey poisoning (forged cache entry, flipped revocation, reset counters) | Sealed cache entries with a Core-held MAC key and a Core-enforced maximum age; no money or identity decisions from Valkey alone | 4.3, 9.3 |
 | TB-4 | T | Rewriting ledger or audit history | Separate owner and application roles, no UPDATE/DELETE grants, triggers, hash chain | 9.1, 9.2, 14.1 |
 | TB-4 | I | Database dump or backup theft | Secrets stored as hashes or ciphertext; encrypted backups; keys held outside the backup | 9.4, 16.1 |
+| TB-4 | E | A flaw in a customer process writes a staff account, because all Core processes share one database role | **Open.** Nothing in the database prevents it. A separate role is recommended before the first real staff account | 9.1 |
 | TB-4 | E | The `bifrost` database role reaching Core's tables, or the reverse | No cross-database grants; connection rights restricted per role | 9.1 |
 | TB-4 | D | PostgreSQL unavailable | Fail closed for new requests; settlement recovers from the reservation lease and gateway evidence | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | TB-5 | I | Customer prompts are sent to third-party providers | By design; disclosed as sub-processing; provider-side storage disabled where the provider honours it | 12.4 |
@@ -360,9 +365,11 @@ those documents implement.
 - Passwords are hashed with argon2id and stored in `users.password_hash`. The parameters are recorded inside
   the hash string so they can be raised later; a hash made with old parameters is upgraded at the next
   successful login.
-- The policy favours length over composition rules. A check against a list of known-breached passwords is
-  recommended; it must not send the password, a hash prefix tied to a user, or the email address to an
-  outside service.
+- The policy favours length over composition rules: 12 to 128 characters and nothing else. A check against a list of
+  known-breached passwords is recommended and **not built**; it must not send the password, a hash prefix tied to a
+  user, or the email address to an outside service.
+- A process computes only as many hashes at the same time as it has processors, less one. A few more wait; the rest get
+  503. A flood of logins therefore cannot take all memory of the process, but it can delay the logins of others.
 - Passwords are never logged, never returned and never stored in idempotency records, audit rows or outbox
   payloads.
 
@@ -372,16 +379,21 @@ those documents implement.
   hash of the token is stored (`sessions.token_hash`); a database dump does not yield usable sessions.
 - The session row records `ip`, `user_agent`, `mfa_verified_at`, `created_at`, `last_seen_at`, `expires_at`
   and `revoked_at`. Sessions have both an idle limit and an absolute limit; the values are configuration
-  (proposed defaults are in section 20.2).
+  (the defaults are in section 20.2). `last_seen_at` is written at most once a minute.
 - The token is replaced (session rotation) at login, after the second factor is verified, and on any
-  privilege change. Logout revokes the row. Password change and password reset revoke every other session
-  of the user.
-- Customers can list and revoke their own sessions (`GET /auth/sessions`, `DELETE /auth/sessions/{id}`).
+  privilege change. Logout revokes the row. A password change revokes every other session of the user, and a
+  password reset revokes all of them. A login that was still being checked while the password changed gets no session.
+- Customers can list and revoke their own sessions (`GET /auth/sessions`, `DELETE /auth/sessions/{id}`). The number of
+  sessions of one user has no limit.
 
 **Cookies**
 
-- `HttpOnly`, `Secure`, a `SameSite` attribute, `Path=/`, no `Domain` attribute. The `__Host-` cookie name
-  prefix is recommended because the browser then enforces these properties.
+- `HttpOnly`, `Secure`, a `SameSite` attribute, `Path=/`, no `Domain` attribute. The names begin with `__Host-`,
+  because the browser then enforces these properties: `__Host-bdrouter_session` for customers (`SameSite=Lax`) and
+  `__Host-bdrouter_staff_session` for staff (`SameSite=Strict`).
+- A login, the verification of the address and a password reset also set `__Host-bdrouter_device` for ninety days. It
+  is no credential and opens nothing. It is bound to the email address and gives this browser a count of its own for failed
+  logins, so that a stranger who types wrong passwords cannot keep the owner out. It stays after a logout, so it is personal data (section 12.2).
 - The recommended deployment (ADR-30) serves the console and the management API from one origin with
   path routing, so cookies can be `SameSite=Lax` and no cross-origin resource sharing (CORS) is needed. If
   the owner later chooses separate origins, CORS must use an exact-origin allow-list with credentials for
@@ -394,8 +406,9 @@ those documents implement.
 - Every state-changing management request must carry a CSRF token in a request header. The token is bound
   to the session and authenticated with a server-side CSRF key, so a token minted for one session is useless
   with another.
-- As defence in depth, the management API also rejects state-changing requests whose `Origin` (or
-  `Sec-Fetch-Site`) header shows a cross-site origin.
+- As defence in depth, both cookie APIs also reject state-changing requests whose `Origin` (or `Sec-Fetch-Site`)
+  header shows a cross-site origin. The console's own origin is the only one trusted. This covers the login, which has
+  no CSRF token yet.
 - The inference API is not exposed to CSRF because it never reads cookies.
 
 **Browser-side protections**
@@ -403,7 +416,8 @@ those documents implement.
 - Both frontends are served with a content security policy that allows scripts only from their own origin
   (no inline script, no third-party script), forbids framing, and limits where requests may be sent. The
   usual hardening headers (no content-type sniffing, a strict referrer policy) are set by the reverse proxy
-  or by Core.
+  or by Core. **Not built:** nothing serves the built consoles yet, so nothing sets these headers. They come with the
+  hosting decision (OD-11) and are needed before a console is reachable by anyone outside development.
 - Session tokens are never readable by script (HttpOnly) and are never placed in browser storage. A newly
   created API key is shown once and is not kept in browser storage either.
 - The customer console and the staff console are separate applications on separate listeners, so a
@@ -417,25 +431,33 @@ those documents implement.
 - After a correct password, a user with a confirmed factor receives a session that is not yet
   second-factor-verified. Such a session may call only the second-factor step (`POST /auth/login/mfa`) and
   logout until `mfa_verified_at` is set.
-- A code must not be accepted twice inside its validity window. The schema as drafted has no column that
-  remembers the last accepted time step; adding one is recommended (see section 20.2).
+- A code is not accepted twice. The row remembers the last accepted time step (`last_used_step`), and only a later
+  step counts. Codes of the step before and after the present one are accepted too.
+- Ten wrong codes in a row, recovery codes included, end every session that waits for the second factor, and the user
+  gets an email. The count is in PostgreSQL. A correct password or a password reset does not forgive it.
 - Recovery codes are generated by a separate call (`POST /auth/mfa/recovery-codes`) that is possible only
   after the factor has been confirmed; the console makes this call as the last step of enrolment. The codes
   are shown once, stored only as hashes (`user_recovery_codes`) and are single-use. Regenerating codes
-  invalidates the previous set. The response is never stored for idempotent replay (section 9.4).
+  invalidates the previous set. The response is never stored for idempotent replay (section 9.4). There are ten codes
+  of 80 bits each.
 - The enrolment response contains the TOTP secret and is therefore never stored for idempotent replay
   (section 9.4).
 
 **Recovery**
 
 - Email verification and password reset use single-use tokens stored as hashes (`email_tokens`, purposes
-  `verify_email` and `reset_password`) with a short expiry. Using a token marks it used; requesting a new
-  one invalidates older tokens of the same purpose.
+  `verify_email` and `reset_password`) with a short expiry: 24 hours and 1 hour. Using a token marks it used;
+  requesting a new one invalidates older tokens of the same purpose.
+- Verifying an address needs the token and the password of the registration. Somebody who registers with a foreign
+  address therefore gets no account when the owner of the address opens the link.
+- A reset of an account whose address was never verified also verifies the address, removes a second factor and
+  revokes the API keys of the account: whoever made them did not own the address.
 - A password reset does not remove the second factor. A user with TOTP enabled must still present a code or
   a recovery code after resetting the password.
 - A user who has lost both the authenticator and the recovery codes needs a support procedure with identity
-  checks. That procedure is not designed yet and is a social-engineering target; it must be written, and
-  audited when used, before TOTP is offered (section 20.2).
+  checks. That procedure is not written, and Core has no function for it: neither the Admin API nor the operator
+  command line can remove the second factor of a customer. It is a social-engineering target; it must be written, and
+  audited when used, before TOTP is offered to customers (section 20.2, item 4).
 - Whether an unverified email address may use the product is a system setting
   (`email_verification_required`, ADR-32). No email provider exists yet (OD-12); development uses a local
   mail catcher.
@@ -445,13 +467,44 @@ those documents implement.
 - Login, second-factor, registration, verification-resend and forgot-password endpoints are throttled per
   account and per client IP. Counters live in Valkey with a conservative in-process fallback when Valkey is
   unavailable. Throttling uses increasing delays rather than permanent lock-out, so an attacker cannot lock
-  a victim out indefinitely.
+  a victim out indefinitely. The table below has the numbers.
 - Failed attempts are recorded in `security_events` (`login_failed`, `mfa_failed`).
 - Registration, login, forgot-password and resend return the same response whether or not the email exists,
   and the server performs comparable work in both cases (for example a dummy argon2id computation) so that
-  timing does not reveal it.
+  timing does not reveal it. A login gives one answer for an unknown address, a wrong password, a suspended account
+  and an address that is not verified. Forgot-password and resend do not touch the database before they answer: the
+  work goes to the queue for email.
 - The client IP is taken from proxy headers only when the connection comes from a configured trusted proxy
   address; otherwise the socket address is used. A spoofed forwarding header must not bypass a per-IP limit.
+
+| Attempts at | Free, then the longest wait: per account | Per network |
+|---|---|---|
+| Login | 5, then up to 60 s | 50, then up to 15 min |
+| Second factor, and the password asked again | 5, then up to 1 h | 50, then up to 15 min |
+| Registration; an email requested | 3, then up to 15 min | 20, then up to 15 min |
+| A token from an email | No count | 20, then up to 15 min |
+
+The first wait is 1 second and doubles. A network is an IPv4 address or an IPv6 /64; an IPv6 /48 has a second count
+with four times the allowance. A refused attempt is not counted, so nobody makes a wait longer by knocking. A right
+attempt is given back to its network, up to 20 for one account and one per minute after that, and the count of a
+network goes down with time, so that one busy office address is not shut out for good. Without Valkey each process
+counts by itself and allows half. The counters hold keyed hashes, not addresses.
+
+**Phase 3 status.** Section 4.1 is built, with the exceptions that it names. The management API is
+`apps/core/internal/management`, the accounts are in `apps/core/internal/identity`. Tests with PostgreSQL and Valkey
+are next to the code; among others they compare the answers for known and unknown addresses, and they run resets,
+logins and codes at the same time. They show that the answers are the same. For the timing there is one unit test: the
+password check for an unknown account costs what it costs for a known one, within a factor of two. The test
+compares measured times, so the load of the machine matters: in the final runs of 2026-12-24 it passed in `make test` and
+failed in `make test-integration` (93 ms against 192 ms). Nobody has measured the timing over a network as an attacker
+would. What is left:
+
+- No list of breached passwords, no browser-side headers, no customer pages, no support procedure (above).
+- Whoever knows an address can end the link of somebody who is signing up with it. The owner gets in with a reset.
+- An account that was never verified is never deleted (section 12.3).
+- With `email_verification_required` off, notices about API keys go to an address that nobody has verified.
+- Emails wait in the memory of `core-api`. When the process ends it has five seconds for those that wait; the rest are
+  lost, and the user asks again. The same holds for an email that failed three times, which raises an alert.
 
 ### 4.2 Staff (ADR-31)
 
@@ -462,18 +515,44 @@ session.
 |---|---|
 | Separate storage | `staff_users`, `staff_recovery_codes`, `staff_sessions`. A customer row can never become a staff row. |
 | Separate listener | The admin API and the staff console are served by `bdrouter admin` on its own listener, which the public reverse proxy does not route by default (section 8.4). |
-| Separate cookie | A distinct cookie name, issued only by the admin listener; `SameSite=Strict` is recommended for staff. |
+| Separate cookie | A distinct cookie name, issued only by the admin listener, with `SameSite=Strict`. |
 | Mandatory TOTP | A staff user without a confirmed factor (`totp_confirmed_at`) can do nothing except enrol. The secret is stored encrypted (`totp_secret_encrypted`). |
 | Bootstrap | The first staff user is created with the operator command line (`bdrouter staff create`) by someone with access to the deployment. There is no sign-up and no default account or default password. |
 | Fixed roles | `owner`, `finance`, `support`, `catalog`, `readonly`; the permission matrix is in section 5.4. Roles are not editable at run time in v1. |
-| Short sessions | Shorter idle and absolute limits than customer sessions (proposed defaults in section 20.2); rotation at login and after the second factor. |
-| No self-service recovery (proposed) | Staff do not use the public email reset flow. A staff password or second factor is reset by a user with the `owner` role or through the operator command line, and the reset is audited. The architecture does not fix this path yet (section 20.2). |
+| Short sessions | 30 minutes idle, 12 hours absolute, and 10 minutes for a session that waits for the second factor; rotation at login and after the second factor. |
+| No self-service recovery | Staff do not use the public email reset flow. A staff password or second factor is reset on the operator command line only, and the reset is audited. The Admin API cannot reset either, also not for the `owner` role. |
+| Fresh role | The role and the status are read from PostgreSQL on every request, and read again under a lock in the transaction of every write. A staff user who is disabled or gets another role loses all sessions. |
+| Last owner | The last active `owner` cannot be disabled or given another role. |
 | No impersonation | Staff cannot act as a customer in v1. |
 | Dual control | Financially sensitive actions create an approval request that a second staff user must decide (section 5.5). |
+| Wrong second factors | Ten wrong codes in a row end the sessions that wait for the factor and raise an alert. From 50 on no code is accepted until the operator resets the account. |
 | Logging | Staff logins are recorded in `security_events` (`staff_login`); every admin write is recorded in `audit_logs`. |
 
 A phishing-resistant second factor (WebAuthn / passkeys) for staff is recommended as a later improvement; it
 is not part of v1.
+
+**Phase 3 status.** Section 4.2 is built (`apps/core/internal/staff`, `apps/core/internal/admin`, `apps/admin`).
+`TestEveryRoleOnEveryEndpointWithRealSessions` calls every endpoint with every role. What is left:
+
+- **The separation ends at the database.** The customer processes and the staff processes use the same database role,
+  so a flaw that runs SQL in a customer process can write a staff account (section 9.1).
+- The staff login has no device cookie. Whoever reaches the staff listener and knows an address can keep that staff
+  user waiting with wrong passwords. This is one more reason for keeping the listener off the internet (section 8.4).
+- The person who creates a staff account in the Admin API sees its first password (section 5.5 says what follows).
+
+**Rules for operators: accounts of staff.** The commands run where the deployment is, with the database credential
+and no other secret. Only `rotate-totp-keys` needs the TOTP keys too (section 10.5).
+
+| Situation | What to do |
+|---|---|
+| First account | `bdrouter staff create`. The password is on standard output, once. The user enrols the second factor at the first login |
+| Password lost or known to others | `bdrouter staff reset-password`. It ends all sessions. The second factor stays |
+| **Authenticator lost**, or the factor is locked (lost recovery codes alone need no operator: the user makes new ones while logged in) | Check who is asking, face to face or by a call to a known number, never by a message alone. Then `bdrouter staff reset-totp`. It removes the factor and the recovery codes, ends all sessions **and sets a new password**, so that a known password alone cannot enrol a new factor. Hand the password over in person or by another channel than the request |
+| Only owner locked out | The same command. Access to the deployment is therefore as strong as the `owner` role; section 16.2 applies when it is lost |
+
+The commands write audit rows with the actor `system`: the rows say what was done, not who typed it. They raise **no
+alert**. Keep a record of who ran them, and look for `staff_user.password_reset` and `staff_user.totp_reset` in the
+daily review. After a reset a wait for wrong codes can still last up to one hour, because its counter is in Valkey.
 
 ### 4.3 API keys
 
@@ -492,22 +571,18 @@ bdr_live_<key_prefix>_<secret><checksum>
 
 A BDRouter key must never begin with `sk-bf-`, the prefix Bifrost uses for its own virtual keys (BF-30,
 Verified (tag)). The character set of the prefix, secret and checksum must not contain the underscore that
-separates the parts. The exact encoding was left open for Phase 3 (section 20.2, item 13).
+separates the parts.
 
-**Phase 1 status.** The development seed issues a key, so Phase 1 had to choose an encoding
-(`apps/core/internal/apikeys`): the prefix is 12 random characters from `A`–`Z` and `2`–`7`; the secret is 32
-random bytes in base 62 (digits `0-9a-zA-Z`), padded to 43 characters; the checksum is the CRC-32 (IEEE) of
-everything before it, 6 characters in base 62. `secret_hash` covers the 43 secret characters. No customer key
-exists, so Phase 3 can still change this.
+**Encoding.** Phase 1 chose it and Phase 3 kept it (`apps/core/internal/apikeys`): the prefix is 12 random characters
+from `A`–`Z` and `2`–`7`; the secret is 32 random bytes in base 62 (digits `0-9a-zA-Z`), padded to 43 characters; the
+checksum is the CRC-32 (IEEE) of everything before it, 6 characters in base 62. `secret_hash` covers the 43 secret
+characters. No customer has a key, so the encoding can still change.
 
-Core verifies a key against PostgreSQL with a constant-time comparison. There is no cache, no per-IP limiter and
-no rate limit yet. Every key that Core does not accept gets 401 `invalid_api_key`, also one that lacks the scope,
-belongs to a suspended organization or carries a model or address restriction, because Phase 1 cannot check those
-restrictions. The separate 403 answers of step 5 below arrive with Phase 3.
-
-**Phase 2 status.** The wallet part of step 5 exists, without a cache: after the key is accepted, and before the body
-is read, Core reads the wallet from PostgreSQL. An inactive wallet gets 403 `wallet_inactive`, and an active one with
-nothing available gets 402 `insufficient_balance`. The look can only refuse; the reserve statement still decides.
+**Phase 3 status.** The whole path below is built, with the cache, the limiter before it and the separate answers of
+step 5. An organization can have 100 active keys. The gate is tested in `internal/apikeys` with PostgreSQL and Valkey
+(`TestRefusedKeysLookTheSame`, `TestAForgedCacheEntryIsReadAgain`, `TestARefusalOfTheAccountEndsSoon`,
+`TestWithoutValkey`, `TestPepperRotation`), and the revocation through the whole of Core in `cmd/bdrouter`
+(`TestARevokedKeyStopsAtOnce`, `TestARevokedKeyStopsWithinTheLifetimeOfTheCache`).
 
 **Storage.** The database stores `key_prefix`, `secret_hash` (HMAC-SHA-256 of the secret under a server-side
 pepper), `pepper_version` and `last4`. The plaintext secret is never stored: not in the table, not in an
@@ -538,10 +613,13 @@ sequenceDiagram
   E-->>C: Continue, or 401, 402 or 403
 ```
 
-1. A pre-authentication limiter per client IP bounds the rate of unauthenticated attempts.
+1. A pre-authentication limiter per client IP bounds the rate of unauthenticated attempts: 600 failed ones per minute,
+   counted in each process. Only a request without a valid key counts. A key that this process has accepted before
+   still passes from an address that is refused; a valid key that the process has not seen yet gets 429 with the rest.
 2. The key format and checksum are checked in memory. Garbage is rejected with no I/O.
 3. The key is looked up by `key_prefix` in the sealed authentication cache; on a miss, in PostgreSQL.
-4. Core recomputes the HMAC of the presented secret and compares it with `secret_hash` in constant time.
+4. Core recomputes the HMAC of the presented secret and compares it with `secret_hash` in constant time. For an
+   unknown prefix it does the same work with a dummy hash.
 5. Policy checks: key status, expiry, scope, IP allow-list (`allowed_ips`), organization status (suspended,
    or blocked for a non-positive available balance). Outcomes: 401 `invalid_api_key` for a revoked or
    expired key; 403 `permission_denied` for a missing scope or an address outside `allowed_ips`; 403
@@ -562,38 +640,37 @@ key), bound to the `key_prefix` it belongs to.
 
 - An entry whose MAC does not verify is treated as a miss and re-read from PostgreSQL.
 - The sealed payload carries its own issue time. Core rejects any entry older than the maximum age (30
-  seconds or less) regardless of the lifetime Valkey reports, so a copied entry cannot be replayed after a
+  seconds) regardless of the lifetime Valkey reports, so a copied entry cannot be replayed after a
   revocation for longer than that.
+- A cached refusal because of the organization or its wallet is believed for 2 seconds only. A customer who has just
+  received balance, or was reactivated, does not wait 30 seconds.
+- An unknown prefix is not cached. A forged entry raises the alert `cache_forged`.
 - The entry holds what is needed to authenticate and authorise without a database read (key id,
   organization id, secret hash, status, expiry, scopes, limits, organization status, the balance-block flag
   and the wallet status). It never holds the plaintext key.
 - Someone with write access to Valkey can therefore cause cache misses, but cannot authenticate as another
   tenant, revive a revoked key beyond the maximum age, or change a key's organization.
 
-Illustrative shape of a sealed entry (field names are not final):
-
-```json
-{
-  "v": 1,
-  "issued_at": "<timestamp>",
-  "payload": "<serialised key record>",
-  "mac": "<MAC over version, key_prefix, issued_at and payload>"
-}
-```
+The MAC covers the version of the format, the `key_prefix`, the issue time and the payload.
 
 **Revocation and rotation**
 
 - Revoking a key sets its status and deletes the cache entry. If the delete is lost (Valkey unreachable),
   the key stops working when the entry reaches its maximum age. The worst-case revocation latency is
-  therefore the cache maximum age, 30 seconds or less, and this figure is documented to customers.
-  Organization suspension propagates the same way.
+  therefore the cache maximum age, 30 seconds, and this figure is documented to customers. The same bound covers the
+  rare case that a request reads the row just before the revocation and caches it just after. A delete that is lost
+  raises the alert `not_invalidated`. A suspension of the organization deletes no entry: it takes effect within the
+  same 30 seconds.
 - Rotating a key (`POST /orgs/{org_id}/api-keys/{key_id}/rotate`) issues a new secret, shown once. The
-  response is never stored for idempotent replay (section 9.4). Whether the old secret keeps working for a
-  short overlap is an open point ([API_SPECIFICATION.md](./API_SPECIFICATION.md), API-Q9; section 20.2,
-  item 14). The current proposal is a new key record with a new prefix and immediate revocation of the old
-  key; from a security point of view any overlap must be short and explicit.
+  response is never stored for idempotent replay (section 9.4). It makes a new key
+  record with a new prefix and revokes the old key at once; there is no overlap. This is a working default, awaiting
+  the owner ([API_SPECIFICATION.md](./API_SPECIFICATION.md), API-Q9; section 20.2, item 14). A customer who wants an
+  overlap creates a second key, changes over and revokes the first.
 - Keys can expire (`expires_at`) and can be restricted by scope (`inference`, `models.read`), model
   (`allowed_models`), source address (`allowed_ips`) and rate (`rpm_limit`, `tpm_limit`).
+- The owner gets an email about a new or rotated key. It has the name and the public prefix, never the secret.
+- A key belongs to the organization. **Disabling a user does not stop the keys.** Whoever wants to stop the spending
+  suspends the organization (section 13.4).
 
 **Pepper rotation.** An HMAC cannot be recomputed without the plaintext secret, so rotating the pepper is a
 dual-verify window rather than a batch job:
@@ -605,13 +682,30 @@ dual-verify window rather than a batch job:
    the old pepper is removed.
 4. If the pepper is believed compromised, the window is shortened to the minimum the owner accepts.
 
+**Phase 3 status.** Steps 1 and 2 are built. Step 3 is work by hand: no command lists, expires or announces the keys
+that are left.
+
+**Rules for operators: pepper rotation.** `N` is the new version.
+
+1. Give `core-edge` and `core-api` the new `API_KEY_PEPPER`, `API_KEY_PEPPER_VERSION=N` and the old value as
+   `API_KEY_PEPPER_PREVIOUS`. Replace all processes of both kinds together. A process knows the versions `N` and `N-1`
+   only, so one that still runs with the old configuration answers 401 to every key that a new process has created or
+   re-hashed.
+2. For the same reason never go back to the lower version. To undo the change, go forward to a version `N+1` whose
+   current value is the pepper that you want, and only after step 4: a key that is still at `N-1` is lost then.
+3. Wait. Only a key that is used moves to version `N`.
+4. Before you remove `API_KEY_PEPPER_PREVIOUS`, look for what is left:
+   `SELECT org_id, key_prefix, last_used_at FROM api_keys WHERE status = 'active' AND pepper_version < N;`
+   After the removal these keys get 401, and the customer sees no reason. Tell the owners first and revoke the keys.
+5. Do not begin another rotation before this one is finished, for the same reason.
+
 **Handling rules**
 
 - Only `key_prefix` is ever logged. The `Authorization` header is redacted at the reverse proxy and in
   Core's logger; keys must not appear in panics, traces or error reports.
 - Because the format is machine-recognisable, registering it with code-hosting secret-scanning programmes
   is a launch task, together with a documented path for "this key was found in public" (revoke, notify the
-  organization owner, record a security event).
+  organization owner, record a security event). Neither exists yet.
 
 ---
 
@@ -643,7 +737,9 @@ rules are:
    request id) as log metadata; never an email address or a name. Platform-initiated calls carry a purpose
    marker instead (section 6.5).
 8. **Isolation is tested.** Every management endpoint has a negative test that calls it with a valid session
-   for a different organization.
+   for a different organization. Phase 3 status: the router checks the membership for every path with an organization,
+   and `TestNoOrganizationPathServesAnotherUser` (`apps/core/internal/management`) takes the paths from the route
+   table, so a new endpoint cannot be forgotten.
 
 In v1 only personal organizations exist, each with one member whose role is `owner`. The membership table
 exists so that team organizations and further roles (admin, developer, billing, viewer) can be added later;
@@ -669,8 +765,19 @@ spend limits are not part of v1 (section 6.8 explains the residual risk).
 
 A customer session may act only on organizations of which the user is a member. Actions that reveal or
 create a secret (creating or rotating an API key, enrolling TOTP, regenerating recovery codes) and actions
-that weaken the account (removing TOTP, changing the password) should require a recently verified session;
-the exact re-authentication rule is defined with the endpoints in Phase 3.
+that weaken the account (removing TOTP, changing the password) need more than the session.
+
+**Phase 3 status.** These actions ask for the password again: creating or rotating a key, a change that lets a key do
+more, enrolling or removing TOTP, new recovery codes and a new password. For keys, for the removal of TOTP and for new
+recovery codes, a user with a second factor also gives a code when the last one is older than 10 minutes. A new password
+needs the old one only. For keys a recovery code is not accepted. Revoking a key and a change that
+only takes something away need the session alone, so that a customer can act fast. A user can make 60 changes per
+minute; deletions do not count.
+
+Two things follow for a stolen session: it can read, change the settings of the organization and revoke keys, but it
+cannot issue a key without the password.
+And **a password reset does not revoke API keys** of a verified account. The email about the reset lists the active
+keys, so that the owner can revoke those that are not theirs.
 
 ### 5.4 Staff permission matrix
 
@@ -693,6 +800,12 @@ decide one created by someone else.
 The approver must differ from the requester except in single-operator mode (section 5.5). The matrix is
 enforced in the admin API handlers and tested per role; a refused action is recorded as `permission_denied`
 in `security_events`.
+
+**Phase 3 status.** The endpoints for staff, organizations, users, limits, wallets and ledger (view), requests,
+approvals and the audit log exist, and each checks its permission before the handler runs. A test compares the
+permissions with the contract (`TestTheMatrixIsEnforcedCellByCell`). Catalog, prices, top-ups, reconciliation and
+settings have no endpoint yet, so those rows are requirements. Users follow the row for organizations: all roles view
+them, `owner` and `support` disable them.
 
 ### 5.5 Maker-checker and single-operator mode
 
@@ -753,7 +866,8 @@ Rules:
 approval is allowed only while exactly one active staff user exists, and only under a per-day amount cap
 (`system_settings.single_operator_daily_cap_micros`). It never applies to a price or FX change beyond the
 guard-rail percentage. Both limits are `system_settings` values that the `owner` role changes with
-immediate effect and without an approval request (section 5.4). While single-operator mode applies, the one
+immediate effect and without an approval request (section 5.4). No API changes a setting yet; until Phase 4 only the
+role that owns the schema can write one. While single-operator mode applies, the one
 operator can therefore widen the guard-rail percentage or the daily cap before approving their own request.
 In v1 every change of either setting is audited, is listed in the daily review and raises an alert
 (section 14.3). A stronger control, in which such a change must itself wait for a second staff user, is an
@@ -762,12 +876,46 @@ daily review list, together with the reviews of customer top-up claims. This is 
 weaker protection against insider error and misuse; when it ends is an owner decision (OD-17). The risk is
 recorded as SR-13 in section 17.
 
+**Phase 3 status.** The mechanism is built (`apps/core/internal/approvals`), and one kind uses it: `org_limit_change`.
+No request with an amount can be made yet. These rules are in force:
+
+| Rule | Detail |
+|---|---|
+| The requester never approves or rejects | Withdrawing one's own request is possible |
+| Approving alone | Only while exactly one staff user is active, and not before one week after another one was disabled in the Admin API. The approval is marked `single_operator` |
+| Cap when alone | `single_operator_daily_cap_micros` per currency and day (UTC). It is 0 as delivered, so nothing with an amount can be approved alone. A limit change has no amount, so the cap does not bound it |
+| New accounts do not count as a second person | An approval is refused while the requester or the approver is an account that was created, enabled, disabled or given a role in the Admin API within the last week. Such an account can still request, reject and cancel, because nothing changes by it. Accounts made on the command line take part at once |
+| Expiry | An undecided request expires after 168 hours (`approval_lifetime_hours`) |
+| The change must still fit | If the limits changed after the request was made, the approval is refused with 409 and the request stays pending |
+| Decided is decided | A trigger refuses every change of a decided request, and every change of what was requested, for every role |
+
+What these rules do not prevent, stated plainly:
+
+- **One person can still be both.** An `owner` who creates a second account, knows its first password and waits a week
+  can approve with it. Every creation, enabling and change of a role is in the audit log and raises the alert
+  `access_changed`; somebody has to look at it.
+- Whoever has access to the deployment can create a second account on the command line, and it counts at once, without
+  an alert.
+- An `owner` who disables everybody else can approve alone after a week.
+- The daily review list is `GET /admin/v1/approvals?single_operator=true`. Nobody is reminded to read it, and it does
+  not name approvals between two accounts of one person. The review by hand is therefore also about
+  `staff_user.created` and `staff_user.updated`.
+
+The tests are next to the code. They include decisions at the same time (`TestOneOfManyDecisionsCounts`,
+`TestTheCapHoldsForDecisionsAtTheSameTime`, `TestTwoOwnersCannotDisableEachOther`).
+
 ### 5.6 Staff access to tenant data
 
 Staff can view organizations, wallets, ledger entries, requests and usage according to the matrix. They
 cannot see prompt or completion content, because none is stored (ADR-25), and cannot obtain a customer's API
-key or session. Recording staff reads of an individual organization's data in the audit log, in addition to
-writes, is recommended; the volume trade-off is to be settled in Phase 3 (section 20.2).
+key or session.
+
+**Phase 3 status.** Staff reads are in the audit log: the view of an organization, its limits, a user, a wallet, its
+ledger and a request, and the search for users and organizations. The row and the answer belong together: without the
+row nothing is shown (`TestWithoutItsAuditRowNothingIsShown`). For a search the names of the filters are recorded and
+not their values, because a value can be an email address. A list of wallets or requests is recorded when a filter
+names an organization, an API key or an attempt; **a list without such a filter is not recorded**, although it shows
+rows of several organizations. Neither is the reading of the audit log, of approvals or of staff accounts.
 
 ---
 
@@ -795,8 +943,11 @@ is specified in [ARCHITECTURE.md](./ARCHITECTURE.md); the public contract is in
 
 Requests rejected before a hold exists (400, 401, 402, 403, 404, 413, 429, and 503 for drain mode,
 unavailable pricing or an unavailable model) store nothing per request; they are to be counted in
-`request_rejections_hourly`, and security-relevant ones recorded in `security_events`. Neither table exists yet.
-Of the steps above, the rate and concurrency limits, the per-IP limiter and the drain-mode check do not exist either.
+`request_rejections_hourly`, and security-relevant ones recorded in `security_events`. Phase 3 status: every step above
+exists except the drain-mode check and the check of the age of the exchange rate (no maximum age is chosen yet).
+`security_events` gets one row for a burst of refused keys (section 14.2); `request_rejections_hourly` does not exist
+yet, so a single refusal leaves only metrics. The per-IP limiter, the key checks and the limits on requests come before
+the body is read; the limit on tokens comes after pricing and before the hold.
 
 ### 6.2 Positive allow-list for the request body (ADR-13)
 
@@ -979,15 +1130,17 @@ the status, the error code and the headers. It uses the pinned gateway and the m
 | Limit | Where enforced | Notes |
 |---|---|---|
 | Request body size | Reverse proxy and Core; Bifrost's `client.max_request_body_size_mb` set to match | 413 `request_too_large`. Phase 1 value: 10 MiB in Core and in Bifrost |
-| Number of messages and content parts | Not limited yet | **Open.** A body of 9 MB with three million empty messages is refused in under a second, but takes about 750 MB of memory first. A limit is proposed (P1-09); it is needed before customers have keys |
+| Number of messages and content parts | Core, while it reads the body | Exists: 2,048 messages, as many content parts in all messages together, and 64 names in one JSON object. Working defaults, awaiting the owner (P1-09) |
 | Header size, header read time, body read time | Core's HTTP server: 32 KiB, 10 s and 60 s | Exists. Protects against slow-request attacks |
 | Slow consumer of a stream | Core: 30 s for each piece of up to 64 KiB, and at most 4 MiB waiting for the customer | Exists. A reader that stops reading is treated as a customer disconnect (ADR-16). Core reads from the gateway at its own pace, so a slow reader cannot stretch a call into Core's time limit and avoid the charge |
-| Memory of slow streams, parallel streams of one customer | Not limited yet | **Open.** One slow stream can take about 8 MiB (4 waiting and 4 being written), and nothing limits how many streams a customer opens (section 20.2, item 25) |
+| Memory of slow streams, parallel streams of one customer | Core: the concurrency limit of the organization | Bounded per organization, **not per process.** One slow stream can take about 8 MiB (4 waiting and 4 being written), and an organization has at most 20 streams. Many organizations together have no common limit (section 20.2, item 25) |
 | Size of a gateway response read by Core | Core: 8 MiB for an answer, and for one event of a stream | Exists; far above the size of an ordinary answer within the platform cap of 32,768 tokens |
-| Unauthenticated attempts per IP | Core, in process, before any cache or database lookup | Not built. Cheap by design; together with the key checksum it rejects garbage with no I/O |
-| Requests per minute per key and per organization | Core, Valkey atomic scripts | Not built. 429 with `retry-after` |
-| Tokens per minute | Core, on estimated tokens | Not built. 429 |
-| Concurrent requests per organization | Core, Valkey leases with expiry refreshed by the owning request | Not built. A crashed process cannot leak slots forever |
+| Unauthenticated attempts per IP | Core, in process, before any cache or database lookup | Exists: 600 failures per minute and process (section 4.3). Cheap by design; together with the key checksum it rejects garbage with no I/O |
+| Requests per minute per key and per organization | Core, Valkey atomic scripts | Exists: 300 per organization, and what the owner sets on a key. 429 with `retry-after` |
+| Tokens per minute | Core, on estimated tokens | Exists: 1,000,000 per organization, counted as the estimate of the input plus the output cap. 429 |
+| Concurrent requests per organization | Core, Valkey leases of 60 s, refreshed every 20 s by the owning request | Exists: 20. A crashed process cannot leak slots forever |
+| Changes in the management API | Core, in process | Exists: 60 per user and minute, deletions free |
+| Attempts at logins, codes and emails | Core, Valkey | Exists (section 4.1) |
 | Output tokens | Section 6.3 | Hard cap |
 | Request duration and stream idle time | Bifrost first, Core as a backstop | See the hierarchy below |
 | Reservation lifetime | PostgreSQL clock | Longer than any request can live |
@@ -1014,9 +1167,17 @@ for 90 s after its first event. Rule 8 of the configuration lint computes the lo
 the retries and the keys, and refuses a template that exceeds 300 s, or whose idle timeout is not below Core's. It does
 not see a smaller `max_request_duration` in the database, nor the time that a request waits in the gateway's queue.
 
-When Valkey is unavailable, Core falls back to a conservative in-process limiter (not built; Core does not use Valkey
-yet). Money safety never depends
+When Valkey is unavailable, Core falls back to a conservative in-process limiter. Money safety never depends
 on Valkey: the wallet hold is taken in PostgreSQL.
+
+**Phase 3 status.** The limits are built (`apps/core/internal/ratelimit`), and all their numbers are working defaults,
+awaiting the owner. `TestTwoProcessesShareTheLimits`, `TestTheSlotOfACrashedProcessComesBack` and
+`TestLimitsWithoutValkey` run against a real Valkey. No load test has been made. The limits are not exact:
+
+- Without Valkey each process allows half of a limit and knows nothing of the others. With several `core-edge`
+  processes the sum can exceed the limit.
+- While Valkey goes away or comes back, up to one and a half times the concurrency limit can run for a short time.
+- Valkey may remove a counter when its memory is full. The limit then begins anew.
 
 ### 6.8 Cost-amplification and abuse controls
 
@@ -1147,8 +1308,8 @@ Rules:
   (ADR-20).
 - Only `core-worker` holds the credential. `core-edge`, `core-api` and `core-admin` do not. Phase 2 status:
   `bdrouter edge` refuses to start when it is given the credential, and `bdrouter worker` refuses to start without it.
-  A test of the repository checks that Compose gives it to `bifrost` and `core` only. The `core` container of the
-  development environment runs `serve`, which holds everything.
+  A test of the repository checks that Compose gives it to `bifrost`, `core` and `core-worker` only. The `core` container
+  of the development environment runs `serve`, which holds everything.
 - The worker logs in once with `POST /api/session/login` and reuses the session cookie, logging in again on
   a 401. HTTP Basic is not used on hot paths because it runs a bcrypt comparison on every request (BF-69,
   Verified (tag)).
@@ -1507,12 +1668,13 @@ separation, whatever technology provides it.
 |---|---|---|---|
 | `app-net` | Traffic from the reverse proxy to the applications | `core`, `web`, `admin`, `mailpit` | Reverse proxy, `core-edge`, `core-api`, `web`. `core-admin` and the `admin` console sit behind the separate staff listener, not behind the public proxy |
 | `gw-net` | Core to gateway | `core`, `bifrost`, `mock-upstream` | `core-edge`, `core-worker`, `bifrost` |
-| `db-net` | Core to PostgreSQL | `core`, `postgres`, one-shot `postgres-init`, `migrate` and `seed` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `postgres` |
+| `db-net` | Core to PostgreSQL | `core`, `postgres`, one-shot `postgres-init`, `migrate`, `seed` and `staff` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `postgres` |
 | `gw-db-net` | Gateway to PostgreSQL | `bifrost`, `postgres` | `bifrost`, `postgres` |
-| `cache-net` | Access to Valkey | `core`, `valkey` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `valkey` |
+| `cache-net` | Access to Valkey | `core`, `valkey` | `core-edge`, `core-api`, `core-admin`, `valkey` |
 
 In development a single `core` container runs `bdrouter serve` and therefore sits on every network except
-`gw-db-net`; that is acceptable for development only.
+`gw-db-net`; that is acceptable for development only. The Compose profile `split` starts the four processes apart from
+each other, with the members of the last column. It has no reverse proxy, so `core-admin` is on `app-net` there.
 
 ```mermaid
 flowchart LR
@@ -1530,7 +1692,6 @@ flowchart LR
   EDGE -->|"cache-net"| VALKEY[("valkey")]
   API -->|"cache-net"| VALKEY
   ADMIN -->|"cache-net"| VALKEY
-  WORKER -->|"cache-net"| VALKEY
   BIFROST -->|"restricted egress"| PROVIDERS["AI provider hosts"]
 ```
 
@@ -1557,7 +1718,9 @@ the isolation on a throwaway stack, and so does a CI job (section 15.3).
 **Why the gateway has a database network of its own.** Bifrost listens on every interface of its container
 (section 7.11). On a shared `db-net`, `core-api` and `core-admin` would have a route to the gateway, against
 invariants 1 and 4. Since Phase 2 Bifrost and PostgreSQL meet on `gw-db-net`, and `make dev-check` tests that a service
-on `db-net` alone cannot reach the gateway, by name or by address. This is the development layout; no deployment
+on `db-net` alone cannot reach the gateway, by name or by address. Since Phase 3 it also starts the split processes and
+tests that `core-api` and `core-admin` cannot reach the gateway, that `core-worker` cannot find Valkey, and that each
+secret is only where the table of section 10.3 has it. This is the development layout; no deployment
 exists, and every deployment has to keep the separation (section 20.2, item 20).
 
 ### 8.2 The Core–Bifrost link
@@ -1592,13 +1755,14 @@ Outbound access is denied by default and opened per component.
 |---|---|---|
 | `bifrost` | The API hosts of the configured AI providers; the internal datasheet mirror, only if one is ever needed (the datasheets are mounted as files, section 7.6); PostgreSQL | The vendor datasheet host, the announcements feed host, and every other destination |
 | `core-edge` | `bifrost`, PostgreSQL, Valkey | Any internet destination |
-| `core-api` | PostgreSQL, Valkey; later the selected payment gateway's API | `bifrost` |
+| `core-api` | PostgreSQL, Valkey, the mail server; later the selected payment gateway's API | `bifrost` |
 | `core-admin` | PostgreSQL, Valkey | `bifrost` (see 8.1), any internet destination |
-| `core-worker` | `bifrost`, PostgreSQL, Valkey; later the payment gateway, if polling runs here | Everything else |
+| `core-worker` | `bifrost`, PostgreSQL, the place outside for the audit chain head (section 14.1); later the payment gateway, if polling runs here | Everything else, Valkey included |
 | `web`, `admin` | None | Everything |
 
-The mail provider (later) is an allowed destination only for the Core process that sends mail; which process
-that is, is fixed when the mail adapter is built (section 10.3).
+Only `core-api` sends mail. In development its destination is the mail catcher; the real provider is open (OD-12).
+The mail client has neither TLS nor a login yet, so it must not be pointed at a server outside the private network.
+These rules are not enforced in development: `app-net` has access to the internet.
 
 The gateway's egress allow-list is a security control twice over. It bounds what a server-side fetch could
 reach (section 6.4). It also limits the damage of a provider entry created or altered through the admin
@@ -1621,13 +1785,15 @@ The internal endpoints `/healthz`, `/readyz` and `/metrics` are never routed pub
 - A reverse proxy terminates TLS in front of `core-edge` and `core-api`. No product is chosen. Requirements:
   TLS 1.2 as the minimum and TLS 1.3 preferred, modern cipher suites, and HTTP Strict Transport Security
   once a real domain exists.
-- Core trusts client-address headers only from configured proxy addresses. In a production configuration
-  Core should refuse to start without that list, because both IP allow-lists on keys and per-IP limits
-  depend on it.
+- Core trusts client-address headers only from configured proxy addresses (`TRUSTED_PROXIES`). Outside development
+  `edge`, `api` and `admin` refuse to start without that list, because both IP allow-lists on keys and per-IP limits
+  depend on it. The value `none` says that there is no proxy. With a wrong list every customer can share one address,
+  and one of them can use up the attempts of all.
 - The reverse proxy must not log the `Authorization` header, cookies or request bodies.
 - Payment webhooks (later) need a public HTTPS origin; none exists today.
 - All hostnames and origins are configuration (`PUBLIC_INFERENCE_BASE_URL`, `CONSOLE_BASE_URL`,
-  `MANAGEMENT_API_BASE_URL`, `ADMIN_BASE_URL`); nothing is hard-coded.
+  `MANAGEMENT_API_BASE_URL`, `ADMIN_BASE_URL`); nothing is hard-coded. Outside development the two console origins
+  must be `https`.
 
 ### 8.6 Development environment
 
@@ -1661,7 +1827,7 @@ One PostgreSQL server (version 16 or newer) holds two databases with separate ro
 | Role | Database | Used by | Privileges | Must not have |
 |---|---|---|---|---|
 | `bdrouter_owner` | `bdrouter` | `bdrouter migrate` only | Owns all objects; runs forward-only migrations | Use by any long-running process |
-| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`, `core-admin`, `core-worker` | Data access needed at run time; may execute the two maintenance functions proposed in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 | DDL; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
+| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`, `core-admin`, `core-worker` | Data access needed at run time; may execute the maintenance functions of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 (one exists: `delete_expired_security_events`) | DDL; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
 | `bdrouter_ro` | `bdrouter` | Reporting and support read-only tools | `SELECT` | Any write; reading secret-bearing columns (recommended, see 9.4) |
 | `bifrost` | `bifrost` | The `bifrost` container | Owns database `bifrost`; Bifrost runs its own migrations there | Any right on database `bdrouter` |
 
@@ -1702,8 +1868,26 @@ organization, change its status or delete it. Since Phase 2 the same holds for `
 organization, wallet, amount and price, and it deletes neither. It reads `system_settings` and cannot change them,
 and it can add reconciliation items and ledger checkpoints but not change them. A later function that needs more,
 such as freezing a wallet, needs a migration that grants it. The host-based rules (`pg_hba.conf`) list every allowed
-pair of role and database and refuse the rest. `audit_logs` and `security_events` do not exist yet (Phase 3), and
-connections in development are not encrypted.
+pair of role and database and refuse the rest. Connections in development are not encrypted.
+
+**Phase 3 status.** Migrations `0012` to `0016` add the accounts, the approvals, the audit chain and the security
+events, again with rights per column (`TestPrivileges` in `apps/core/migrations`). The role can add an audit row,
+but it cannot choose its position, time or hashes, and it cannot see the end of the chain (`audit_chain`). A key keeps
+its organization, creator and prefix, and no key, user, staff user or approval can be deleted.
+
+**Known gap: one role for customers and staff.** `core-edge`, `core-api`, `core-admin` and `core-worker` all connect
+as `bdrouter_app`. This role may write `staff_users`, `staff_sessions`, `staff_recovery_codes` and
+`approval_requests`, because `core-admin` needs it. So the database does not separate the two identity domains of
+section 4.2. Whoever can run SQL in a customer process, or has its database password, can add a staff account, or set
+the password hash of an existing one and remove its second factor, and then log in as staff; or write an approved
+request directly. The audit chain does not show it, because a plain `UPDATE` writes no audit row.
+
+- What stands in the way today: all SQL has fixed text with parameters, the staff listener is not public
+  (section 8.4), and the password is with four processes only. None of this is a second barrier in the database.
+- **Recommended before the first real staff account:** a role of its own for `core-admin` and the `bdrouter staff`
+  commands, with the write rights on the staff tables, `approval_requests` and `org_limits`. `bdrouter_app` loses
+  them. The jobs of the worker that expire approvals and delete staff sessions then need a narrow function each. The
+  change touches the role script, the host-based rules, Compose and one migration. It is SR-30 in section 17.
 
 ### 9.2 Append-only tables and integrity constraints
 
@@ -1715,7 +1899,8 @@ connections in development are not encrypted.
 | Price and FX version tables | Version rows are immutable; a change inserts a new version; overlapping effective ranges are excluded by constraint |
 | `wallet_reservations` | Every close is one compare-and-set on the row (ADR-17); only the winning transaction may touch the wallet and the ledger. A trigger allows only the designed changes of state, freezes a closed row and applies to the owner role too |
 | `payment_intents` | One transaction reference can credit only once (partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`) |
-| `approval_requests` | The requester cannot decide their own request (section 5.5) |
+| `approval_requests` | The requester cannot decide their own request (section 5.5). A trigger freezes what was requested, and the whole row once it is decided |
+| `audit_head_exports` | Append-only; the list of heads that were copied outside (section 14.1) |
 
 The financial invariants I1–I9 and the reconciliation jobs that verify them are specified in
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) and [BILLING_DESIGN.md](./BILLING_DESIGN.md).
@@ -1723,7 +1908,7 @@ The financial invariants I1–I9 and the reconciliation jobs that verify them ar
 **Phase 1 status.** The migrations contain the ledger rows of the table (grants, append-only and balance
 triggers) and the version-table row, including a trigger that refuses a version without an approved request.
 That trigger protects against mistakes, not against a compromised Core: `bdrouter_app` can itself write
-`approval_requests`. The approval workflow is Phase 3. Entries cannot be added to a committed transaction, the rows of
+`approval_requests`. Entries cannot be added to a committed transaction, the rows of
 `ledger_accounts` cannot be changed or deleted, and the kind and status of an approval are checked when the posting
 commits (section 10.3 of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 
@@ -1733,16 +1918,19 @@ a customer wallet carries the balance after it, and the narrower rights of secti
 reconciliation jobs R1 and R2: they compare the ledger, the wallets, the holds, the requests and the usage records,
 and find a posting without an approval (I9). They detect a violation; they do not prevent it.
 
-What the database does not prevent today: an approval can be changed after the posting, one approval can cover
-several postings, its amount and organization are not compared with the posting, and a top-up, a reversal or a
-chargeback started by staff is accepted without one. `bdrouter_app` can also change the organization of an API key.
-No staff function exists yet, so nothing uses these paths; they
-are open question 23 of section 20.2.
+**Phase 3 status.** Three of the gaps that Phase 2 named are closed in the database: a decided approval cannot be
+changed, one approval covers one posting of each type, and an API key keeps its organization.
+
+What the database does not prevent today: the amount and the organization of an approval are not compared with the
+posting, and a top-up, a reversal or a chargeback started by staff is accepted without an approval. No staff function
+posts money yet, so nothing uses these paths. They have to be closed before the first one does (Phase 5; open
+question 23 of section 20.2).
 
 ### 9.3 Valkey (ADR-18)
 
-Valkey holds only rate-limit and throttle counters, the sealed authentication cache, concurrency leases and
-wake-up hints. The rule is absolute: **Valkey is never trusted for money, identity or amounts.**
+Valkey holds only rate-limit and throttle counters, the sealed authentication cache and concurrency leases;
+wake-up hints for the worker may follow. The rule is absolute: **Valkey is never trusted for money, identity or
+amounts.**
 
 | Requirement | Detail |
 |---|---|
@@ -1755,13 +1943,17 @@ wake-up hints. The rule is absolute: **Valkey is never trusted for money, identi
 | Hints | A wake-up hint for the settlement worker carries identifiers only, never usage or amounts; the worker re-derives everything from PostgreSQL and gateway evidence |
 | Transport | TLS, or same-host private networking |
 
-Illustrative ACL fragment (placeholders, not real credentials):
+The users as built (`deploy/compose/valkey/users.acl`). Each has single commands, never a category of commands:
 
-```text
-# ILLUSTRATIVE
-user default off
-user core-edge on >{CORE_EDGE_VALKEY_PASSWORD} ~bdr:* +@read +@write +@scripting +@connection -@admin -@dangerous
-```
+| User | May do | Keys |
+|---|---|---|
+| `core-edge` | Count and lease by script; read and write the authentication cache | `bdr:rpm:*`, `bdr:tpm:*`, `bdr:lease:*`; `bdr:auth:*` |
+| `core-api` | Count attempts; **remove** entries of the authentication cache, not read or write them | `bdr:throttle:customer:*`; `bdr:auth:*` |
+| `core-admin` | Count attempts | `bdr:throttle:staff:*` |
+| `core-serve` | The three together, for `bdrouter serve` in development | All of the above |
+| `monitor` | `PING` and `INFO` | None |
+
+The default user is off, and `core-worker` has no user, no password and no way to Valkey.
 
 What an attacker with full control of Valkey can and cannot do:
 
@@ -1769,17 +1961,20 @@ What an attacker with full control of Valkey can and cannot do:
 |---|---|
 | Delete or corrupt cache entries | Cache misses; Core re-reads PostgreSQL |
 | Forge or edit a cache entry | The MAC fails; treated as a miss |
-| Re-insert an old valid entry for a revoked key | Rejected once older than the Core-enforced maximum age (30 seconds or less) |
-| Reset rate-limit counters | A temporary rate-limit bypass; spending is still bounded by the PostgreSQL wallet hold |
+| Re-insert an old valid entry for a revoked key | Rejected once older than the Core-enforced maximum age (30 seconds) |
+| Reset rate-limit counters | A temporary rate-limit bypass; spending is still bounded by the PostgreSQL wallet hold. For logins and codes it gives new free attempts; the count of ten wrong codes in a row is in PostgreSQL and stays |
 | Delete concurrency leases | Temporarily more concurrent requests; each still needs a hold |
 | Inflate counters or leases | Denial of service for the affected keys; detected through 429 rates |
 | Drop or forge wake-up hints | Slower or redundant worker wake-ups; settlement correctness is unaffected because the reservation lease in PostgreSQL drives recovery |
 
 If Valkey is unavailable, Core uses a conservative in-process limiter and reads keys from PostgreSQL.
 
-**Phase 1 status.** The development container has a memory limit and the policy `volatile-lru`, and is reachable
-on `cache-net` only. It has no password and no ACL users, and Core does not use it yet. The access-control
-requirements above are Phase 3 work.
+**Phase 3 status.** The development container has a memory limit and the policy `volatile-lru`, is reachable on
+`cache-net` only and has the users above. The server gets the hashes of their passwords, not the passwords.
+`TestTheValkeyUsersHaveTheLeastRights` (`apps/core/cmd/bdrouter`) runs the commands of each user, allowed and refused,
+against a real server with this file, and `make dev-check` tests the running container. Outside development Core
+refuses a Valkey address without a user and a password. It does **not** insist on TLS: the scheme `valkeys://` is
+possible, and whether it is needed follows from the hosting decision (OD-11).
 
 ### 9.4 Sensitive data at rest
 
@@ -1803,7 +1998,9 @@ Rules for JSON and replay columns:
   generation, later BYOK credential creation) never store the response; a replay returns 409
   `idempotency_replay` with the resource id.
 - `audit_logs.before` and `audit_logs.after` are redacted through one central list (hashes, ciphertext,
-  wrapped keys, tokens, credential values) before they are written.
+  wrapped keys, tokens, credential values) before they are written. As built, Core refuses the row, and with it the
+  change, when a field name sounds like a secret. It does not look at values: the name that a customer gives a key can
+  say anything.
 - `outbox_events.payload` carries identifiers only.
 - Gateway evidence snapshots kept by reconciliation hold tokens, served route, cost and status only, never
   error text or content.
@@ -1811,7 +2008,9 @@ Rules for JSON and replay columns:
 Recommended: `bdrouter_ro` reads tenant and financial data through views or column-level grants that exclude
 `password_hash`, `secret_hash`, `token_hash`, `code_hash`, `secret_encrypted`, `totp_secret_encrypted` and,
 later, BYOK ciphertext and wrapped keys. A read-only support tool has no need for them. The Phase 1 migrations
-do this with column-level grants on the two tables that hold such columns so far, `staff_users` and `api_keys`.
+do this with column-level grants, and so do those of Phase 3 for every table with such a column. `make dev-check`
+looks for these column names in the whole schema. The role still reads the audit log and the security events, which
+hold IP addresses.
 
 ---
 
@@ -1823,10 +2022,11 @@ do this with column-level grants on the two tables that hold such columns so far
    documentation or commit history. The repository is public.
 2. **No secret in an image.** Secrets are injected at run time.
 3. **Each process receives only the secrets it needs** (10.3). Core should refuse to start when it is given
-   a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 2 status:
-   `serve`, `edge` and `worker` refuse to start when `MIGRATE_DATABASE_URL` is set, and `edge` also when it is given
-   the gateway's admin credential. Other surplus secrets are not refused; for example, `worker` ignores the pepper and
-   the profile credential.
+   a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 3 status: it does.
+   `edge`, `api`, `admin` and `worker` each refuse to start with a secret of another process, also with an old value
+   in a `_PREVIOUS` variable, and all of them refuse `MIGRATE_DATABASE_URL`. `worker` also
+   refuses a `VALKEY_URL`, which holds a password
+   (`TestEveryProcessHasItsOwnSecrets`, `TestAPartRefusesTheSecretsOfTheOthers`).
 4. **Gateway secrets are environment references.** The Bifrost configuration file contains `env.VAR`
    references only (BF-54, Verified (tag)); vault secret back ends in Bifrost are Enterprise-only (BF-10).
 5. **Secrets are not logged**, not placed in audit rows, not echoed by the operator command line, and not
@@ -1845,24 +2045,24 @@ do this with column-level grants on the two tables that hold such columns so far
 | Secret | Used by | Stored where | Rotation | Blast radius if disclosed |
 |---|---|---|---|---|
 | API-key pepper (versioned) | `core-edge` (verify), `core-api` (create and rotate keys) | Secret store; process environment | Dual-verify window (section 4.3) | Alone, nothing (guessing a 256-bit secret stays infeasible). With database write access, an attacker can mint valid keys for any organization. |
-| Session key, customer | `core-api` | Secret store; process environment | Replace; existing customer sessions end, or a short dual-key window | Together with database write access, forged sessions; alone, nothing |
-| Session key, staff | `core-admin` | Secret store; process environment | Replace; staff log in again | As above, for staff |
+| Session key, customer | `core-api` | Secret store; process environment | Replace; there is no dual-key window. **More than sessions ends**, see section 10.5 | Together with database write access, forged sessions; alone, nothing |
+| Session key, staff | `core-admin` | Secret store; process environment | Replace, as above | As above, for staff |
 | CSRF key (one per surface) | `core-api`, `core-admin` | Secret store; process environment | Replace; open pages fetch a new token | CSRF tokens can be forged; still requires the victim's browser session |
 | Auth-cache MAC key | `core-edge` | Secret store; process environment | Replace at any time; old entries become cache misses | Together with Valkey write access, forged cache entries: impersonation of any tenant's key for up to the entry maximum age per forged entry |
 | TOTP encryption key (customer; staff) | `core-api`; `core-admin` | Secret store; process environment | Versioned; a one-off operator-run rotation command (`bdrouter staff` command line, given both key versions for that run only) re-encrypts every row | With a database copy, every TOTP secret: the second factor is defeated |
-| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`, `core-admin`, `core-worker` | Secret store; process environment | Change in PostgreSQL, redeploy | Read and write of Core's data within the role's grants (no history rewrite, no DDL) |
+| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`, `core-admin`, `core-worker`; `bdrouter staff` | Secret store; process environment | Change in PostgreSQL, redeploy | Read and write of Core's data within the role's grants (no history rewrite, no DDL). **This includes the accounts of staff** (section 9.1) |
 | PostgreSQL password, `bdrouter_owner` | `bdrouter migrate` only | Secret store; supplied only for the migration run | Change after staff changes and periodically | Full control of database `bdrouter`, including history |
 | PostgreSQL password, `bdrouter_ro` | Reporting and support tools | Secret store | Change, redeploy the tools | Read of tenant and financial data |
 | PostgreSQL password, `bifrost` | `bifrost` | Secret store; `bifrost` environment | Change, restart Bifrost under drain | Bifrost's database: stored provider keys and profile credentials (ciphertext if the encryption key is set), evidence logs |
 | PostgreSQL superuser password | Initial provisioning (`postgres-init`) | Secret store; not given to any application | After provisioning and after staff changes | Everything in both databases |
-| Valkey ACL passwords (one per process type) | Each Core process, its own | Secret store; process environment | Add the new password, deploy, remove the old | Availability and rate-limit integrity only (section 9.3) |
+| Valkey ACL passwords (one per process type) | `core-edge`, `core-api`, `core-admin`, each its own | Secret store; process environment | Add the new password, deploy, remove the old | Availability and the integrity of limits and throttles only (section 9.3) |
 | Bifrost admin credential (username and password) | `core-worker`; `bifrost` | Secret store; both environments | Change the environment values, restart Bifrost under drain, update the worker | Full control of the data plane; disclosure of profile credentials; tampering with evidence (section 7.3) |
 | Bifrost setup token | `bifrost` | Secret store; `bifrost` environment | Change, restart under drain | Access to `/api` whenever admin authentication is not active: with a configuration store but no admin authentication, the setup token is what locks `/api` (BF-53, Verified (tag)) |
 | `BIFROST_ENCRYPTION_KEY` | `bifrost` | Secret store; `bifrost` environment; backed up separately from database backups | **Non-rotatable**; compromise procedure in 10.5 | With a copy of database `bifrost`, every platform provider key and profile credential |
-| Profile credential values (`managed-default`; later `byok`) | `core-edge`, `core-worker`; `bifrost` | Secret store; those environments. Core's database stores only the secret's name (`credential_ref`) | Hard cut-over under drain, or an overlap through a second variable (section 10.5) | Unbilled use of platform provider keys by anything that can reach Bifrost |
+| Profile credential values (`managed-default`; later `byok`) | `core-edge`; `bifrost`; later `core-worker` (section 10.3) | Secret store; those environments. Core's database stores only the secret's name (`credential_ref`) | Hard cut-over under drain, or an overlap through a second variable (section 10.5) | Unbilled use of platform provider keys by anything that can reach Bifrost |
 | Platform provider keys | `bifrost` only | Secret store; `bifrost` environment; database `bifrost` | New key at the provider, update the environment, restart under drain, revoke the old key at the provider | Direct spend on the platform's provider account, outside BDRouter; possible account suspension |
 | Payment gateway credentials (later) | `core-api`, and the process that runs the polling job | Secret store | Per the gateway's procedure | Forged checkout or refund calls; depends on the gateway (OD-04) |
-| Mail provider credentials (later) | The Core process that sends mail | Secret store | Per the provider's procedure | Sending mail as BDRouter: phishing of customers; reading reset links in transit at the provider |
+| Mail provider credentials (later) | `core-api`, the only process that sends mail | Secret store | Per the provider's procedure | Sending mail as BDRouter: phishing of customers; reading reset links in transit at the provider |
 | BYOK key-encryption key (later, versioned) | `core-edge` (decrypt per request), `core-api` (encrypt at registration) | Secret store or key-management service | Versioned (`kek_version`); a one-off operator-run rotation command, given both key versions for that run only, re-wraps every data key | With a database copy, every customer's provider key |
 | Backup encryption key | Backup and restore tooling | Outside the host and outside the backups | New key for new backups; old key kept until old backups expire | Makes a stolen backup readable |
 | CI secrets (registry credentials; provider keys for the real-provider smoke test) | CI jobs in protected environments only | The CI platform's secret store | Per issuer; smoke-test keys are dedicated and low-limit | Image mirror tampering; limited provider spend |
@@ -1878,13 +2078,13 @@ they have an owner.
 | `bdrouter_app` password | yes | yes | yes | yes | — | — |
 | `bdrouter_owner` password | — | — | — | — | yes | — |
 | `bifrost` database password | — | — | — | — | — | yes |
-| Own Valkey ACL password | yes | yes | yes | yes | — | — |
+| Own Valkey ACL password | yes | yes | yes | — | — | — |
 | API-key pepper | yes | yes | — | — | — | — |
 | Auth-cache MAC key | yes | — | — | — | — | — |
 | Session key and CSRF key, customer | — | yes | — | — | — | — |
 | Session key and CSRF key, staff | — | — | yes | — | — | — |
 | TOTP encryption key | — | customer | staff | — | — | — |
-| Profile credential | yes (inference, canary) | — | — | yes (probes, drift checks) | — | yes |
+| Profile credential | yes (inference, canary) | — | — | later (probes, drift checks); refused today | — | yes |
 | Bifrost admin credential | — | — | — | yes | — | yes |
 | Bifrost setup token, encryption key | — | — | — | — | — | yes |
 | Platform provider keys | — | — | — | — | — | yes |
@@ -1895,15 +2095,16 @@ Notes:
 
 - `core-edge` holds the profile credential for inference requests and for the authenticated canary per
   profile behind its readiness check ([ARCHITECTURE.md](./ARCHITECTURE.md), section 12.3). `core-worker`
-  holds it because it executes route probes (including those requested through the admin API, which are
-  queued for it, section 8.1) and drift checks. `core-api` and `core-admin` hold no gateway credential.
-- Phase 2 status: `edge` and `worker` exist as separate subcommands, with the split of the table for the secrets that
-  exist. The worker does not need the profile credential yet, because probes and drift checks are not built. The
-  management and admin APIs still run in `serve` only.
-- In `bdrouter serve` mode one process holds every Core secret except the migration credential. That mode is for
-  development only; it removes the per-process separation described here.
-- Mail provider credentials (later) go to whichever Core process sends mail; that is fixed when the mail
-  adapter is built.
+  will need it when it executes route probes (including those requested through the admin API, which are
+  queued for it, section 8.1) and drift checks. Neither is built, so today it refuses the credential. `core-api` and
+  `core-admin` hold no gateway credential.
+- Phase 3 status: the four processes exist with the split of the table. `make dev-check` starts them apart and
+  searches the environment of every container for the value of every secret.
+- In `bdrouter serve` mode one process holds every Core secret except the migration credential. That mode removes the
+  per-process separation described here, so `serve` refuses to start outside development.
+- `core-api` sends all email. Mail provider credentials (later) go to it alone.
+- The `bdrouter staff` commands get the database credential only. `rotate-totp-keys` needs the TOTP keys of customers
+  and staff in addition, for that run.
 - Rotation commands receive the old and new key versions only for the duration of the run; `core-worker`
   never holds the TOTP or BYOK keys.
 
@@ -1937,40 +2138,47 @@ BIFROST_ENCRYPTION_KEY=dev-only-bifrost-encryption-key
 BIFROST_VK_MANAGED_DEFAULT=sk-bf-dev-only-managed-default
 ```
 
-Phase 1 fixed these variable names for the secrets that exist so far. Compose passes each service only the
+These are the variable names of the secrets that exist so far. Compose passes each service only the
 variables listed for it.
 
 | Secret (section 10.2) | Variable | Given to |
 |---|---|---|
-| API-key pepper | `API_KEY_PEPPER` (pepper version 1; Core requires at least 16 bytes) | `core`, `seed` |
-| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core` and `seed` |
+| API-key pepper | `API_KEY_PEPPER` (at least 16 bytes), `API_KEY_PEPPER_VERSION`, `API_KEY_PEPPER_PREVIOUS` | `core`, `core-edge`, `core-api`, `seed` |
+| Auth-cache MAC key | `AUTH_CACHE_MAC_KEY` (at least 32 bytes) | `core`, `core-edge` |
+| Session and CSRF keys, customer | `CUSTOMER_SESSION_KEY`, `CUSTOMER_CSRF_KEY` (at least 32 bytes, not equal) | `core`, `core-api` |
+| Session and CSRF keys, staff | `STAFF_SESSION_KEY`, `STAFF_CSRF_KEY` (the same rules) | `core`, `core-admin` |
+| TOTP encryption keys | `CUSTOMER_TOTP_KEY`, `STAFF_TOTP_KEY` (at least 32 bytes), each with `_VERSION` and `_PREVIOUS` | `core`; `core-api` and `core-admin`, each its own |
+| Valkey ACL passwords | `VALKEY_EDGE_PASSWORD`, `VALKEY_API_PASSWORD`, `VALKEY_ADMIN_PASSWORD`, `VALKEY_SERVE_PASSWORD`, `VALKEY_MONITOR_PASSWORD`; for Core inside `VALKEY_URL` | `valkey`; the URL to the process of that name |
+| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core`, its four split processes, `staff` and `seed` |
 | PostgreSQL password, `bdrouter_owner` | `BDROUTER_OWNER_PASSWORD`, and inside `MIGRATE_DATABASE_URL` | `postgres-init`; the URL to `migrate` only |
 | PostgreSQL password, `bdrouter_ro` | `BDROUTER_RO_PASSWORD` | `postgres-init` |
 | PostgreSQL password, `bifrost` | `BIFROST_DB_PASSWORD` | `postgres-init`, `bifrost` |
 | PostgreSQL superuser password | `POSTGRES_PASSWORD` | `postgres`, `postgres-init` |
-| Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` for the gateway, `GATEWAY_ADMIN_USERNAME`, `GATEWAY_ADMIN_PASSWORD` for Core; the same values | `bifrost`; `core` |
+| Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` for the gateway, `GATEWAY_ADMIN_USERNAME`, `GATEWAY_ADMIN_PASSWORD` for Core; the same values | `bifrost`; `core`, `core-worker` |
 | Bifrost setup token | `BIFROST_SETUP_TOKEN` | `bifrost` |
 | Bifrost encryption key | `BIFROST_ENCRYPTION_KEY` | `bifrost` |
-| Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core` |
+| Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core`, `core-edge` |
 | Platform provider key | `MOCK_UPSTREAM_API_KEY`, for the mock upstream only; it accepts any value | `bifrost` |
 
-`BDROUTER_ENVIRONMENT` is not a secret. Compose sets it to `development` for `core`, `migrate` and `seed`.
+`BDROUTER_ENVIRONMENT` is not a secret. Compose sets it to `development` for `core`, its four split processes, `migrate`,
+`staff` and `seed`.
 
-Names for secrets that do not exist yet (session, CSRF, authentication-cache, TOTP and Valkey secrets, and a
-second pepper version) are chosen when the feature is built.
+A `_VERSION` is 1 to 255 and starts at 1. When a `_PREVIOUS` value is set, the version must be at least 2 and the two
+values must differ. The session, CSRF and cache keys have no `_PREVIOUS`.
 
 ### 10.5 Rotation and compromise procedures
 
 Routine rotation and emergency rotation use the same steps; an emergency only shortens the overlap. Every
-rotation is recorded in the audit log by the person who performs it.
+rotation is recorded by the person who performs it. Core itself writes an audit row only for the rotation of the TOTP
+keys; the other changes are made outside Core.
 
 | Secret | Procedure |
 |---|---|
-| API-key pepper | Section 4.3: add a version, dual-verify and re-hash on use, expire the remainder, remove the old version |
-| Session keys | Deploy the new key; either accept that sessions end, or verify under both keys for one session lifetime |
+| API-key pepper | Section 4.3, "Rules for operators: pepper rotation". The processes are replaced together, and the keys that are left are found by hand |
+| Session keys | Deploy the new key. Verifying under two keys is not built. See "Changing a session key" below: also the **recovery codes** and open email links of that surface stop working |
 | CSRF keys | Deploy the new key; clients obtain a new token on the next page load |
 | Auth-cache MAC key | Deploy the new key; entries sealed under the old key fail verification and are re-read from PostgreSQL |
-| TOTP encryption key | Deploy the new key version alongside the old; a one-off operator-run rotation command (`bdrouter staff` command line, given both key versions for that run only) re-encrypts every row; remove the old version. The ciphertext format must carry its key version |
+| TOTP encryption key | See "Changing a TOTP key" below. The ciphertext carries its key version |
 | PostgreSQL passwords | Change the role's password, redeploy its clients; for `bifrost`, restart Bifrost under drain mode |
 | Valkey ACL passwords | Add the new password to the ACL user, redeploy the process, remove the old password |
 | Bifrost admin credential, setup token | Change the environment values, restart Bifrost under drain mode (the configuration file is authoritative, BF-64, Verified (tag), so the new values apply at start), update `core-worker` with the new admin credential (the setup token is held by `bifrost` only) |
@@ -2005,6 +2213,28 @@ and they are part of proposal P1-04. The new value is random, starts with `sk-bf
 - One passing canary right after the change is not enough, because a value without the prefix fails only when the
   cooldown ends. Core checks the prefix of its own copy at the start.
 
+**Changing a session key.** `CUSTOMER_SESSION_KEY` and `STAFF_SESSION_KEY` key more than sessions: every hash of a
+token or code of that surface is derived from them. After the change, all at once:
+
+- every session ends, and open links for verification and reset no longer work;
+- **every recovery code is useless.** Core does not say so to anybody, and the count of codes still looks right;
+- known browsers are forgotten, and waits for wrong passwords begin anew.
+
+So tell the users before a planned change, and ask everybody with a second factor to make new recovery codes after it.
+For staff, check that each person still has the authenticator; whoever has not needs `bdrouter staff reset-totp`. The
+CSRF key has none of these effects.
+
+**Changing a TOTP key.** The same for customers (`core-api`) and staff (`core-admin`):
+
+1. Give the process the new key, the version plus one, and the old key as `_PREVIOUS`. Replace **all** processes of
+   that surface. A process with the old configuration cannot open what a new one has sealed.
+2. Then run `bdrouter staff rotate-totp-keys` with both keys of both surfaces. It can be repeated. It reports secrets
+   that neither key opens, and writes an audit row.
+3. Remove `_PREVIOUS` only after a run without such a report. A user whose secret no key opens needs a reset of the
+   second factor, which exists for staff only (section 4.1).
+
+The Compose service `staff` does not have these keys; in development they are given to the run by hand.
+
 **The non-rotatable Bifrost encryption key.** Bifrost's at-rest key cannot be changed without wiping its
 database (BF-54, Verified (main)). Because the gateway's configuration is file-authoritative (BF-64,
 Verified (tag)), database `bifrost` holds nothing that cannot be rebuilt except the evidence logs. The
@@ -2032,18 +2262,18 @@ custom cryptographic primitive is written.
 
 | Purpose | Requirement | Notes |
 |---|---|---|
-| Password hashing | argon2id | Parameters chosen from current published guidance at implementation time, stored in the hash string, raised over time with re-hash at login |
+| Password hashing | argon2id | As built: 46 MiB, 1 pass, 1 lane (working default, awaiting the owner). Stored in the hash string, raised over time with re-hash at login |
 | API key secret hashing | HMAC-SHA-256 keyed with a versioned server pepper | Fast by design (the secret has 256 bits of entropy); `pepper_version` stored per key |
 | API key comparison | Constant-time comparison of the computed and stored HMAC | Unknown prefix and wrong secret take comparable time |
 | API key checksum | A short non-secret checksum | An integrity aid against typos and garbage, not a security boundary |
-| Session, email and CSRF tokens | At least 256 bits from the operating system's secure random generator; stored only as a hash; a keyed hash (HMAC-SHA-256 with the session key) is recommended | Tokens are compared in constant time |
-| Recovery codes | Generated from the secure random generator with enough entropy that throttled guessing is infeasible; stored hashed; single-use | |
-| TOTP secrets | Encrypted at rest with an authenticated cipher (AES-256-GCM) under a dedicated key; the ciphertext is bound to its user or staff id as additional authenticated data | The key is not in the database |
+| Session, email and CSRF tokens | At least 256 bits from the operating system's secure random generator; stored only as a keyed hash (HMAC-SHA-256). A CSRF token is not stored: it is an HMAC of the session token | As built: one key per purpose, derived with HKDF from the session key or the CSRF key of the surface |
+| Recovery codes | Generated from the secure random generator with enough entropy that throttled guessing is infeasible; stored hashed; single-use | As built: ten codes of 80 bits. The hash depends on the session key (section 10.5) |
+| TOTP secrets | Encrypted at rest with an authenticated cipher (AES-256-GCM) under a dedicated key; the ciphertext is bound to its user or staff id as additional authenticated data | The key is not in the database. As built: a secret of 160 bits, SHA-1, 30 seconds, 6 digits, because authenticator apps support these; the version of the key is in front of the ciphertext |
 | Authentication cache seal | HMAC-SHA-256 over version, `key_prefix`, issue time and payload | Section 4.3 |
 | Audit log chain | A SHA-256 hash chain: each row's `row_hash` covers the row's canonical content and `prev_hash` | Section 14.1 |
 | BYOK credentials (later) | Envelope encryption: a random data key per credential encrypts the provider key with AES-256-GCM; the data key is wrapped by a versioned key-encryption key. Additional authenticated data = organization id, provider id, credential id and key version | Binding the ciphertext to its tenant means a row copied or re-pointed to another organization does not decrypt |
 | BYOK duplicate detection (later) | A keyed fingerprint (HMAC) of the provider key | Detects the same key registered twice without storing it |
-| Nonces | Unique per encryption under a given key; random 96-bit nonces from the secure generator with a fresh data key per credential | Never reuse a nonce with the same key |
+| Nonces | Unique per encryption under a given key; random 96-bit nonces from the secure generator with a fresh data key per credential. For TOTP secrets: random nonces under one key, which is safe for far more secrets than BDRouter will have | Never reuse a nonce with the same key |
 | Transport | TLS 1.2 minimum, TLS 1.3 preferred, on every public listener; TLS or same-host private networking on internal links | Section 8 |
 | Identifiers | UUIDv7 for ids | Time-ordered and guessable in part; an id is never a credential |
 | Numbers | Money in integer micro-units; no binary floating point in any price or balance computation | [BILLING_DESIGN.md](./BILLING_DESIGN.md) |
@@ -2101,6 +2331,7 @@ Limits of this claim, stated plainly:
 | Email address, display name | `users` | Account identity, login, notices |
 | Password hash, TOTP secret (encrypted), recovery-code hashes | `users`, `user_mfa_factors`, `user_recovery_codes` | Authentication |
 | IP address and user agent | `sessions`, `audit_logs`, `security_events`; reverse-proxy logs | Session security, investigation of misuse |
+| A cookie that names a browser of the user (section 4.1) | The user's browser; the database holds nothing | Strangers cannot block a login |
 | Organization name, country, billing email | `organizations`, `org_notification_settings` | Billing and notices |
 | Payer reference, bank or mobile-money transaction reference | `payment_intents`, `payment_events` | Verifying payments |
 | Staff email, IP address, user agent | `staff_users`, `staff_sessions`, `audit_logs` | Staff authentication and accountability |
@@ -2121,10 +2352,11 @@ lawyer's input (OD-05, OD-14). The owner confirms or changes every row (OD-14).
 | Prompts and completions | Not stored | None | Not applicable |
 | User account (email, display name, password hash) | `users` | Life of the account | Pseudonymised at account deletion (12.6) |
 | TOTP secrets, recovery codes | `user_mfa_factors`, `user_recovery_codes` | Until removed or account deletion | Row deletion |
-| Sessions | `sessions`, `staff_sessions` | 30 days after expiry or revocation | Scheduled deletion |
-| Email tokens | `email_tokens` | 7 days after expiry or use | Scheduled deletion |
+| Account that was never verified | `users` | Not decided. **Such accounts are never deleted today** | None (section 20.2, item 29) |
+| Sessions | `sessions`, `staff_sessions` | 30 days after expiry or revocation, whichever came first | Scheduled deletion |
+| Email tokens | `email_tokens` | 7 days after expiry, used or not | Scheduled deletion |
 | Idempotency records | `idempotency_keys` | 24 hours (`expires_at`) | Scheduled deletion |
-| Security events (include IP addresses) | `security_events` | 90 days | Scheduled deletion through the maintenance function proposed in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 (to be confirmed, section 20.2); the application role has no delete right on this table |
+| Security events (include IP addresses) | `security_events` | 90 days | Scheduled deletion through the maintenance function of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4, which holds the period; the application role has no delete right on this table |
 | Audit log (includes IP addresses and user agents) | `audit_logs` | To be set with legal input; not shorter than the ledger | Not deleted row by row: the hash chain makes rows immutable (see note) |
 | Ledger, wallet, reservations, approvals | Ledger and wallet tables | To be set with legal and accounting input | Not deleted during the retention period |
 | Payment intents and refunds | `payment_intents`, `refunds` | Same as the ledger | — |
@@ -2139,8 +2371,15 @@ lawyer's input (OD-05, OD-14). The owner confirms or changes every row (OD-14).
 | Backups | Backup storage (to be decided) | 35 days rolling | Expiry; deleted data persists in backups until they expire |
 
 Note on the audit log: because each row's hash covers its content, a row cannot be edited later to remove
-an IP address without breaking the chain. What personal data goes into audit rows must therefore be decided
-before the first row is written (section 20.2).
+an IP address without breaking the chain. As built, a row holds the ids of the people and organizations, the IP address
+and the user agent of the caller, the fields that changed, and the reason that a staff user typed. It holds no email
+address that is not part of the change, and of a search only the names of the filters. A name that a customer chose for
+an organization or a key can be in it. Whether this set is acceptable for as long as the log is kept is part of OD-14;
+it has to be settled before the first real customer.
+
+**Phase 3 status.** The worker deletes sessions, email tokens, idempotency records and security events after the periods
+of the table, and it ends API keys and approval requests that are due. A step that fails raises an alert. The other rows
+of the table have no job yet.
 
 ### 12.4 Sub-processors and third parties
 
@@ -2172,7 +2411,8 @@ no self-service endpoint for account deletion or for changing the email address;
 account-deletion request is carried out by staff with the procedure below, which is available from Phase 5,
 before any private beta:
 
-1. Revoke all sessions and API keys; delete email tokens, TOTP factors and recovery codes.
+1. Revoke all sessions and API keys; delete email tokens, TOTP factors and recovery codes. (No function does this yet.
+   The application role cannot change `users.email`, so step 2 also needs a migration or the owner role.)
 2. Replace the user's email address and display name with a non-identifying placeholder and set
    `users.status` to `deleted`.
 3. Close the organization (`organizations.status = closed`) once its wallet is settled according to the
@@ -2189,7 +2429,7 @@ Whether this satisfies the applicable rules is part of the legal review (OD-14).
 
 | Control | Purpose |
 |---|---|
-| Email verification at sign-up (enforcement is a system setting) | Raises the cost of throw-away accounts |
+| Email verification at sign-up (enforcement is a system setting; on by default) | Raises the cost of throw-away accounts |
 | No automatic sign-up or promotional credit in v1 (OD-06) | Removes the incentive to farm accounts; goodwill credit is granted only through an approved request and is non-refundable unless the approval payload explicitly marks it refundable |
 | Prepaid wallet with a hold before every request | An account can spend only what it has paid |
 | Rate, token and concurrency limits per key and per organization (`org_limits`) | Bounds the damage of a stolen key or an abusive tenant |
@@ -2251,7 +2491,7 @@ BDRouter holds no content, so the procedure works on metadata and on the custome
 |---|---|---|
 | 1. Detect | A signal from 13.2, an alert from 14.3, a provider's abuse notice, or a third-party report | — |
 | 2. Triage | Identify the organization and keys from the request ids, time window and model | `inference_requests`, `usage_records`, `security_events` |
-| 3. Contain | Suspend the organization or revoke individual keys; effective within the cache maximum age of 30 seconds or less. Freeze the wallet where fraud is suspected; new requests are then refused with 403 `wallet_inactive`, whatever the balance (section 4.3) | `organizations.status = suspended`; key status `revoked`; `wallets.status = frozen` |
+| 3. Contain | Suspend the organization or revoke individual keys; effective within the cache maximum age of 30 seconds. Disabling a **user** ends the logins only; the API keys go on. Freeze the wallet where fraud is suspected; new requests are then refused with 403 `wallet_inactive`, whatever the balance (section 4.3) | `organizations.status = suspended`; key status `revoked`; `wallets.status = frozen` |
 | 4. Preserve | Keep the relevant metadata: request records, usage, security events, audit entries, payment records. Exempt them from scheduled deletion while the case is open | Case reference recorded in the audit log |
 | 5. Inform | Notify the organization owner with the reason, unless doing so would defeat the investigation. Answer the provider where a notice was received | Mail port (ADR-32) |
 | 6. Decide | Reinstate, restrict (lower limits, model allow-list) or close the account. Any refund of remaining balance follows the refund policy and the approval path | `org_limit_change` or `refund` approval |
@@ -2261,6 +2501,12 @@ BDRouter holds no content, so the procedure works on metadata and on the custome
 Who may suspend: the `owner` and `support` staff roles (section 5.4). Suspension is deliberately not gated
 by a second approver, because containment must be fast; changing an organization's limits is (approval
 kind `org_limit_change`).
+
+**Phase 3 status.** In step 3, suspending an organization and disabling a user exist in the Admin API. Staff cannot
+revoke a single key of a customer: the customer does that, or staff suspends the whole organization. Freezing a wallet
+does not exist, and the application role has no right to do it. No email tells the owner about a suspension. Exempting
+rows from the scheduled deletion (step 4) is not built, so security events of a case must be copied before their
+period ends (section 12.3).
 
 ### 13.5 Provider terms
 
@@ -2289,11 +2535,51 @@ organization, action, target, IP address, user agent, and redacted `before` and 
 | Verification | A scheduled job recomputes the chain and compares it with the exported heads; a mismatch is a paging alert |
 | Redaction | Secrets never enter `before` or `after` (section 9.4) |
 
-The head export and the verification job are delivered in Phase 3, together with the audit log. Until the
-hosting target is chosen the head is exported to a development location. The production export location
-(for example write-once object storage, or a mailbox the owner controls) is chosen with the hosting target
-(OD-11). Serialising the chain under concurrent writers is an implementation detail to solve in Phase 3;
-correctness of the chain matters more than write throughput for this table.
+**Phase 3 status.** All of this is built (migration `0014`, `apps/core/internal/audit`); the place of the export is for
+development only.
+
+- *Coverage.* Every write through the Admin API; approval requests, decisions and expiries; staff reads of customer
+  data (section 5.6); the operator commands; the security actions of customers (registration, verification, password,
+  second factor, sessions, API keys, settings of the organization); the rotation of the TOTP keys. Not covered: a
+  change made with SQL, a change of `system_settings`, which only SQL can make today, and rotations of other secrets.
+  Wrong attempts are in `security_events`. A successful login of a customer is in neither: the session row shows it.
+- *One transaction.* The row is written with the change or not at all. The database gives it the position, the time and
+  the hashes. `UPDATE`, `DELETE` and `TRUNCATE` are refused for everybody by a trigger, which only the owner of the
+  schema can remove.
+- *One writer at a time.* Writers wait for each other on one row (`audit_chain`). Whoever waits longer than 3 seconds
+  gives up, and the change with it: the caller gets 503. A stuck transaction therefore stops audited work and does
+  not take every connection. No load has been measured.
+- *Verification.* The worker computes the hashes itself, not in the database. It reads the whole log at the start and
+  once a day, and the new rows every 15 minutes, and compares them with every exported head.
+- *Export.* Every 5 minutes, after a verification, the head goes to a file (`AUDIT_HEAD_FILE`) and then into
+  `audit_head_exports`. Whoever runs Core can rewrite that file, so it proves nothing against them. Write-once
+  storage, or a mailbox that the owner controls, is chosen with the hosting target (OD-11).
+
+The tests alter, remove, insert and cut rows as the owner of the schema and expect the finding
+(`TestVerifyFindsWhatWasAltered`, `TestASecondRowWithTheSamePlaceIsFound`), and they take the file away
+(`apps/core/internal/audit/chain_integration_test.go`).
+
+**What the chain cannot show: the exposure of one export interval.** Rows that no exported head covers yet have no proof
+outside. Whoever controls the database can remove or replace the newest ones and leave a chain that is intact. With the
+defaults this is up to 5 minutes, and longer when the worker does not run or the export fails. A shorter interval makes
+the window smaller; only an export with every row would close it. A row that is false when it is written is not found
+either: `bdrouter_app` can add rows with any actor.
+
+**Rules for operators: alerts about the audit log.** Each is a log line with `audit alert` and a count in
+`bdrouter_audit_alerts_total`. It comes back in every round until the cause is gone.
+
+| Event | Meaning | What to do |
+|---|---|---|
+| `chain_broken`, `chain_gap`, `head_mismatch` | A row was changed, inserted or removed, or the database was restored from an older backup | Treat it as an attack until the opposite is shown. Keep the database, the file of heads and the logs as they are. Compare the row at `seq` with a backup. Change the credentials of the owner role and of the superuser. The export of new heads stops meanwhile |
+| `head_store_incomplete` | The file of heads was lost, cut or changed | Do not begin with an empty file: then nothing proves the older rows. Restore the file from its own copy. Without a copy, compare the log with a backup and write down that the proof begins anew |
+| `export_stale` | Rows older than three intervals have no head outside | See whether the worker runs and can write to the place. The window above grows until this is solved |
+| `export_failed`, `verify_failed` | The round itself failed, for example because the database or the file could not be read | See the error in the log line |
+
+- Keep a second copy of the file of heads, at another place than the database and its backups.
+- The absence of alerts proves something only while the worker runs. Watch the worker as well.
+- There is no command that verifies on demand. A restart of `core-worker` verifies the whole log.
+- **How to go on after a real break, or after a restore from a backup, is not designed.** The finding stays, and so does
+  the stop of the export. This is open question 28 of section 20.2.
 
 ### 14.2 Security events
 
@@ -2302,6 +2588,10 @@ correctness of the chain matters more than write throughput for this table.
 kinds as they are defined. It gives investigators a queryable trail for requests that were rejected before
 anything else was stored, and it feeds the alerts below. Events carry actor, organization where known, IP
 address and a small detail object without secrets.
+
+**Phase 3 status.** The table exists with these six kinds. Refused keys do not fill it: 20 failures from one network
+within a minute make one `key_auth_failed_burst`, counted in each process. An event that cannot be stored is an alert
+and does not change the answer. No API shows the events; they are read with `bdrouter_ro`.
 
 ### 14.3 Alerts worth paging for
 
@@ -2319,9 +2609,12 @@ appears in a daily list.
 | Drift check fails | Gateway configuration changed out of band, or a route stopped being routable | Page |
 | Ledger invariant violated (I1–I3, I7, I9) | A bug or tampering in the money path | Page |
 | Audit chain verification fails | Audit history altered | Page |
+| Audit head not exported in time, or the copy outside incomplete | The proof of the newest rows is missing (section 14.1) | Page |
 | Per-provider spend rate above threshold | Abuse, a leaked provider key, or a pricing error | Page |
 | Provider rejects a platform key (credential or quota) | Key revoked, exhausted or suspended | Page |
 | Staff login anomalies: repeated `mfa_failed`, login from an unexpected address | Attempted staff account takeover | Page |
+| A staff account created, enabled or given another role (`access_changed`) | A second account of one person, or a takeover | Ticket, and listed in the daily review |
+| A forged entry in the authentication cache (`cache_forged`) | Somebody writes to Valkey | Page |
 | Secret-scanning hit in the repository | A credential is public | Page |
 | Price or FX version missing or stale (requests fail closed with 503) | Availability incident; also protects against charging at a wrong rate | Page |
 | BYOK response served by a key other than the direct key (later) | Customer traffic ran on the wrong credential | Page |
@@ -2364,7 +2657,14 @@ them until monitoring is chosen (OD-11).
 **Phase 2 status.** More alerts exist in that form. Reconciliation raises one for a violation of the ledger, for a hold
 or request that does not close, and for a dropped-log counter that has grown. The request path and the worker raise one
 for a charge above the hold, output above the cap, missing or impossible usage, a time limit of Core that ended a call,
-and holds that expired. The table `security_events`, the drift check, R3b and the spend-rate alarm do not exist.
+and holds that expired. The drift check, R3b and the spend-rate alarm do not exist.
+
+**Phase 3 status.** New alerts in the same form: the audit chain (section 14.1), staff accounts (`access_changed`,
+`codes_failed`, `codes_locked`), five wrong second factors of one staff user within 10 minutes (`staff_mfa_failures`),
+a security event that was not stored, a forged cache entry or an outage of Valkey, a revocation that did not reach the
+cache, an email that was not sent, and a clean-up step that failed. A login of staff from an unexpected address raises
+none, and neither do the operator commands. **Nobody is told about any alert:** a person has to look at the logs or the
+metrics until monitoring exists (OD-11).
 
 **The gateway itself has no monitoring source.** Its `/metrics` went away with the telemetry plugin (section 7.12).
 Core shows only whether the canary passes and how its own calls end; a restart, the memory and the queue of the gateway
@@ -2517,7 +2817,8 @@ After any restore of database `bdrouter`:
 2. Flush Valkey so that no cache entry or counter predates the restore.
 3. Run ledger-integrity and settlement-completeness reconciliation (R1, R2) and verify the audit chain
    against the exported heads; a restore to an earlier point will show a shorter chain than the last
-   exported head, which quantifies what was lost.
+   exported head, which quantifies what was lost. The audit job then reports `head_mismatch` in every round and exports
+   nothing; how to go on is not designed (section 14.1).
 4. Resolve reservations that were in flight at the restore point through the normal path: the worker
    recovers holds with a lapsed lease from gateway evidence, and the sweeper expires those that pass
    `expires_at` with no terminal evidence.
@@ -2541,8 +2842,9 @@ written review and, where needed, a change to this document or to a control.
 | Bifrost admin credential leaked | Rotate it and restart under drain mode (the configuration file reverts out-of-band changes, BF-64, Verified (tag)); treat profile credentials as disclosed and rotate them; rotate provider keys if anything suggests they were reachable; review evidence integrity for the window |
 | `BIFROST_ENCRYPTION_KEY` or a `bifrost` database copy leaked | Procedure in section 10.5 |
 | Copy of database `bdrouter` leaked | Revoke all sessions; rotate the API-key pepper on the emergency schedule; rotate the TOTP encryption key and consider re-enrolment; notify affected users as legal advice requires |
-| Staff account compromised | Disable the staff user; revoke staff sessions; review the audit log and every approval the account requested or decided; verify the audit chain; correct fraudulent postings with reversal transactions |
+| Staff account compromised | Disable the staff user, which ends the sessions, or use `bdrouter staff reset-totp`; look for accounts that it created or changed (`access_changed`, `staff_user.created`); review the audit log and every approval the account requested or decided; verify the audit chain; correct fraudulent postings with reversal transactions |
 | Valkey compromised | Rotate ACL passwords and the auth-cache MAC key; flush; review rate-limit anomalies |
+| Password of `bdrouter_app` leaked, or foreign SQL run in a customer process | Change the password. Treat every staff account as compromised too (section 9.1): compare the accounts and approvals with a backup, then `bdrouter staff reset-totp` for each |
 | Secret committed to the public repository | Rotate immediately; then clean up; review how scanning missed it |
 | Provider abuse notice | Section 13.4 |
 | Suspected tampering with the ledger or audit log | Freeze staff write access; verify the chain against exported heads; run R1; restore from backup only as a last resort |
@@ -2579,35 +2881,37 @@ not a person: the owner assigns people, and in a small team one person may hold 
 
 | Id | Risk | Likelihood | Impact | Control | Detection | Owner role |
 |---|---|---|---|---|---|---|
-| SR-01 | **Leaked API key.** A customer's key is published or stolen and used by someone else. | High | Medium (bounded by the organization's balance) | 256-bit secret shown once; keyed hash at rest; scanner-matchable format; revocation within 30 s; per-key rate limits, model and IP allow-lists; expiry; only the prefix is logged | Usage anomalies per key; secret-scanning reports; customer report | Engineering lead; support for response |
-| SR-02 | **Credential stuffing** against the console login. | High | Medium | argon2id; throttling per account and IP; optional TOTP; uniform responses; breached-password check | `login_failed` and `mfa_failed` events; rate alerts | Engineering lead |
-| SR-03 | **Session theft** (cross-site scripting, malware, shared device). | Medium | Medium for customers, High for staff | HttpOnly + Secure cookies; hashed opaque tokens; rotation; idle and absolute limits; session list and revoke; content security policy; staff sessions short and behind a restricted listener | New-address logins; `session_revoked`; staff login anomalies | Engineering lead |
+| SR-01 | **Leaked API key.** A customer's key is published or stolen and used by someone else. | High | Medium (bounded by the organization's balance) | 256-bit secret shown once; keyed hash at rest; scanner-matchable format; revocation within 30 s; per-key rate limits, model and IP allow-lists; expiry; only the prefix is logged. Built except the registration with secret scanners. Disabling a user does not stop the keys (section 4.3) | Usage anomalies per key; secret-scanning reports; customer report | Engineering lead; support for response |
+| SR-02 | **Credential stuffing** against the console login. | High | Medium | argon2id; throttling per account and network; optional TOTP; uniform responses. The breached-password check is not built | `login_failed` and `mfa_failed` events; rate alerts | Engineering lead |
+| SR-03 | **Session theft** (cross-site scripting, malware, shared device). | Medium | Medium for customers, High for staff | HttpOnly + Secure cookies; hashed opaque tokens; rotation; idle and absolute limits; session list and revoke; keys need the password again; staff sessions short and behind a restricted listener. The content security policy and the other browser headers are not built; they wait for OD-11 | New-address logins; `session_revoked`; staff login anomalies | Engineering lead |
 | SR-04 | **Cross-site request forgery** on management or admin APIs. | Medium | Medium to High | Session-bound CSRF token in a header; same-site cookies; origin check; no cookies on the inference API; admin on a separate listener | Rejected-origin counters | Engineering lead |
-| SR-05 | **Tenant data leak** through a query that lacks the organization scope. | Medium | High | Organization derived from the principal; mandatory `org_id` in data access; no mass assignment; scoped idempotency keys; negative tests per endpoint | Isolation tests in CI; code review by code owners; customer report | Engineering lead |
+| SR-05 | **Tenant data leak** through a query that lacks the organization scope. | Medium | High | Organization derived from the principal; mandatory `org_id` in data access; no mass assignment; scoped idempotency keys; negative tests per endpoint | Isolation tests in CI for every endpoint of the route table; code review by code owners; customer report | Engineering lead |
 | SR-06 | **Server-side request forgery** through content URLs fetched by the gateway. | Medium | Medium | http(s) content URLs rejected; `data:` URIs only; gateway egress restricted to provider hosts | Rejected-parameter counters; egress-denied logs | Engineering lead; operations |
 | SR-07 | **Smuggling of gateway controls** through request headers or body fields (virtual key, direct key, fallbacks, cache or logging controls). | Medium | High | Upstream request built from scratch; no customer header forwarded; positive body allow-list; unknown fields rejected; Core-generated request ids; contract tests CT-11 and CT-23 (both passed) | Contract suite on every gateway upgrade; alert classes "gateway misconfiguration" and "gateway guard tripped" | Engineering lead |
 | SR-08 | **Bifrost exposure.** The gateway's port becomes reachable from outside Core. | Low to Medium (a single deployment mistake is enough) | High | Port never published; dedicated network segment; path-filtering proxy (mandatory after CT-14, not built); a database network of its own, so that no other database client reaches it; inference authentication enforced on the gateway; deployment review | Gateway log rows without a Core request (R3b); external port scan of the deployment | Operations lead |
 | SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check; dashboard unused; rotation procedure. The edge refuses the credential; the drift check and the path-filtering proxy do not exist yet | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
 | SR-10 | **Provider key leak** from the gateway's environment, database or a backup. | Low | High | Keys only in Bifrost's environment and database; at-rest encryption key set and stored apart; encrypted backups; egress allow-list; rotation procedure | Per-provider spend-rate alarm; provider invoice reconciliation (R4); provider notices | Operations lead |
 | SR-11 | **Compromised gateway image or datasheet.** | Low | High | Image pinned by digest, mirrored and scanned; datasheets pinned to reviewed copies; vendor hosts blocked at egress; upgrades gated by contract tests. Image signing status is Unverified; no signature was found in Phase 1, and the mirror and the scan do not exist yet | Image scan results; contract suite; drift check; behaviour alerts (dropped cap, conversion) | Engineering lead |
-| SR-12 | **Valkey poisoning** (forged cache entry, replayed entry, reset counters). | Low | Medium (High without the seal) | Sealed cache with Core-held MAC key and Core-enforced maximum age; no amounts or identity trusted from Valkey; ACL per process; isolated segment | MAC-failure counter; rate-limit anomalies | Engineering lead |
-| SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; changes to the guard-rail percentage and the daily cap audited, alerted and listed in the daily review; append-only ledger; no impersonation | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
+| SR-12 | **Valkey poisoning** (forged cache entry, replayed entry, reset counters). | Low | Medium (High without the seal) | Sealed cache with Core-held MAC key and Core-enforced maximum age; no amounts or identity trusted from Valkey; ACL per process; isolated segment. All built; TLS to Valkey is not enforced | Alert `cache_forged`; rate-limit anomalies | Engineering lead |
+| SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; changes to the guard-rail percentage and the daily cap audited, alerted and listed in the daily review; append-only ledger; no impersonation. **Left:** one person with two accounts can approve alone after a week, at once with an account from the command line (section 5.5) | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
 | SR-14 | **Secrets in the public repository.** | Medium | High | Ignore rules; secret scanning in CI and pre-commit; push protection; `dev-only-` placeholders; Core refuses to start with development values outside development (section 10.4); environment references only in gateway configuration | Scanner alerts; periodic history scan | Engineering lead |
 | SR-15 | **CI compromise through fork pull requests.** | Medium | High | No secrets for fork-triggered workflows; read-only default token; actions pinned by commit SHA; protected environments with approval; code owners on workflow files | Review of workflow changes; audit of CI runs that accessed secrets | Engineering lead |
 | SR-16 | **Dependency compromise** (malicious or vulnerable package or base image). | Medium | High | Lockfiles with frozen installs; install scripts disabled; vulnerability scanning; update cool-down; minimal pinned base images; bill of materials | Scanner alerts; advisories | Engineering lead |
-| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. The pre-auth limiter, the rate, token and concurrency limits and the spend alarm are not built, and slow streams can fill Core's memory (section 6.7). Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
+| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. The spend alarm is not built. The limits exist, are not exact and have not been under a load test; slow streams of many organizations have no common bound (section 6.7). Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
 | SR-18 | **Log injection and content leakage in logs.** | Medium | Medium | Structured logging with encoded fields; redaction list; bodies and upstream errors never logged; content logging disabled in the gateway. CT-22 failed: provider error texts and function names are stored in the gateway's log (section 12.1) | Periodic log sampling for secrets and content; scanner on log pipelines | Engineering lead |
 | SR-19 | **Webhook forgery or replay; forged browser return; false manual claim.** | Medium (once a gateway exists) | High | Server-side verification before any credit; de-duplication; `needs_review`; unique transaction reference; staff verification of manual top-up claims against the statement; body and rate limits on the webhook route | Payment reconciliation (R5); daily review; invariant I6 | Finance lead; engineering lead |
 | SR-20 | **BYOK key disclosure** (later): a customer's provider key leaks from storage, logs, errors or cross-tenant use. | Low to Medium | High | Separate gateway instance with no platform keys; envelope encryption bound to the tenant; `sk-bf-` prefix rejected; served-key verification; Core-authored errors; key value never logged; contract test CT-16 | Served-key mismatch alert; duplicate-fingerprint signal; log sampling | Engineering lead |
-| SR-21 | **Staff account takeover.** | Low to Medium | High | Mandatory TOTP; short sessions; admin listener not publicly routed; no self-service reset; maker-checker limits the damage of one account | `staff_login` anomalies; `mfa_failed`; audit review | Platform owner |
-| SR-22 | **Database copy or backup theft.** | Low | High | Hashes and ciphertext at rest; pepper and encryption keys outside the database; encrypted backups with the key held elsewhere; restricted read-only role | Access logs of backup storage; restore-drill findings | Operations lead |
+| SR-21 | **Staff account takeover.** | Low to Medium | High | Mandatory TOTP; short sessions; admin listener not publicly routed; no self-service reset; maker-checker limits the damage of one account; factor locked after 50 wrong codes. Whoever has access to the deployment can reset every account, without an alert. See also SR-30 | `staff_login` anomalies; `mfa_failed`; audit review | Platform owner |
+| SR-22 | **Database copy or backup theft.** | Low | High | Hashes and ciphertext at rest; pepper and encryption keys outside the database; encrypted backups with the key held elsewhere; restricted read-only role. No backup exists yet | Access logs of backup storage; restore-drill findings | Operations lead |
 | SR-23 | **Silent gateway misconfiguration**: profile key skipped or regenerated, compatibility plugin left on, passthrough open on one provider, configuration drift. | Medium | High | Configuration lint in CI; repeated authenticated canary per profile; prefix check in Core; file-authoritative configuration with the exceptions of section 7.4; adapter rejects reported drops and conversions; drift check (Phase 4) | Canary and drift alerts; contract suite; R3b | Engineering lead; operations lead |
 | SR-24 | **Abusive tenant causes a provider to suspend the platform's account.** | Medium | High | Acceptable-use policy; limits; prepaid only; abuse-response procedure; fast suspension. BDRouter holds no content, so detection relies on metadata and notices | Abuse signals (13.2); provider notices | Platform owner; support |
 | SR-25 | **Unverified gateway behaviour.** Controls rest on source reading of a fast-moving project; non-OpenAI-wire providers are unverified. | Medium | High | Contract tests gate every relied-on behaviour and every upgrade; real-provider smoke test per launch model; version and digest pin; anti-corruption layer limits the blast radius | Contract suite; reconciliation against gateway evidence (R3) | Engineering lead |
 | SR-26 | **Unreviewed legal and privacy obligations.** | Medium | High | Nothing asserted; legal review before launch; proposed retention schedule; sub-processor disclosure | Owner decision tracking (OD-05, OD-13, OD-14) | Platform owner |
-| SR-27 | **Account-recovery social engineering** (lost second factor, support reset). | Medium | Medium | Recovery codes; reset does not remove the second factor; a written, audited support procedure before TOTP is offered | Audit of support resets | Support lead |
+| SR-27 | **Account-recovery social engineering** (lost second factor, support reset). | Medium | Medium | Recovery codes; reset does not remove the second factor; a written, audited support procedure before TOTP is offered. The procedure and a function for it do not exist; the one for staff is in section 4.2 | Audit of support resets | Support lead |
 | SR-28 | **Plaintext link between Core and the gateway** is observed or altered. | Low | High | Same host or encrypted link as a deployment invariant; segment isolation | Deployment review; network policy tests | Operations lead |
 | SR-29 | **One provider answer stops the gateway for every customer.** A negative token count in a non-streamed answer ended the Bifrost process while its telemetry plugin was on (CT-13, section 7.12). | Low | High | The plugin is off in the template, and the lint requires that; automatic restart (exists in development); Core never charges impossible counts | Alert on a restart of the gateway; errors of requests in flight; readiness of Core | Engineering lead; operations lead |
+| SR-30 | **A flaw in a customer process gives staff access.** All Core processes share the role `bdrouter_app`, which can write the accounts, sessions and approvals of staff (section 9.1). | Low (needs foreign SQL in a customer process, or its database password) | High | **Open.** Today only parameterised SQL, the private staff listener and the custody of the password. Recommended before the first real staff account: a database role of its own for `core-admin` and the operator commands | Weak: a direct change writes no audit row; a login of staff at an odd time; comparison with a backup | Engineering lead |
+| SR-31 | **The newest audit rows are removed or replaced** by somebody who controls the database, before their head is exported; or the exported heads are changed, because they are in a file next to Core. | Low | Medium | Export every 5 minutes; alerts when it is late or the file is incomplete. **Left:** the exposure of one export interval, and a place outside the control of the operator, which waits for OD-11 (section 14.1) | `head_mismatch`, `export_stale`, `head_store_incomplete`; nothing for rows that were never exported | Platform owner; operations lead |
 
 ---
 
@@ -2689,20 +2993,33 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 
 **Phase 3 — Identity and access**
 
-- [ ] argon2id, session handling, cookies, CSRF token and origin check
-- [ ] Optional TOTP, recovery codes, replay protection; written recovery procedure
-- [ ] Throttling and enumeration-resistance tests
-- [ ] API keys: format, checksum, pepper, sealed cache with maximum age, revocation latency test
-- [ ] Rate, token and concurrency limits, and with them a bound on the memory of slow streams (section 6.7); lease
-      expiry; Valkey ACL users
-- [ ] Staff: command-line bootstrap, mandatory TOTP, role matrix tests, separate listener and cookie
-- [ ] `approval_requests` with the decider constraint; single-operator cap and daily review list, which
-      also shows every change of the cap
-- [ ] Audit log hash chain, external head export, verification job; `security_events`
-- [ ] Approval rules that the database does not enforce yet (open question 23 of section 20.2)
-- [ ] Tenant-isolation negative tests for every management endpoint
-- [ ] Idempotency scoping and the secret-response rule
-- [ ] Central redaction list for logs and audit rows
+*Phase 3 is built, not closed.* A ticked line exists in the repository with tests; the owner has not reviewed it, and
+all numbers are working defaults.
+
+- [x] argon2id, session handling, cookies, CSRF token and origin check (section 4.1)
+- [x] Optional TOTP, recovery codes, replay protection
+- [ ] Written recovery procedure for customers who lost the second factor, and the function for it (section 4.1)
+- [x] Throttling and enumeration-resistance tests
+- [ ] Check against known-breached passwords (section 4.1)
+- [x] API keys: format, checksum, pepper, sealed cache with maximum age, revocation latency test (section 4.3)
+- [x] Rate, token and concurrency limits; lease expiry; Valkey ACL users (sections 6.7 and 9.3)
+- [ ] A bound on the memory of slow streams for the whole process (section 6.7); only the number per organization is
+      bounded
+- [x] Staff: command-line bootstrap, mandatory TOTP, role matrix tests, separate listener and cookie (section 4.2)
+- [x] `approval_requests` with the decider constraint; single-operator cap (section 5.5)
+- [x] Daily review list as a filter of the approvals. It does not show changes of the cap, because only SQL can change
+      it today
+- [x] Audit log hash chain, head export to a development location, verification job; `security_events` (section 14)
+- [ ] External place for the head (OD-11), and a way to go on after a break of the chain
+- [x] Approval rules in the database: decided requests are frozen, and one approval covers one posting of a type
+- [ ] Comparison of amount and organization with the posting (open question 23 of section 20.2; Phase 5)
+- [x] Tenant-isolation negative tests for every management endpoint
+- [x] Idempotency scoping and the secret-response rule
+- [x] Protection of logs and audit rows against secrets: two lists of names. The logger withholds the value (section
+      14.4), and the audit log refuses the row (section 9.4)
+- [ ] **Before the first real staff account:** a database role of its own for the staff processes (section 9.1)
+- [ ] **Before a console is reachable by others:** content security policy and the other browser headers (OD-11)
+- [ ] **Before a real mail provider:** TLS and a login in the mail client (OD-12)
 
 **Phase 4 — Catalog and pricing**
 
@@ -2771,7 +3088,8 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 The complete list of owner decisions is in [PRD.md](./PRD.md). The table shows why each one matters here and what
 this document recommends. None is resolved by this document; **the owner decides**. Phase 1 added proposals that
 await the owner; they have the ids P1-01 to P1-09 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section
-12.3.
+12.3. The working defaults of Phase 3 have the ids P3-01 to P3-17 in
+[PHASE3_REPORT.md](./PHASE3_REPORT.md) section 7.
 
 | Id | Decision | Why it matters for security | Recommendation |
 |---|---|---|---|
@@ -2783,12 +3101,12 @@ await the owner; they have the ids P1-01 to P1-09 in [DEVELOPMENT_ROADMAP.md](./
 | OD-07 | Launch providers and models | Defines the gateway's egress allow-list, the sub-processor list and which contract tests apply | Start with few providers; each needs the real-provider smoke test |
 | OD-08 | Whether to offer BYOK | Adds the most sensitive customer secret to the platform | Only with the separate-instance design of ADR-23 |
 | OD-10 | Repository licence; whether the code stays public | A public repository needs every rule in section 15 from the first commit | Decide before or during Phase 1, because the repository is already public and code published without a licence is "all rights reserved" by default. It does not block Phase 1 work; the `LICENSE` file is added as soon as the owner decides. The rules of section 15 apply from the first commit either way |
-| OD-11 | Hosting target, region, deployment model | Determines network controls, TLS, secret store, backup storage, link encryption, DDoS protection, data residency | Choose before the first staging deployment in Phase 2 |
-| OD-12 | Email provider and sender domain | Account recovery and the vulnerability-reporting contact depend on it | Build against the mail port with the development adapter and choose a provider before real customers sign up; until a mailbox exists, use the code host's private vulnerability reporting |
+| OD-11 | Hosting target, region, deployment model | Determines network controls, TLS, secret store, backup storage, link encryption, DDoS protection, data residency | Choose before the first staging deployment. Since Phase 3 the browser headers of the consoles and the place of the exported audit head wait for it too |
+| OD-12 | Email provider and sender domain | Account recovery and the vulnerability-reporting contact depend on it | Build against the mail port with the development adapter and choose a provider before real customers sign up. The mail client needs TLS and a login first; until a mailbox exists, use the code host's private vulnerability reporting |
 | OD-13 | Provider procurement and terms on resale | An acceptable-use breach by one tenant can suspend the platform's account | Review each provider's terms before listing its models |
-| OD-14 | Data-retention periods, privacy policy, identity-verification requirements | Section 12.3 contains proposals only | Confirm with legal advice before any real customer |
+| OD-14 | Data-retention periods, privacy policy, identity-verification requirements | Section 12.3 contains proposals only. The clean-up job already works with them. The audit log keeps IP addresses for good, and the device cookie is a lasting identifier | Confirm with legal advice before any real customer |
 | OD-15 | Target scale | Sizes rate limits, connection limits and the load test | Provide before Phase 9 |
-| OD-17 | Staffing for maker-checker | Single-operator mode weakens the main insider control | End single-operator mode as soon as a second staff member exists |
+| OD-17 | Staffing for maker-checker | Single-operator mode weakens the main insider control. The cap of 0 and the waiting time of one week are working defaults | End single-operator mode as soon as a second staff member exists. Give each person one account |
 
 ### 20.2 Open design questions raised by this document
 
@@ -2797,20 +3115,20 @@ A row marked "Settled" records a point that has since been decided and names the
 
 | # | Question | Proposal | Close in |
 |---|---|---|---|
-| 1 | Session lifetimes are not fixed. | PROPOSED defaults: customer sessions idle 14 days, absolute 30 days; staff sessions idle 30 minutes, absolute 12 hours | Phase 3 |
-| 2 | TOTP replay protection needs a record of the last accepted time step; the drafted schema has none. | Add a last-accepted-step column to the factor tables | Phase 3, in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
-| 3 | The TOTP encryption key and its versioning are implied by the schema but not named in the architecture. | Dedicated key per surface, key version carried in the ciphertext | Phase 3 |
-| 4 | Recovery when a user has lost both authenticator and recovery codes. | Written support procedure with identity checks, audited | Phase 3 |
-| 5 | Staff password and second-factor reset path. | Reset by the `owner` role or the operator command line, audited; no public email flow | Phase 3 |
-| 6 | Retention deletion from append-only tables (`security_events`) cannot be done by the application role. | The narrowly scoped maintenance function proposed in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 (owned by the owner role, deletes only rows older than the retention horizon; the application role may only execute it). Alternatives: an operator-run task under the owner role, or partition drops | Phase 3, in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
-| 7 | Personal data inside hash-chained audit rows cannot be redacted later. | Decide the minimal set of personal fields before the first row is written | Phase 3 |
-| 8 | Whether staff reads of tenant data are audited, in addition to writes. | Audit reads of individual organizations' wallets, ledgers and requests | Phase 3 |
-| 9 | Per-request records hold no client address, which limits stolen-key investigations. | Consider a truncated address with short retention, subject to OD-14 | Phase 3 |
+| 1 | Built with working defaults that await the owner: customer sessions idle 14 days, absolute 30 days; staff sessions idle 30 minutes, absolute 12 hours. The number of sessions of one user has no limit. | Confirm the values, and decide a limit for the number | Owner's review of Phase 3 |
+| 2 | Settled: `last_used_step` remembers the last accepted time step, for customers and staff. | — | Section 4.1 |
+| 3 | Settled: one key per surface, and the version of the key is in the ciphertext. | — | Sections 10.5 and 11 |
+| 4 | Recovery when a **customer** has lost both authenticator and recovery codes. Neither a procedure nor a function exists. | Written support procedure with identity checks, audited; and a function for `owner` or the command line | Before TOTP is offered to real customers |
+| 5 | Settled: a staff password or second factor is reset on the operator command line only, audited; no public email flow and no reset in the Admin API. Working default, awaiting the owner. | An alert for these commands is missing | Section 4.2 |
+| 6 | Settled: the function `delete_expired_security_events()` belongs to the owner role, deletes only rows past their period, and is the only way for the application role. | — | Sections 9.1 and 12.3 |
+| 7 | Personal data inside hash-chained audit rows cannot be redacted later. The set of fields is built as section 12.3 says; it includes IP address and user agent. | Confirm the set together with the retention of the log (OD-14) | Before the first real customer |
+| 8 | Staff reads of customer data are audited (section 5.6). Open: lists of wallets and requests that no filter ties to an organization leave no row. | Record these lists too, or limit them | Owner's review of Phase 3 |
+| 9 | Per-request records hold no client address, which limits stolen-key investigations. Phase 3 did not change this. | Consider a truncated address with short retention, subject to OD-14 | With OD-14 |
 | 10 | Abuse handling without content: whether to add optional pre-dispatch moderation, or separate provider keys per risk tier. | Evaluate once providers are chosen; any content-based control must be reconciled with ADR-25 | Phase 5 |
 | 11 | The production location of the exported audit chain head (the export and its verification job exist from Phase 3, with a development location). | Write-once storage or an owner-controlled mailbox | With OD-11 |
 | 12 | Secret store, reverse proxy, staff access mechanism, monitoring and paging tools. | Choose with the hosting target | With OD-11 |
-| 13 | Encoding of the API key's prefix, secret and checksum. | An alphabet without the underscore separator. Phase 1 uses the encoding described in section 4.3 for development keys | Phase 3, in [API_SPECIFICATION.md](./API_SPECIFICATION.md) |
-| 14 | Whether a rotated API key's old secret has an overlap period. | Short and explicit, or none | Phase 3 |
+| 13 | Settled: the encoding of section 4.3, chosen in Phase 1 and kept in Phase 3. | — | Section 4.3 |
+| 14 | Settled as a working default, awaiting the owner: a rotated API key has no overlap (API-Q9). | — | Section 4.3 |
 | 15 | Phishing-resistant second factor for staff. | Add WebAuthn after v1 | Later |
 | 16 | Splitting the BYOK key-encryption key so the management API can encrypt but not decrypt. | Evaluate asymmetric wrapping or a key-management service | Phase 8 |
 | 17 | Container hardening of the gateway image under each restriction. | Try in Phase 1 and record what works. The file-system, capability and privilege restrictions work (section 7.11); resource limits are untested | Phase 2, before the staging deployment |
@@ -2819,10 +3137,15 @@ A row marked "Settled" records a point that has since been decided and names the
 | 20 | Bifrost must not share the database network of `core-api` and `core-admin`, which could otherwise reach its port (section 8.1). | Built in the development layout: a separate network `gw-db-net`. The hosting target needs the same or an equivalent restriction | The first staging deployment (Phase 2) |
 | 21 | How a process learns that it does not run in development, so that it can refuse `dev-only-` secrets (section 10.4). | Built in Core: `BDROUTER_ENVIRONMENT`, treated as non-development when it is missing. Open: the check of the PostgreSQL and gateway secrets by a deployment script | The first staging deployment (Phase 2) |
 | 22 | Who proposes dependency updates, and which cool-down applies to Go modules, actions and images (section 15.4). | Automated update pull requests with one cool-down for all ecosystems | Not assigned to a phase; proposed for Phase 2 |
-| 23 | The database accepts some money-related changes that only Core's code would prevent (section 9.2): changing an approval after its use, using it twice, posting without comparing amount and organization, and changing the organization of a key. The same change of a request or a hold is refused since Phase 2. | One use per approval, enforced by a constraint; the comparison in the posting trigger; column-level rights on `api_keys` as on `wallets` | Phase 3, before the first staff function that posts, in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
+| 23 | The database accepts some money-related changes that only Core's code would prevent (section 9.2): posting without comparing the amount and organization of the approval, and some postings without an approval. Closed in Phase 3: changing a decided approval, using it twice for one type of posting, and changing the organization of a key. | The comparison in the posting trigger | Before the first staff function that posts (Phase 5), in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
 | 24 | Bifrost's route for asynchronous chat cannot be closed by configuration, as far as known, and it stores answers (section 7.2). | Covered by the list of allowed routes of the path-filtering proxy | With the proxy (P1-03) |
-| 25 | A customer who opens many streams and reads none of them can take about 8 MiB of Core's memory for each, and nothing limits their number (section 6.7). | The concurrency limit per organization, and a limit on the waiting bytes of the whole process; measure before choosing numbers | Before customers have keys (Phase 3) |
+| 25 | An organization can have 20 streams at the same time, each of which can take about 8 MiB of Core's memory when nobody reads it (section 6.7). Many organizations together have no common limit. | A limit on the waiting bytes of the whole process; measure before choosing numbers | Before real customers have keys |
 | 26 | What monitors the gateway, whose own metrics went away with the telemetry plugin (section 14.4). | Restarts, memory and readiness from the container runtime, and Core's own counters for its calls | With the monitoring tools, before the first staging deployment (OD-11) |
+| 27 | Customer and staff processes share the database role `bdrouter_app` (sections 9.1 and 17, SR-30). | A role of its own for `core-admin` and the `bdrouter staff` commands | Before the first real staff account |
+| 28 | What an operator does to go on after a break of the audit chain, or after a restore to an earlier point (section 14.1). | A documented new beginning: an audited mark with the old head, the reason and the person | Before the first deployment with real data |
+| 29 | Accounts whose address was never verified stay in the database for good (section 12.3). | Delete them after a period | With OD-14 |
+| 30 | Somebody at a shared address who sends wrong attempts without end makes new logins from there wait up to 15 minutes. The staff login has no device cookie. | Let attempts with a valid device cookie skip the count of the network; add the cookie for staff before the listener is reachable by others | Owner's review of Phase 3 |
+| 31 | At the end of a pepper rotation nothing lists, ends or announces the API keys that are left (section 4.3). The same is true for recovery codes after a change of a session key (section 10.5). | An operator command for both; a hash key for recovery codes that does not depend on the session key | Before the first rotation with real customers |
 
 ### 20.3 Assumptions
 

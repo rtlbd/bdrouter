@@ -31,6 +31,9 @@ Run the suites that need Docker when you change what they cover:
 | The request or money path | `make test-e2e` |
 | `deploy/compose/` | `make dev-check` |
 
+To try something by hand in the development stack, `make staff` runs an operator command such as creating a staff user,
+and `make credit` gives an organization fake credit.
+
 CI runs all of them, plus a scan of the dependencies (`make vuln-check`) and the image builds.
 
 ## Rules

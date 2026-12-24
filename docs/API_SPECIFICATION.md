@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning); updated in Phases 1 and 2 |
-| Date | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
+| Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
+| Date | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -15,15 +15,14 @@ console, the **Admin API** used by staff, the inbound payment webhooks (a later 
 operational endpoints. It is the home of all endpoint contracts: paths, parameters, response shapes, error
 formats, headers, idempotency rules and compatibility notes.
 
-It is a design, not an implementation. Phase 1 wrote the machine-readable OpenAPI 3.1 files, which are the
-source of truth (section 8). They fix shared conventions and error formats, and each endpoint is added to them
-together with its handler. So far that is one: `POST /v1/chat/completions`, with and without streaming, for text
-only. Paragraphs marked **Phase 1** or **Phase 2** say what the code does today; the choices they describe await the
-owner's review.
-No production domain, server,
-hosting environment or payment gateway exists, so every base URL is a placeholder such as
-`{INFERENCE_BASE_URL}`. All JSON examples are minimal and illustrative; every price, exchange rate and volume in
-an example is ILLUSTRATIVE and is not a real BDRouter price or rate.
+It is a design, not an implementation. The machine-readable OpenAPI 3.1 files are the source of truth (section 8).
+They fix shared conventions and error formats, and each endpoint is added to them together with its handler.
+Section 1.5 says which endpoints exist. Paragraphs marked **Phase 1**, **Phase 2** or **Phase 3** say what the code
+does today; the choices they describe await the owner's review. Every number chosen in Phase 3 is a working
+default, awaiting the owner. Nothing is deployed. No production domain, server, hosting environment, email provider
+or payment gateway exists, so every base URL is a placeholder such as `{INFERENCE_BASE_URL}`. All JSON examples are
+minimal and illustrative; every price, exchange rate and volume in an example is ILLUSTRATIVE and is not a real
+BDRouter price or rate.
 
 Topics owned by other documents are summarised here in two or three sentences and linked: the request lifecycle
 and the decisions behind it ([ARCHITECTURE.md](./ARCHITECTURE.md)), tables and columns
@@ -58,7 +57,7 @@ deviation counts as a fail; its disposition is a proposal to the owner unless th
 
 | Term | Meaning |
 |---|---|
-| Core | BDRouter Core, the Go backend. One binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer Management API and payment webhooks), `admin` (staff Admin API on its own listener), `worker`, `migrate`, `staff` and `serve` (ADR-21). |
+| Core | BDRouter Core, the Go backend. One binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer Management API and payment webhooks), `admin` (staff Admin API on its own listener), `worker`, `migrate`, `staff` and `serve` (ADR-21). `serve` runs the first four in one process and starts only in development. |
 | The gateway | Bifrost OSS, first pinned at release v2.9.2 (ADR-26). It is a private data plane that only Core can reach; it is never exposed to customers (ADR-02). |
 | First release | The same as "v1" in the sibling documents: the scope of Phases 1 to 6, hardened in Phase 9 ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md)). The path segments `/v1`, `/api/v1` and `/admin/v1` are API versions and are a separate notion (section 8). |
 | Later | Designed for, so that the shape is agreed, but not part of the first release. |
@@ -119,6 +118,13 @@ The recommended default (ADR-30) is: console and Management API on one origin, p
 that the public reverse proxy does not route by default (reachable through a VPN or an IP allow-list); distinct
 cookie names for customers and staff. The reverse proxy product and the hosting target are not chosen (OD-11).
 
+**Phase 3** reads two of these names. `CONSOLE_BASE_URL` and `ADMIN_BASE_URL` are the origins from which a browser
+may send a state-changing request to the Management API and to the Admin API (section 4.1). `CONSOLE_BASE_URL` is
+also the start of the links in emails. Outside development both must begin with `https://`, or Core does not start.
+In development the server of the staff console forwards `/admin/v1`, so that console and API share an origin there
+too. No code reads `PUBLIC_INFERENCE_BASE_URL` yet. `MANAGEMENT_API_BASE_URL` is a setting of the customer console and
+not of Core.
+
 ### 1.3 Who calls what
 
 ```mermaid
@@ -151,6 +157,17 @@ change the version; breaking changes need a new major version. The rules are in 
 | Management API | auth, profile, personal organizations, notification settings, API keys, wallet and transactions, manual top-up claims, usage, request history, public catalog | organization creation, members, invitations, bring-your-own-key (BYOK) credentials and provider settings, self-service email change and account deletion | — |
 | Admin API | staff auth, staff users, catalog (providers, provider models, models, routes and probe), prices, FX rates, organizations, users, wallets, approvals, payments and manual top-up review, refunds, request and usage search, reconciliation, audit log, system settings and drain mode, gateway health | BYOK administration, payment gateway operations | customer impersonation (ADR-31) |
 
+**What is built after Phase 3.** Every other endpoint of this document is a design.
+
+| Surface | Endpoints that exist | Specified here, not built |
+|---|---|---|
+| Inference API | `POST /v1/chat/completions` for text | Embeddings and model listing (section 3.8), tools, images and structured output (section 3.3) |
+| Management API | Sections 4.4 (auth), 4.5 (profile, organizations, notification settings) and 4.6 (API keys) | Wallet, top-ups, usage, requests and the public catalog (sections 4.7 to 4.10) |
+| Admin API | Sections 5.4 (auth), 5.5 (staff), 5.11 (organizations), 5.12 (users), 5.13 (wallets, read only), 5.14 (approvals; one kind can be requested), 5.16 (requests, without `GET /usage`) and 5.18 (audit log) | Catalog, routes, prices, rates, payments, refunds, reconciliation, system settings and gateway health (sections 5.6 to 5.10, 5.15, 5.17, 5.19, 5.20) |
+
+The staff console (`apps/admin`) has screens for the endpoints of the Admin API. The customer console (`apps/web`) has
+none yet, so the Management API is used by tests only.
+
 ---
 
 ## 2. Common conventions
@@ -167,15 +184,18 @@ These conventions apply to all three surfaces unless a section says otherwise.
 - Field names are `snake_case`. Enumerated values are lower-case strings and are the same values that the
   database stores (see [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 - Request bodies are validated against a positive allow-list. On the Inference API an unknown field is rejected
-  with 400 `unsupported_parameter` (ADR-13). On the Management and Admin APIs an unknown field is rejected as a
-  validation error. BDRouter never ignores a request field silently, except the three documented fields in
-  section 3.3.
+  with 400 `unsupported_parameter` (ADR-13). On the Management and Admin APIs an unknown field, a value of the wrong
+  type and a wrong query parameter are answered with 422 `validation_failed`; a body that is not a JSON object is
+  answered with 400 `malformed_request`. BDRouter never ignores a request field silently, except the three documented
+  fields in section 3.3.
+- A body of the Management or Admin API may have at most 64 KiB (413 `request_too_large`). The limit of the Inference
+  API is in section 3.11.
 
 ### 2.2 Identifiers
 
 | Identifier | Format | Where it appears |
 |---|---|---|
-| Resource id | UUID version 7 generated by Core, canonical lower-case string. UUIDv7 values sort by creation time. | `id` fields and path parameters such as `{org_id}` and `{key_id}` |
+| Resource id | UUID version 7 generated by Core, canonical lower-case string. UUIDv7 values sort by creation time. In a path of the Management or Admin API a value that is no UUID is answered like an unknown id, with 404. | `id` fields and path parameters such as `{org_id}` and `{key_id}` |
 | `request_id` | UUIDv7 assigned by Core to every HTTP request at ingress. For inference requests it is also the primary key of the stored request record. | Response header `x-request-id`; `GET /orgs/{org_id}/requests/{id}` |
 | `attempt_id` | UUIDv7 generated by Core for each upstream call and sent to the gateway (ADR-12). The first release makes exactly one upstream call per customer request. | Admin request detail only; never shown to customers |
 | Model slug | The public model identifier, a string that contains a slash, in the style `openai/gpt-4o` (illustrative; launch models are OD-07). | `model` field of inference requests; `id` in `GET /v1/models`; `{slug...}` path parameters |
@@ -241,6 +261,7 @@ List endpoints on the Management and Admin APIs use cursor pagination.
 | Order | Newest first unless an endpoint states otherwise; the order is stable because ids are UUIDv7 |
 | Cursor | Opaque to clients; valid only with the same filters; clients must not construct or parse it |
 | Page size | Default 50, maximum 200 (the `limit` parameter in `management.yaml` and `admin.yaml`) |
+| Wrong `limit` or `cursor` | 422 `validation_failed` |
 | Totals | No total count is returned |
 
 The Inference API does not paginate: `GET /v1/models` returns the complete list.
@@ -252,33 +273,53 @@ Different operations are made safe against repetition by different keys. The com
 
 | Operation | What makes it idempotent | Visible to clients as |
 |---|---|---|
-| Management and Admin `POST` requests | The `Idempotency-Key` request header, recorded in the `idempotency_keys` table together with a hash of the request | Header on the request; replay behaviour below |
+| Management and Admin requests that create something (table below) | The `Idempotency-Key` request header, recorded in the `idempotency_keys` table together with a keyed hash of the request body | Header on the request; replay behaviour below |
 | Inference settlement | `request_id` (reservation compare-and-set, `usage_records` primary key and ledger key `usage:<request_id>`; ADR-17) | Nothing; a request is charged at most once |
 | Top-up credit | Payment intent id plus the unique transaction reference (ledger key `topup:<intent_id>`) | A second claim with the same transaction reference is refused while an earlier claim that is not rejected, cancelled or expired holds it |
-| Approval decisions | The approval id | A second decision on a decided approval is refused |
+| Approval decisions | The approval id | A second decision on a decided approval is refused with 409 `approval_not_pending` |
 | Inbound webhooks (Later) | `(provider, dedupe_key)` | Nothing; duplicates are acknowledged and ignored |
 
-**`Idempotency-Key` rules (Management and Admin `POST`).**
+**`Idempotency-Key` rules (Management and Admin APIs).**
 
-1. The key is an opaque client-generated string (a UUID is recommended). It is scoped to the principal, the
-   organization, the method and the route, so the same key on a different route is a different key.
-2. First use: the request is processed; the record moves from `in_progress` to `completed`.
+1. The key is an opaque client-generated string of 1 to 255 visible ASCII characters (a UUID is recommended). The
+   header is optional: without it the request simply runs. The key is scoped to the principal, the organization, the
+   method and the path with its ids, so the same key on a different path is a different key. Requests without a
+   session (`POST /auth/register`) share one principal, so a key that somebody else used with another body is refused.
+2. First use: the request is processed; the record moves from `in_progress` to `completed` in the transaction of the
+   effect. A request that is refused gives the key free again, so a corrected request can use it.
 3. Repeat with the same key and the same request body, after completion: the original outcome is returned
    without repeating the side effect. For endpoints on the explicit non-secret allow-list the stored response
    status and body are replayed.
-4. **Secret-bearing endpoints never store their response.** An endpoint whose response contains a secret (API
-   key creation and rotation, TOTP enrolment, recovery-code generation, and later BYOK credential creation)
-   stores only the type and id of the resource it created. A replay returns 409 `idempotency_replay` with the
-   resource id and without the secret. A client that lost the secret revokes the resource and creates a new one.
-   This keeps plaintext keys and TOTP seeds out of the database.
-5. Repeat while the first request is still in progress, or with the same key and a different request body: the
-   request is refused with a conflict and nothing is executed. The problem codes for these two cases are fixed
-   in the OpenAPI files (proposal: `idempotency_in_progress` and `idempotency_key_reused`).
-6. Keys expire (the retention period is configuration; proposal: 24 hours). After expiry a key may be reused.
-7. Which endpoints replay a stored body is declared per operation in the OpenAPI files. The allow-list contains
-   only responses that hold no secret; the endpoint tables in sections 4 and 5 show the intended behaviour.
+4. **Secret-bearing endpoints never store their response.** An endpoint whose response contains a secret (API key
+   creation and rotation, TOTP enrolment, recovery-code generation, creation of a staff user with its first
+   password, and later BYOK credential creation) stores only the type and id of the resource it created. A replay
+   returns 409 `idempotency_replay` with `resource_type`, `resource_id` and without the secret. A client that lost
+   the secret revokes the resource and creates a new one. This keeps plaintext keys and TOTP seeds out of the
+   database.
+5. Repeat with the same key and a different request body: 409 `idempotency_key_reused`, whatever became of the first
+   request. Repeat with the same body while the first request is still in progress: 409 `idempotency_in_progress`.
+   Nothing is executed in either case. A claim whose process died is taken over by a repetition after one minute.
+6. A key is remembered for 24 hours (a constant of the code; working default). After that it may be reused.
+7. Which endpoints replay a stored body is declared per operation in the OpenAPI files
+   (`x-bdrouter-idempotency`: `stored-response` or `resource-only`). The allow-list contains only responses that hold
+   no secret.
 8. `GET`, `PATCH`, `PUT` and `DELETE` requests do not use the header: reads are safe, and the writes are
-   defined so that repeating them yields the same state.
+   defined so that repeating them yields the same state. The one exception is
+   `PUT /admin/v1/orgs/{org_id}/limits`, because it creates an approval request.
+
+The operations that take the header today. Any other operation ignores it:
+
+| Surface | Operation | A repetition gets |
+|---|---|---|
+| Management | `POST /auth/register` | The stored response |
+| Management | `POST /auth/mfa/totp/enroll`, `POST /auth/mfa/recovery-codes` | 409 `idempotency_replay`, `resource_type` `totp_factor` |
+| Management | `POST /orgs/{org_id}/api-keys`, `POST /orgs/{org_id}/api-keys/{key_id}/rotate` | 409 `idempotency_replay`, `resource_type` `api_key`; after a rotation the id is that of the new key |
+| Admin | `POST /auth/mfa/totp/enroll`, `POST /auth/mfa/recovery-codes`, `POST /staff` | 409 `idempotency_replay`, `resource_type` `staff_user` |
+| Admin | `PUT /orgs/{org_id}/limits` | The stored response: the approval as it was created |
+
+Tests: `apps/core/internal/idempotency/integration_test.go`, `TestARepetitionNeverShowsASecret` in
+`apps/core/cmd/bdrouter/access_integration_test.go` and `TestARepetitionShowsNoSecret` in
+`apps/core/internal/admin/integration_test.go`.
 
 **The Inference API has no idempotency key in the first release.** BDRouter does not deduplicate client retries
 of inference calls: a retried request is a new request with its own hold and its own charge. Inference
@@ -337,9 +378,8 @@ authorization: Bearer bdr_live_<key_prefix>_<secret><checksum>
 
 This encoding was chosen in Phase 1 (`apps/core/internal/apikeys`). Base 62 uses the digits `0`–`9`, `a`–`z`,
 `A`–`Z` in that order, padded on the left with `0` to the fixed length. A key is therefore always 71 characters
-long, and no part after `bdr_live_` contains an underscore. Clients should treat a key as an opaque string. No
-customer key exists yet, so Phase 3 confirms or changes the encoding ([SECURITY.md](./SECURITY.md) section 20.2,
-item 13).
+long, and no part after `bdr_live_` contains an underscore. Clients should treat a key as an opaque string. The keys
+that customers create since Phase 3 have this form unchanged (`TestGeneratedKeysHaveTheDocumentedForm`).
 
 Rules:
 
@@ -349,27 +389,36 @@ Rules:
 - A BDRouter key never starts with `sk-bf-`. That prefix belongs to the gateway's own virtual keys (BF-30,
   Verified (tag)), which are internal routing profiles and are never issued to customers (ADR-06).
 - Scopes: `inference` is required for `POST /v1/chat/completions` and `POST /v1/embeddings`; `models.read` is
-  required for `GET /v1/models` and `GET /v1/models/{model...}`. Whether `inference` implies `models.read` is
-  open (API-Q2); the console is expected to grant both by default.
-- Checks performed on every request: key well-formed (checksum), key known, secret matches, key status
-  `active`, not expired, scope, client IP inside the key's `allowed_ips` when that list is set, organization
-  status. Failures map to 401 `invalid_api_key` or to a 403 code; an organization whose available balance is
-  zero or negative is refused at this step with 402 `insufficient_balance` (section 3.9). That early refusal
-  can only refuse early, never admit; the reserve statement stays the authority. It is designed as a flag in the
-  authentication cache. **Phase 2** has the refusal and no cache: Core reads the wallet from PostgreSQL once per
-  request, after the key and before the body.
-  The early refusal applies only while the wallet is `active`; for a frozen or closed wallet the answer is 403
-  `wallet_inactive`, whatever the balance (section 3.9.3). The response for an unknown key and for a wrong
-  secret is identical.
+  required for `GET /v1/models` and `GET /v1/models/{model...}`. Neither implies the other (API-Q2). A key that is
+  created without `scopes` gets both.
+- Checks performed on every request, in this order; the first refusal is the answer:
+  1. the client address, if it sent too many requests without a valid key (429, section 3.11);
+  2. the key: well-formed (checksum), known, secret matches, status `active`, not expired; otherwise 401
+     `invalid_api_key`, with the same answer for each of these cases;
+  3. the scope, and the client IP inside the key's `allowed_ips` when that list is set; otherwise 403
+     `permission_denied`;
+  4. the organization status; otherwise 403 `account_suspended`;
+  5. the wallet status; otherwise 403 `wallet_inactive`, whatever the balance (section 3.9.3);
+  6. an available balance that is zero or negative: 402 `insufficient_balance`. The message says that nothing is
+     available and names no amount, because the state may come from the cache.
+
+  All of this happens before the body is read. The model list of the key (`allowed_models`) is checked once the
+  body is known. The refusals of steps 4 to 6 can only refuse early, never admit; the reserve statement stays the
+  authority.
 - **Revocation latency.** Authentication results are cached for at most 30 seconds (ADR-18) and the cache is
   invalidated on revocation. A revoked key therefore stops working at once in the normal case and within 30
   seconds in the worst case. This bound is part of the public contract.
+- **What the cache does (Phase 3).** Core keeps a sealed entry per key in Valkey and believes it for 30 seconds, or
+  for 2 seconds when the entry refuses because of the organization or the wallet, so that a reactivated
+  organization or a credited wallet works again soon. Unknown keys and wrong secrets are never cached. An edit, a
+  rotation and a revocation of a key delete the entry at once. The suspension of an organization, the freeze of a
+  wallet and an approved change of limits delete nothing; they reach the Inference API when the entry ends. The
+  expiry date is compared on every request. Without Valkey, Core asks PostgreSQL on every request, and all of this
+  holds at once. Tests: `TestARevokedKeyStopsAtOnce` and `TestARevokedKeyStopsWithinTheLifetimeOfTheCache` in
+  `apps/core/cmd/bdrouter/access_integration_test.go`, `apps/core/internal/apikeys/service_integration_test.go`,
+  and `TestStaffSuspendsAnOrganization` and `TestWithoutValkey` in `tests/e2e/access_test.go`.
 - Only the `authorization` header is read. No other customer header changes behaviour, and no customer header is
   forwarded upstream (ADR-13).
-- **Phase 1** answers 401 `invalid_api_key` for everything that is wrong with a key: also when it lacks the scope
-  `inference`, when its organization is suspended, and when it has a model or IP restriction, which Phase 1 cannot
-  enforce and therefore refuses. The 403 codes for keys and organizations and the authentication cache arrive with
-  the key management of Phase 3.
 - The Inference API is designed for server-to-server use. Whether browsers may call it cross-origin is open
   (API-Q1); an API key must never be embedded in browser or mobile application code.
 
@@ -382,7 +431,7 @@ Rules:
 | `GET /v1/models` | List the models this key may use | No | `models.read` |
 | `GET /v1/models/{model...}` | Retrieve one model by slug | No | `models.read` |
 
-**Phase 2** serves only the first one. The other paths answer 404 `not_found`.
+Only the first one is built. The other paths answer 404 `not_found`.
 
 ### 3.3 `POST /v1/chat/completions`: parameter handling
 
@@ -419,7 +468,8 @@ Notes on the table:
   read, cached write, per request) cannot express.
 - **`store`** would create provider-side stored state, which BDRouter does not offer (ADR-06).
 - **`user`, `safety_identifier`, `metadata`** are accepted so that existing client code keeps working, but they
-  are not sent to the provider and not stored. They are the only fields that are ignored rather than rejected.
+  are not sent to the provider and not stored. `metadata` still has to respect the limit of names per object (section
+  3.11). They are the only fields that are ignored rather than rejected.
 - **`stream_options`** accepts only the member `include_usage`.
 - **Unknown fields** at any level of the body that Core models are rejected. This includes provider-specific
   extras that some SDKs let callers add to the body.
@@ -442,6 +492,10 @@ Notes on the table:
 An optional field that is null counts as absent. A field that appears twice, a name in another letter case, invalid
 UTF-8 and text after the JSON value are refused as well. `stream_options` without `"stream": true` is refused with 400
 `invalid_request`. The `streaming` capability of a model is not checked yet.
+
+**Phase 3** bounds the lists of a body while it is read: messages and content parts, stop sequences, and names per
+object. More of them than section 3.11 allows is 400 `invalid_request`, with `param` naming `messages` or `stop`, and
+without `param` for the names.
 
 ### 3.4 Output cap and `x-bdrouter-max-output-tokens`
 
@@ -502,7 +556,10 @@ x-request-id: <request_id>
 x-bdrouter-max-output-tokens: 256
 x-ratelimit-limit-requests: <n>
 x-ratelimit-remaining-requests: <n>
-x-ratelimit-reset-requests: <value>
+x-ratelimit-reset-requests: <seconds>s
+x-ratelimit-limit-tokens: <n>
+x-ratelimit-remaining-tokens: <n>
+x-ratelimit-reset-tokens: <seconds>s
 
 {
   "id": "chatcmpl-<request_id>",
@@ -573,7 +630,7 @@ sequenceDiagram
 | Terminator | A normally completed stream ends with `data: [DONE]`. If the usage has arrived and only the end marker of the gateway is missing, the stream counts as complete: it ends with `[DONE]` and is charged. |
 | Mid-stream failure | After the first event, Core emits exactly one event `data: {"error": {...}}` using the error object of section 3.9, authored by Core, and closes the connection without `[DONE]`. The HTTP status was already 200 at that point. |
 | Failure before the response starts | Returned as an ordinary JSON error with its HTTP status (section 3.9), not as a stream. Core sends status 200 and the headers only together with the first event, so this covers everything up to the first output of the model. A provider that sends its headers and then nothing gives 502 `upstream_error`. |
-| Headers | `x-request-id`, `x-bdrouter-max-output-tokens`, `cache-control: no-store` and, once they exist, the rate-limit headers are sent with the response headers. |
+| Headers | `x-request-id`, `x-bdrouter-max-output-tokens`, `cache-control: no-store` and the rate-limit headers (section 3.10) are sent with the response headers. |
 
 Illustrative stream, for a client that asked for usage:
 
@@ -623,6 +680,9 @@ is based on exact, provider-reported usage instead of an estimate.
 Further points:
 
 - **Phase 2** always drains. The policy `cancel` is not built.
+- **Phase 3:** a drained request keeps its slot of the concurrency limit (section 3.11) until the upstream call has
+  ended. A client that breaks off and sends the request again uses two slots. In the normal case the slot is free
+  before the client sees the end of the answer, so the next request can follow at once.
 - **A client that does not read is treated as one that has left.** Core reads from the gateway at its own pace and
   keeps what the client has not taken. It gives the client up when the client needs more than 30 seconds to take a
   piece of 64 KiB, when more than 4 MiB waits, or one minute after the maximum request duration. The call is then
@@ -645,6 +705,8 @@ are executed and both are charged. SDKs that retry automatically on timeouts, 42
 configured with this in mind (section 3.12).
 
 ### 3.8 Embeddings and model listing
+
+None of the three endpoints of this section is built.
 
 #### 3.8.1 `POST /v1/embeddings`
 
@@ -757,23 +819,25 @@ not loop on a condition that only a top-up can fix.
 
 | Situation | Response | Stored as a request record |
 |---|---|---|
-| Drain mode is on (planned gateway restart, section 5.19) | 503 `service_unavailable` with `retry-after` | No |
+| Drain mode is on (planned gateway restart, section 5.19; not built) | 503 `service_unavailable` with `retry-after` | No |
 | Key malformed, unknown, wrong secret, revoked or expired | 401 `invalid_api_key` | No |
-| Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied`; today 401 `invalid_api_key` | No |
-| Organization suspended | 403 `account_suspended`; today 401 `invalid_api_key` | No |
-| Model is not in the key's `allowed_models` | 403 `model_not_allowed`; today every key with such a list gets 401 `invalid_api_key` | No |
-| Model slug unknown | 404 `model_not_found` with `param: "model"` | No |
+| Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied` | No |
+| Organization suspended or closed | 403 `account_suspended` | No |
+| Model is not in the key's `allowed_models` | 403 `model_not_allowed` with `param: "model"`; the same answer for a slug that does not exist, so a restricted key learns nothing about the catalog | No |
+| Model slug unknown, for a key without `allowed_models` | 404 `model_not_found` with `param: "model"` | No |
 | The path, or the method on that path, is not an endpoint of this API; answered without authentication | 404 `not_found` | No |
 | Model exists but cannot be served now (no active route) | 503 `model_unavailable` | No |
 | Body is not valid JSON, a required field is missing, or a value is out of range | 400 `invalid_request` | No |
 | A rejected or unknown parameter, or a capability the model lacks | 400 `unsupported_parameter` | No |
-| Body larger than the limit | 413 `request_too_large` | No |
-| Per-IP, per-key or per-organization rate limit | 429 `rate_limit_exceeded` with `retry-after` | No |
+| Too many messages, content parts, stop sequences or names in an object (section 3.11) | 400 `invalid_request` | No |
+| Body larger than the limit | 413 `request_too_large`. A declared `content-length` above the limit is refused before the key is looked at. | No |
+| Too many requests without a valid key from one address | 429 `rate_limit_exceeded` with `retry-after`, before the key is looked at | No |
+| Requests or tokens per minute, of the key or of the organization | 429 `rate_limit_exceeded` with `retry-after` | No |
 | Per-organization concurrent request limit | 429 `concurrency_limit_exceeded` with `retry-after` | No |
 | No valid price or exchange rate, or the exchange rate is older than the configured maximum age (that check is not built) | 503 `pricing_unavailable` | No |
 | The system settings cannot be read, and the last values are older than 30 seconds | 503 `service_unavailable`; a hold cannot be computed without them | No |
 | The hold is not affordable, or the organization is blocked because its available balance is zero or negative, and the wallet is active | 402 `insufficient_balance` | No |
-| The wallet is frozen or closed, whatever its balance | 403 `wallet_inactive`; refused before a hold is placed; not retryable. The admission update returns zero rows both for a shortage and for an inactive wallet; after a zero-row result Core reads the wallet status and answers 402 `insufficient_balance` for an active wallet and 403 `wallet_inactive` otherwise. Wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance is answered with 403, not 402. Phase 2 reads both from the database for each request. The later cached entry can only refuse early, never admit: within its bound of at most 30 seconds (section 3.1) a wallet that was just frozen may still be answered 402 at authentication, or pass on to the reserve statement, which refuses it. | No |
+| The wallet is frozen or closed, whatever its balance | 403 `wallet_inactive`; refused before a hold is placed; not retryable. The admission update returns zero rows both for a shortage and for an inactive wallet; after a zero-row result Core reads the wallet status and answers 402 `insufficient_balance` for an active wallet and 403 `wallet_inactive` otherwise. Wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance is answered with 403, not 402. The cached entry (section 3.1) can only refuse early, never admit. A wallet that was just frozen may therefore still be answered 402 for up to 2 seconds, or pass on to the reserve statement, which refuses it. | No |
 | The gateway cannot be reached, or drops the request because its queue is full | 503 `service_unavailable`; hold released | Yes |
 | The gateway answers with a fault of its own | 502 `upstream_error`; hold released | Yes |
 | The answer of the gateway is lost or unreadable after the request was sent, so nobody knows what happened | 502 `upstream_error`, or the error event after the first chunk; the hold stays until the case is settled from gateway evidence ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 6.8) | Yes |
@@ -790,10 +854,14 @@ not loop on a condition that only a top-up can fix.
 | Core has to stop before the call is over | 503 `service_unavailable`, or the error event after the first chunk; the hold is settled as after the backstop | Yes |
 | Unexpected failure inside Core | 500 `internal_error` | Depends on where it failed |
 
-Requests rejected before a hold is placed (the rows marked "No") are not stored individually. They are counted
-per hour, organization, key and error code, and those counts are shown by the usage endpoint (section 4.9); they are
-not counted yet. Rate limits, the concurrency limit and drain mode do not exist yet either. The only 429 today is
-that of the provider.
+Requests rejected before a hold is placed (the rows marked "No") are not stored individually. The design counts them
+per hour, organization, key and error code, and shows those counts at the usage endpoint (section 4.9). They are not
+counted yet; there are only the metrics of the process.
+
+**Order of the checks (Phase 3).** Client address; key, scope, organization and wallet (section 3.1); requests per
+minute and the concurrency limit; then the body is read and checked; the model list of the key; the model, its
+route, the output cap and the price; tokens per minute; the hold. A 429 for requests or concurrency can therefore
+come before a 400, and a request that is refused later still counts as one request.
 
 **Message rule.** Customer-visible messages are composed by Core from the fault domain, the status and the code.
 The gateway classifies its errors by fault domain (caller, policy, provider, gateway; BF-43, Verified (tag) for
@@ -820,48 +888,54 @@ row of the charging policy is to be confirmed by the owner (OD-03).
 | `x-request-id` | All | Core's `request_id` |
 | `cache-control: no-store`, `x-content-type-options: nosniff` | All JSON answers and all streams | Standard protection of private answers |
 | `x-bdrouter-max-output-tokens` | Chat completions for which a cap was computed, error answers included | The effective output cap (section 3.4) |
-| `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Authenticated responses | Request-rate limit, remaining requests in the current window, and when the window resets |
-| `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens` | Authenticated responses | The same for the token-rate limit |
-| `retry-after` | 429 and 503 | Seconds to wait before retrying. Today always 5; Core does not pass on a value of the provider. |
+| `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Every answer, errors included, to a request whose key was accepted (section 3.1); not on a refusal of the key, the organization or the wallet | Request-rate limit, remaining requests in the current window, and the time until the window begins anew |
+| `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens` | The same answers, once the tokens of the request were counted | The same for the token-rate limit |
+| `retry-after` | 429 and 503 | Seconds to wait before retrying. For a rate limit of Core: until the window begins anew. For the concurrency limit, for a 503 and for a 429 of the provider: 5. Core does not pass on a value of the provider. |
 
 Notes:
 
-- No `x-ratelimit-*` header is sent today, because there are no rate limits yet.
-
-- Rate limits exist per key and per organization (section 3.11). Which of the two the headers describe when both
-  apply (the proposal is the one closer to exhaustion) and the format of the `reset` values are fixed in the
-  OpenAPI file (API-Q7).
-- The token-rate limit counts Core's pre-dispatch estimate of the request, not the tokens finally used.
+- Rate limits exist per key and per organization (section 3.11). When both apply, the headers describe the one with
+  less left. A `reset` value is a whole number of seconds with its unit, rounded up, for example `12s` (API-Q7).
+- A window lasts 60 seconds and begins with its first request. A request that the request limit or the concurrency limit
+  refuses is counted against none of the limits. One that the token limit refuses adds no tokens, but it was counted as
+  a request before (section 3.9.3).
+- The token-rate limit counts Core's pre-dispatch estimate of the input plus the output cap, not the tokens finally
+  used. A request whose estimate is larger than the whole limit is always refused; a smaller `max_tokens` helps.
 - No gateway or provider header is ever passed through: `x-bifrost-*` headers (for example the gateway's echo
   of the request id; BF-44, Verified (tag)), provider rate-limit headers and provider request ids stop at Core
   (ADR-13).
-- The limits are enforced with counters in Valkey. If Valkey is unavailable, Core falls back to a conservative
-  in-process limiter; limits may then be stricter and the header values approximate. Money safety never depends
-  on Valkey (ADR-18).
+- The limits are enforced with counters in Valkey, which all processes share. If Valkey is unavailable, each process
+  counts by itself and allows half of each limit, at least 1; the headers then show the halved limit. Money safety
+  never depends on Valkey (ADR-18).
+- Tests: `apps/core/internal/ratelimit`, `apps/core/internal/inference/limits_integration_test.go`, and
+  `TestLimitsOfAnOrganization` and `TestWithoutValkey` in `tests/e2e/access_test.go`.
 
 ### 3.11 Limits
 
-Phase 0 fixes which limits exist and where they are configured. It fixes no numeric values except where stated;
-target scale is an owner decision (OD-15). The two system settings below are rows of `system_settings` since Phase 2;
-their values are working defaults, awaiting the owner. Rate and concurrency limits do not exist yet.
+Phase 0 fixes which limits exist and where they are configured. The target scale is an owner decision (OD-15), so
+every number below is a working default, awaiting the owner. The two system settings below are rows of
+`system_settings` since Phase 2; the rate limits, the concurrency limit and the limits of messages and names exist
+since Phase 3.
 
 | Limit | Where it is set | When exceeded |
 |---|---|---|
-| Request body size | Core configuration (`MAX_REQUEST_BODY_BYTES`; default 10 MiB, that is 10,485,760 bytes; one value for all three surfaces); the gateway's own body limit is set to match | 413 `request_too_large` |
-| Pre-authentication rate per client IP | Core configuration | 429 `rate_limit_exceeded` |
-| Requests per minute and tokens per minute, per key | The key's `rpm_limit` and `tpm_limit` (optional) | 429 `rate_limit_exceeded` |
-| Requests per minute and tokens per minute, per organization | Organization limits, set by staff | 429 `rate_limit_exceeded` |
-| Concurrent requests per organization | Organization limits, set by staff | 429 `concurrency_limit_exceeded` |
+| Request body size | Core configuration (`MAX_REQUEST_BODY_BYTES`; default 10 MiB, that is 10,485,760 bytes; one value for all three surfaces, of which the Management and Admin API use at most 64 KiB); the gateway's own body limit is set to match | 413 `request_too_large` |
+| Requests without a valid key, per client address and minute | Core configuration (`IP_AUTH_FAILURES_PER_MINUTE`; 600), counted by each process. IPv6 addresses count by their /64, and by their /48 with four times the number. | 429 `rate_limit_exceeded` for every request from that address until the window ends, except those with a key that this process has accepted before |
+| Requests per minute and tokens per minute, per key | The key's `rpm_limit` and `tpm_limit` (optional; without them only the organization's limits apply) | 429 `rate_limit_exceeded` |
+| Requests per minute and tokens per minute, per organization | Organization limits, set by staff with an approval (section 5.11); without them `DEFAULT_ORG_REQUESTS_PER_MINUTE` (300) and `DEFAULT_ORG_TOKENS_PER_MINUTE` (1,000,000) | 429 `rate_limit_exceeded` |
+| Concurrent requests per organization | Organization limits, set by staff with an approval; without them `DEFAULT_ORG_CONCURRENT_REQUESTS` (20). A slot that a crashed process held is free again within a minute. | 429 `concurrency_limit_exceeded` |
 | Output tokens per request | The effective cap of section 3.4; the default cap is initially recommended at 4,096 | Output stops at the cap (`finish_reason: "length"`) |
 | Platform-wide output cap | System setting `platform_output_cap`; 32,768 | Customer value clamped |
-| Messages per request | None. A body within the size limit can hold millions of empty messages; it is refused in the end, but takes several hundred megabytes of memory first. A limit is needed before customers have keys (API-Q27, owner). | — |
+| Messages per request, and content parts in all messages together | Core configuration (`MAX_MESSAGES_PER_REQUEST`; 2,048 for each of the two), checked while the body is read (API-Q27) | 400 `invalid_request` with `param: "messages"` |
+| Stop sequences | Constant of the code: 4 | 400 `invalid_request` with `param: "stop"` |
+| Names in one JSON object | Constant of the code: 64, for every object of the body at any depth, `metadata` and unknown fields included. A longer object costs memory out of proportion to its size. | 400 `invalid_request` |
 | Choices per request | Fixed at 1 | 400 `unsupported_parameter` |
 | Inline images | Only `data:` URIs; count and size limits are Core configuration | 400 or 413 |
 | Embedding inputs | Maximum items and maximum bytes are Core configuration | 400 or 413 |
 | Request duration | System setting `max_request_duration`; 5 minutes, which is also the largest value the database accepts. It covers the whole call, the wait for the first output of a stream included. The gateway's own request timeout is configured to fire first | 504 `upstream_timeout`, or the error event of a stream |
 | Stream idle time | 60 seconds in the gateway's template, 90 seconds in Core from the first event on, so that the gateway's timeout fires first; `make bifrost-lint` checks the order | Mid-stream error event |
 | A client that does not read a stream | Constants of the code: 30 seconds for a piece of 64 KiB, and 4 MiB waiting (section 3.7) | Treated as a disconnect |
-| Parallel streams of one customer | None until the concurrency limit exists. A stream whose client does not read can take about 8 MiB of Core's memory ([SECURITY.md](./SECURITY.md) section 20.2, item 25). | — |
+| Parallel streams of one customer | The concurrency limit above. A stream whose client does not read can take about 8 MiB of Core's memory ([SECURITY.md](./SECURITY.md) section 20.2, item 25). | — |
 | Spend per key | Not in the first release (Later) | — |
 
 For orientation, the gateway's defaults, which BDRouter overrides with explicit values, are a provider request
@@ -871,7 +945,7 @@ duration of a stream (BF-65, Verified (tag)).
 ### 3.12 Compatibility notes for OpenAI SDK users
 
 What works unchanged: pointing an OpenAI SDK at `{INFERENCE_BASE_URL}/v1` with a BDRouter key and calling chat
-completions (streaming or not), embeddings, and model list and retrieve.
+completions (streaming or not), embeddings, and model list and retrieve. Only chat completions are built (section 3.2).
 
 What differs:
 
@@ -884,6 +958,7 @@ What differs:
 | Output limit below 16 | — | Raised to 16 without error; see the header (provisional, API-Q26) |
 | `max_tokens` and `max_completion_tokens` | Either, depending on the model | Both accepted; the smaller applies |
 | `n` | Several choices possible | Must be absent or 1 |
+| Size of a request | — | Bounded numbers of messages, content parts, stop sequences and names per object, `metadata` included (section 3.11) |
 | Image input | `https` URLs or `data:` URIs | `data:` URIs only |
 | `service_tier`, `store`, `audio`, non-text `modalities`, built-in tools, `web_search_options`, `prediction`, `prompt_cache_retention` | Supported on some models | Rejected with 400 `unsupported_parameter` |
 | `user`, `safety_identifier`, `metadata` | Sent to and used by the provider | Accepted, not forwarded, not stored |
@@ -943,24 +1018,33 @@ Base: `{MANAGEMENT_API_BASE_URL}/api/v1`. All paths in this section are relative
 API is what the customer console (`apps/web`) calls. It is a browser-session API: it is not designed for
 server-to-server automation in the first release and does not accept API keys (API-Q22).
 
+**Phase 3** built sections 4.1 to 4.6. `management.yaml` describes every field of them; this document explains the
+rules. Sections 4.7 to 4.10 are designs without code. The API runs in development only, and emails go to the local
+mail catcher (OD-12). The pages of the customer console that the emails link to (`/verify-email` and
+`/reset-password`) do not exist yet.
+
 ### 4.1 Session and CSRF model
 
 | Aspect | Design |
 |---|---|
-| Credential | An opaque session token in a cookie. Core stores only a hash of the token. |
-| Cookie attributes | `HttpOnly`, `Secure`, `SameSite` (`Lax` in the recommended single-origin deployment, ADR-30). The cookie name is configuration and differs from the staff cookie. |
-| CSRF | Every state-changing request (`POST`, `PATCH`, `PUT`, `DELETE`) must carry a CSRF token in a request header. A missing or wrong token is refused with 403. The header name and the way the console obtains the token are fixed in the OpenAPI file; the scheme itself is owned by [SECURITY.md](./SECURITY.md). |
+| Credential | An opaque session token in a cookie. Core stores only a keyed hash of the token. |
+| Session cookie | `__Host-bdrouter_session`, a constant of the code: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`. The staff cookie has another name (section 5.1). |
+| Device cookie | `__Host-bdrouter_device`: `HttpOnly`, `Secure`, `SameSite=Lax`, ninety days. It is set by a login, by `POST /auth/verify-email` and by `POST /auth/password/reset`. It opens nothing and stays after a logout. It is bound to one address and gives this browser its own count of login attempts for that address, so a stranger who tries passwords does not delay the owner. It is a lasting identifier, so a privacy notice has to name it. The staff login has none. |
+| CSRF | The header `x-csrf-token`. The token belongs to the session token. It arrives in the response header of the same name with every answer that sets the session cookie and with `GET /me`. Every `POST`, `PATCH` and `DELETE` with a session must carry it; a missing or wrong token is refused with 403 `csrf_failed`. The scheme itself is owned by [SECURITY.md](./SECURITY.md). |
+| Requests from another site | A state-changing request that the browser marks as coming from another site (`Origin`, `Sec-Fetch-Site`) is refused with 403 `csrf_failed`, also without a session, for example at the login. |
 | Cross-origin use | None in the recommended deployment: console and API share an origin, so no cross-origin resource sharing is configured. |
-| Session lifetime | Sessions expire and can be revoked individually (section 4.4). Session tokens are rotated at login and at any privilege change. |
-| Second factor | TOTP is optional for customers. When a user has a confirmed TOTP factor, password login yields a session that is not yet MFA-verified; until `POST /auth/login/mfa` succeeds, that session can only complete or abandon the login. |
-| Email verification | Whether an unverified email blocks sign-in or sensitive actions is a system setting (`email_verification_required`). No email provider or sender domain is chosen (OD-12); in development, mail goes to a local catcher. |
-| Enumeration safety | Registration, password-forgot and verification-resend answer identically whether or not the email address is known. |
-| Throttling | Login, password reset and second-factor attempts are throttled. Throttled requests receive 429 with `retry-after`. |
+| Session lifetime | Fourteen days without a visit and thirty days in total (`CUSTOMER_SESSION_IDLE_TIMEOUT`, `CUSTOMER_SESSION_LIFETIME`; working defaults). A session can be revoked individually (section 4.4). It gets a new token after the second factor, a password change, and the confirmation or removal of a factor; the old token ends. |
+| Second factor | TOTP is optional for customers. When a user has a confirmed TOTP factor, password login yields a session that is not complete: it can only call `POST /auth/login/mfa` and `POST /auth/logout`. It ends after 10 minutes, and after 10 wrong codes in a row, which also send the user an email. |
+| Reauthentication | Issuing or widening an API key, and creating recovery codes or removing the factor, ask for the password again. When the user has a confirmed factor and this session gave its last code more than 10 minutes ago, they ask for a code too (422 on the field `code` without one). A recovery code is accepted for the two operations on the factor, not for keys. |
+| Email verification | While the system setting `email_verification_required` is true (working default), a password login to an unverified address is refused with the ordinary 401 `invalid_credentials`. No email provider or sender domain is chosen (OD-12); in development, mail goes to a local catcher. |
+| Enumeration safety | Registration, password-forgot and verification-resend answer identically whether or not the email address is known. The time is meant to tell nothing either: the last two do their work after the answer, and a registration takes at least half a second. Nobody has measured it over a network ([SECURITY.md](./SECURITY.md) section 4.1). A login gives one answer for an unknown address, a wrong password, an unverified address and a disabled user. |
+| Throttling | Attempts are counted per account or address and per client network. The first ones are free; then the wait begins at one second and doubles. Working defaults: login 5 free attempts and at most 1 minute of waiting per address; password again or code 5 and at most 1 hour per user; registration and emails 3 and at most 15 minutes per address. Per network the wait is at most 15 minutes. The numbers and their reasons are owned by [SECURITY.md](./SECURITY.md) section 4.1. Throttled requests receive 429 `rate_limited` with `retry-after`. |
+| Changes per minute | At most 60 `POST` and `PATCH` requests per user and minute with a complete session, counted by each process (a constant of the code; working default); then 429 `rate_limited`. A `DELETE` is never refused for this reason, so the owner of a stolen session can always end it. |
 
 ### 4.2 Errors: problem details
 
-Errors follow RFC 9457. BDRouter adds three extension members: `code` (a stable machine-readable string),
-`request_id`, and, for validation errors, `errors` (one entry per invalid field).
+Errors follow RFC 9457. BDRouter adds extension members: `code` (a stable machine-readable string),
+`request_id`, and, for some codes, the members named below the example.
 
 Illustrative example:
 
@@ -980,32 +1064,38 @@ Illustrative example:
 
 The `type` value identifies the problem class and is not a link that clients should fetch. It is the URN
 `urn:bdrouter:problem:<code>`, chosen in Phase 1 because no domain is assumed; it is not a web address on a
-BDRouter domain unless the owner later decides so. The OpenAPI files declare the members `type`, `title`,
-`status`, `code` and `request_id`; `detail` and `errors` are added with the first endpoint that returns them.
+BDRouter domain unless the owner later decides so. The members `type`, `title`, `status`, `code` and `request_id` are
+always there. `detail` says more about the occurrence where there is more to say. `errors` comes with
+`validation_failed`, `resource_type` and `resource_id` with `idempotency_replay`.
 
-One problem code, `idempotency_replay` (section 2.7), is fixed: it is also used by
-[BILLING_DESIGN.md](./BILLING_DESIGN.md) (idempotency map), SECURITY.md and DATABASE_SCHEMA.md. The codes marked
-"Phase 1" are the ones the shared request handling of Core already returns. The other codes below are proposed
-here as the vocabulary for the OpenAPI files (API-Q21) and are used in the endpoint tables of this section and
-of section 5.
+The codes are the vocabulary of `management.yaml` and `admin.yaml` (API-Q21). They live in one Go package,
+`apps/core/internal/platform/problem`, for both APIs. `idempotency_replay` is also used by
+[BILLING_DESIGN.md](./BILLING_DESIGN.md) (idempotency map), SECURITY.md and DATABASE_SCHEMA.md.
 
-| HTTP | `code` (proposed unless marked) | Meaning |
+| HTTP | `code` | Meaning |
 |---|---|---|
-| 400 | `malformed_request` | The body is not valid JSON or a parameter cannot be parsed |
+| 400 | `malformed_request` | The body is not a JSON object in UTF-8, or it could not be read |
 | 401 | `unauthenticated` | No valid session |
 | 401 | `invalid_credentials` | Wrong email, password, code or token; deliberately unspecific |
 | 403 | `mfa_required` | The session has not completed the second factor |
-| 403 | `csrf_failed` | CSRF token missing or wrong |
-| 403 | `forbidden` | The principal may not perform this action |
-| 403 | `email_not_verified` | The action needs a verified email address |
-| 404 | `not_found` (Phase 1) | The endpoint or the resource does not exist, or the resource is not visible to the caller |
-| 409 | `conflict` | The request conflicts with the current state (specific codes are named in the tables) |
-| 409 | `idempotency_replay` (fixed) | Replay of a completed secret-bearing request; carries `resource_type` and `resource_id` |
-| 413 | `request_too_large` (Phase 1) | The request body is larger than the limit (section 3.11) |
-| 422 | `validation_failed` | A field failed validation; see `errors` |
+| 403 | `csrf_failed` | CSRF token missing or wrong, or a request from another site |
+| 403 | `forbidden` | The principal may not perform this action. Admin API only, as long as every customer is the owner of the organization. |
+| 403 | `reauthentication_required` | An edit would give an API key more rights, and the password is missing (section 4.6) |
+| 403 | `self_approval_not_allowed`, `single_operator_cap_exceeded` | Admin API only (section 5.14) |
+| 404 | `not_found` | The endpoint or the resource does not exist, or the resource is not visible to the caller |
+| 409 | `conflict` | The request conflicts with the current state; `detail` says how |
+| 409 | `idempotency_replay` | Replay of a completed secret-bearing request; carries `resource_type` and `resource_id` |
+| 409 | `idempotency_in_progress`, `idempotency_key_reused` | Section 2.7, rule 5 |
+| 409 | `approval_not_pending`, `approval_precondition_failed` | Admin API only (section 5.14) |
+| 413 | `request_too_large` | The request body is larger than the limit (section 2.1) |
+| 422 | `validation_failed` | A field, a query parameter or a header failed validation; see `errors` |
 | 429 | `rate_limited` | Throttled; see `retry-after` |
-| 500 | `internal_error` (Phase 1) | Unexpected failure |
-| 503 | `service_unavailable` | A dependency is unavailable |
+| 500 | `internal_error` | Unexpected failure |
+| 503 | `service_unavailable` | A dependency is unavailable, or Core is too busy: too many password checks at once, a full mail queue, or an audit log that did not come free within 3 seconds. Carries `retry-after` when a wait is known. |
+
+An unverified address has no code of its own, because an answer that differs from a wrong password would tell a
+stranger about the account. An endpoint that needs a code of its own later (such as
+`duplicate_transaction_reference`, section 4.8) adds it to the files.
 
 ### 4.3 Authorization model
 
@@ -1015,12 +1105,13 @@ of section 5.
 | Session awaiting the second factor | `POST /auth/login/mfa`, `POST /auth/logout` |
 | Full session | Everything else under `/auth`, `GET /me`, `GET /orgs`, and the `/orgs/{org_id}/...` endpoints of organizations the user belongs to |
 
-Every `/orgs/{org_id}/...` endpoint checks that the session's user is a member of that organization. In the
-first release the only member role is `owner` and every organization is a personal one, so a member may do
-everything in the tables below. A request for an organization the user does not belong to is answered with 404
-`not_found`, so that the API does not reveal whether the organization exists. Additional roles (admin,
-developer, billing, viewer) arrive with team organizations (Later), together with a role and endpoint
-permission matrix.
+Every `/orgs/{org_id}/...` endpoint checks that the session's user is a member of that organization, before the
+handler runs. Tests: `TestEveryOrganizationPathChecksTheMembership` and `TestNoOrganizationPathServesAnotherUser`
+in `apps/core/internal/management`. In the first release the only member role is `owner` and every organization is
+a personal one, so a member may do everything in the tables below. A request for an organization the user does not
+belong to is answered with 404 `not_found`, so that the API does not reveal whether the organization exists.
+Additional roles (admin, developer, billing, viewer) arrive with team organizations (Later), together with a role
+and endpoint permission matrix.
 
 In the endpoint tables that follow, the common errors (401 `unauthenticated`, 403 `csrf_failed`, 404
 `not_found`, 422 `validation_failed`, 429 `rate_limited`) apply wherever they can occur and are not repeated;
@@ -1030,31 +1121,44 @@ the "Errors" column lists only the specific cases.
 
 | Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
 |---|---|---|---|---|---|
-| `POST /auth/register` | Create a user, their personal organization and its wallet; send a verification email | `email`, `password`, `display_name` | 202 with a generic acknowledgement, identical whether or not the email was already registered | Password policy violations (422) | `Idempotency-Key`; stored response replayed |
-| `POST /auth/login` | Start a session | `email`, `password` | 200: `user`, `mfa_required` (boolean); sets the session cookie | 401 `invalid_credentials`; 403 `email_not_verified` when enforcement is on | Not applicable (creates a session each time) |
-| `POST /auth/login/mfa` | Complete login with the second factor | `code` (TOTP) or `recovery_code` | 200: `user`; the session becomes MFA-verified and its token is rotated | 401 `invalid_credentials` | Not applicable |
-| `POST /auth/logout` | Revoke the current session | — | 204; clears the cookie | — | Repeatable |
-| `POST /auth/verify-email` | Confirm an email address | `token` (from the email) | 204 | 401 `invalid_credentials` for an unknown, used or expired token | Repeatable until the token is used |
-| `POST /auth/verify-email/resend` | Send a new verification email | `email` (or none when called with a session) | 202, generic | — | Throttled |
+| `POST /auth/register` | Create a user, their personal organization and its wallet; send a verification email | `email`, `password`, `display_name` | 202 with a generic acknowledgement, identical whether or not the email was already registered | 422 for a password outside 12 to 128 characters | `Idempotency-Key`; stored response replayed |
+| `POST /auth/login` | Start a session | `email`, `password` | 200: `mfa_required` (boolean) and `user`, which is `null` while the factor is missing; sets the session cookie and the device cookie | 401 `invalid_credentials`, also for an unverified address while verification is required | Not applicable (creates a session each time) |
+| `POST /auth/login/mfa` | Complete login with the second factor | Exactly one of `code` (TOTP) and `recovery_code` | 200: `user`; the session is complete and gets a new token | 401 `invalid_credentials`; 409 when the login is complete already | Not applicable |
+| `POST /auth/logout` | Revoke the current session | — | 204; clears the session cookie | — | A repetition finds no session (401) |
+| `POST /auth/verify-email` | Confirm an email address | `token` (from the email), `password` (of the registration) | 204; sets the device cookie. It starts no session. | 401 `invalid_credentials` for an unknown, used or expired token and for a wrong password | Single use of the token; a wrong password does not use it up |
+| `POST /auth/verify-email/resend` | Send a new verification email | `email` (or none when called with a session) | 202, generic | 422 without an address and without a session | Throttled |
 | `POST /auth/password/forgot` | Send a password-reset email | `email` | 202, generic | — | Throttled |
-| `POST /auth/password/reset` | Set a new password with a reset token | `token`, `new_password` | 204; all existing sessions of the user are revoked | 401 `invalid_credentials` for a bad token; 422 for password policy | Single use of the token |
-| `POST /auth/password/change` | Change the password of the signed-in user | `current_password`, `new_password` | 204; the current session token is rotated and every other session of the user is revoked | 401 `invalid_credentials` | Repeatable |
-| `POST /auth/mfa/totp/enroll` | Begin TOTP enrolment | — | 200: `secret` and `otpauth_uri`, shown once; the factor is unconfirmed | 409 when a confirmed factor already exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
-| `POST /auth/mfa/totp/verify` | Confirm the enrolled factor | `code` | 204; the factor is confirmed | 401 `invalid_credentials` | Repeatable |
-| `POST /auth/mfa/recovery-codes` | Generate a new set of recovery codes, invalidating the previous set | Re-authentication fields | 200: `recovery_codes`, shown once | 409 when no confirmed factor exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
-| `DELETE /auth/mfa/totp` | Remove the TOTP factor and its recovery codes | Re-authentication fields | 204 | 401 `invalid_credentials` | Repeatable |
-| `GET /auth/sessions` | List the user's active sessions | — | `data[]`: `id`, `ip`, `user_agent`, `created_at`, `last_seen_at`, `expires_at`, `current` (boolean) | — | Read |
+| `POST /auth/password/reset` | Set a new password with a reset token | `token`, `new_password` | 204; all existing sessions of the user are revoked; sets the device cookie | 401 `invalid_credentials` for a bad token; 422 for the password | Single use of the token |
+| `POST /auth/password/change` | Change the password of the signed-in user | `current_password`, `new_password` | 204; the current session gets a new token, every other session of the user is revoked, and an open reset link ends | 401 `invalid_credentials` | Not repeatable: the old password is gone |
+| `POST /auth/mfa/totp/enroll` | Begin TOTP enrolment | `current_password` | 200: `secret` and `otpauth_uri`, shown once; the factor is unconfirmed and replaces an earlier unconfirmed one | 401 `invalid_credentials`; 409 when a confirmed factor already exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+| `POST /auth/mfa/totp/verify` | Confirm the enrolled factor | `code` | 204; the factor is confirmed and the session gets a new token | 401 `invalid_credentials`; 409 when no factor waits | Repeatable with a new code until it succeeds |
+| `POST /auth/mfa/recovery-codes` | Generate a new set of recovery codes, invalidating the previous set | Re-authentication fields | 200: `recovery_codes`, ten of them, shown once | 401 `invalid_credentials`; 409 when no confirmed factor exists | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+| `DELETE /auth/mfa/totp` | Remove the TOTP factor and its recovery codes | Re-authentication fields | 204; the session gets a new token | 401 `invalid_credentials` | Repeatable: without a factor it changes nothing |
+| `GET /auth/sessions` | List the user's active sessions | Pagination | `data[]`: `id`, `ip`, `user_agent`, `created_at`, `last_seen_at`, `expires_at`, `current` (boolean) | — | Read |
 | `DELETE /auth/sessions/{id}` | Revoke one session | — | 204 | — | Repeatable |
 
 Notes:
 
 - Session tokens, password hashes, TOTP secrets (after enrolment) and recovery codes (after generation) are
   never returned by any endpoint.
-- "Re-authentication fields" means the current password and, when a factor exists, a current code. The exact
-  fields are fixed in the OpenAPI file.
+- "Re-authentication fields" are `current_password` and, when section 4.1 asks for it, exactly one of `code` and
+  `recovery_code`.
+- The token of a verification email works for 24 hours, that of a reset email for one hour; each works once (working
+  defaults). It stands in the fragment of the link, which a browser does not send to a server.
+- The verification asks for the password so that the owner of a mailbox does not confirm the password of a stranger
+  who registered the address. A registration that is repeated before the address was verified, and before the
+  account was used, replaces the password and the name and ends the earlier links, as long as
+  `email_verification_required` is true. A registration of any other known address changes nothing and sends its owner a
+  notice.
+- After the confirmation of a TOTP factor every other session has to give a code before its next request.
+- A password reset does not remove the second factor. If the address was not verified, the reset verifies it,
+  removes a second factor and revokes the API keys of the account, because nobody knows who made them. The email
+  that follows names the keys that still work.
 - Password change and password reset revoke every other session of the user; the rule is owned by
   [SECURITY.md](./SECURITY.md) (section 4.1).
 - Sign-up by phone number or SMS is not part of the first release unless the owner decides otherwise (OD-12).
+- Tests: `apps/core/internal/management/auth_http_integration_test.go`, `apps/core/internal/identity`, and
+  `TestSignUp` in `tests/e2e/access_test.go`, which goes from the registration to a billed request.
 
 ### 4.5 Profile, organizations and notification settings
 
@@ -1069,10 +1173,15 @@ Notes:
 
 Notes:
 
-- Organization limits are set by staff (section 5.11) and are shown to the customer read-only.
+- Organization limits are set by staff (section 5.11) and are shown to the customer read-only. `null` means the
+  default of the platform (section 3.11), which this endpoint does not name.
+- In a `PATCH`, a field that is left out keeps its value. `null` clears `country` and `billing_email` and is
+  refused for every other field. `country` is a code of two capital letters. `billing_emails` holds at most 10
+  addresses.
 - The low-balance threshold is stored on the wallet (`low_balance_threshold_micros`). Which endpoint lets the
   customer change it is open (API-Q8); the proposal is to accept it in the notification settings.
-- A low-balance notice is sent at most once per crossing; `low_balance_last_sent_at` is what de-duplicates it.
+- A low-balance notice is to be sent at most once per crossing; `low_balance_last_sent_at` is what de-duplicates it.
+  Phase 3 stores the settings and sends no such notice yet.
 - Later: `POST /orgs` (create a team organization), member management and invitations.
 
 ### 4.6 API keys
@@ -1083,31 +1192,39 @@ The API key object never contains the secret:
 |---|---|
 | `id`, `name`, `created_by`, `created_at` | Identity of the key record |
 | `key_prefix`, `last4` | What the console shows so that a user can recognise a key |
-| `status` | `active`, `revoked` or `expired` |
+| `status` | `active`, `revoked` or `expired`. A key past its `expires_at` is shown as `expired` at once. |
 | `scopes[]` | Subset of `inference`, `models.read` |
-| `allowed_models[]` | Model slugs this key may use; `null` means all models available to the organization |
-| `allowed_ips[]` | CIDR ranges the key may be used from; `null` means any |
+| `allowed_models[]` | Model slugs this key may use, 1 to 100; `null` means all models available to the organization |
+| `allowed_ips[]` | CIDR ranges the key may be used from, 1 to 100; `null` means any |
 | `rpm_limit`, `tpm_limit` | Optional per-key rate limits; `null` means only the organization limits apply |
 | `expires_at`, `last_used_at`, `revoked_at` | Lifecycle timestamps; `last_used_at` is updated asynchronously and may lag |
 
 | Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
 |---|---|---|---|---|---|
 | `GET /orgs/{org_id}/api-keys` | List keys, including revoked ones | Pagination; optional `status` filter | `data[]` of key objects | — | Read |
-| `POST /orgs/{org_id}/api-keys` | Create a key | `name`; optional `scopes[]`, `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at` | 201: the key object plus `key`, the full key string, **shown once** | 422 for unknown scopes, unknown model slugs or invalid CIDR ranges | **Secret-bearing**: replay returns 409 `idempotency_replay` with the key id and without the secret |
+| `POST /orgs/{org_id}/api-keys` | Create a key | `name`, `current_password`, `code` when section 4.1 asks for it; optional `scopes[]` (default: both), `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at` | 201: the key object plus `key`, the full key string, **shown once** | 401 `invalid_credentials`; 409 when the organization has the largest number of active keys; 422 for unknown scopes, unknown model slugs or invalid CIDR ranges | **Secret-bearing**: replay returns 409 `idempotency_replay` with the key id and without the secret |
 | `GET /orgs/{org_id}/api-keys/{key_id}` | One key | — | Key object | — | Read |
-| `PATCH /orgs/{org_id}/api-keys/{key_id}` | Edit a key | Any of `name`, `scopes[]`, `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at` | The updated key object | 409 when the key is revoked | Repeatable |
+| `PATCH /orgs/{org_id}/api-keys/{key_id}` | Edit a key | Any of `name`, `scopes[]`, `allowed_models[]`, `allowed_ips[]`, `rpm_limit`, `tpm_limit`, `expires_at`; `current_password` (and `code`) when the key gets more rights | The updated key object | 403 `reauthentication_required` when it gets more rights and the password is missing; 409 when the key is revoked or expired | Repeatable |
 | `DELETE /orgs/{org_id}/api-keys/{key_id}` | Revoke a key. The record is kept with status `revoked`. | — | 204 | — | Repeatable |
-| `POST /orgs/{org_id}/api-keys/{key_id}/rotate` | Replace a key's secret | — | 201: the successor key object plus `key`, **shown once** | 409 when the key is revoked or expired | **Secret-bearing**: replay returns 409 `idempotency_replay` |
+| `POST /orgs/{org_id}/api-keys/{key_id}/rotate` | Replace a key | `current_password`, `code` when section 4.1 asks for it | 201: the successor key object plus `key`, **shown once** | 401 `invalid_credentials`; 409 when the key is revoked or expired | **Secret-bearing**: replay returns 409 `idempotency_replay` with the id of the successor |
 
 Notes:
 
-- Changes to a key (revocation, limits, allow-lists) take effect within the 30-second bound of section 3.1.
-- Rotation issues a new secret with the same settings. Whether the successor is a new key record with a new
-  `key_prefix` and whether the old secret stays valid for a short overlap are not settled in any Phase 0
-  document (API-Q9). The proposal is: a new record with a new prefix, and the old key revoked immediately.
+- Changes to a key (revocation, limits, allow-lists) take effect within the 30-second bound of section 3.1,
+  normally at once.
+- An organization may have `MAX_ACTIVE_API_KEYS_PER_ORG` active keys (100; working default). Revoked and expired
+  keys do not count, and a rotation works at the limit.
+- An edit gives a key more rights when it adds a scope, a model or an address range, raises or removes a limit,
+  removes the expiry date or moves it to a later time, or lifts a restriction. Everything else needs no password.
+- Rotation creates a new record with a new id and a new `key_prefix` and the same settings. The old key is revoked
+  in the same transaction; there is no overlap (API-Q9, working default).
+- Creating and rotating a key send the user an email with the name and the prefix of the key.
 - Per-key spend limits are Later.
+- Tests: `apps/core/internal/management/keys_http_integration_test.go` and `apps/core/internal/apikeys`.
 
 ### 4.7 Wallet and transactions
+
+Not built.
 
 | Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
 |---|---|---|---|---|---|
@@ -1131,6 +1248,8 @@ balance moves only when a request settles, while the available amount moves as s
 and invoice endpoints are not designed; they depend on the tax and invoicing decision (OD-05).
 
 ### 4.8 Top-ups as manual claims
+
+Not built.
 
 No payment gateway is chosen or assumed (ADR-22, OD-04). The launch payment path is the **manual top-up claim**:
 the customer pays outside BDRouter by bank transfer or mobile financial service (MFS), then files a claim with
@@ -1184,6 +1303,8 @@ Notes:
 
 ### 4.9 Usage and requests
 
+Not built.
+
 | Method and path | Purpose | Request fields | Response | Specific errors | Idempotency |
 |---|---|---|---|---|---|
 | `GET /orgs/{org_id}/usage` | Aggregated usage and rejection counts | `from`, `to`, `granularity` (`hour` or `day`), optional `group_by` and filters over `api_key_id`, `model`, `endpoint`, `billing_mode` | `data[]` of usage buckets; `rejections[]` of rejection counts | 422 for a range that is too long for the granularity | Read |
@@ -1230,6 +1351,8 @@ Notes:
 - How long request history is retained is an owner decision (OD-14).
 
 ### 4.10 Public catalog
+
+Not built.
 
 These endpoints need no authentication and are cacheable. They are the data source of the public marketplace
 pages. In the first release "marketplace" means a public catalog of models with prices, operated by BDRouter
@@ -1286,28 +1409,40 @@ The Admin API's resource groups, the operations in each group, the roles, and th
 second person are shared with [SECURITY.md](./SECURITY.md), [BILLING_DESIGN.md](./BILLING_DESIGN.md) and
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md). One literal path, `POST /routes/{id}/probe`, is also named in
 [ARCHITECTURE.md](./ARCHITECTURE.md). The other paths below are this document's proposed mapping of those groups
-onto REST resources and become final when the phase that implements a group adds it to `admin.yaml`; the Phase 1
-version of that file has no path. Operations that those documents require but that have no endpoint yet are
-listed in section 9 (API-Q15) instead of being invented here.
+onto REST resources and become final when the phase that implements a group adds it to `admin.yaml`. Operations
+that those documents require but that have no endpoint yet are listed in section 9 (API-Q15) instead of being invented
+here.
+
+**Phase 3** built sections 5.4, 5.5, 5.11 to 5.14, 5.16 (without `GET /usage`) and 5.18. The other endpoint groups are
+marked "Not built". The API runs in development only.
+
+Known gap: the staff processes and the customer processes use the same database role, `bdrouter_app`. The database
+therefore does not stop a fault in a customer process from reading or changing staff tables. A role of its own for the
+staff processes is recommended before the first real staff account.
 
 ### 5.1 Listener, staff session and TOTP
 
 | Aspect | Design |
 |---|---|
 | Listener | `bdrouter admin` serves the Admin API on its own listener. The public reverse proxy does not route to it by default; staff reach it through a VPN or an IP allow-list (ADR-30). |
-| Identity | Staff users are separate from customer users: separate tables, separate sessions, a separate cookie name (ADR-31). A customer session or an API key is never accepted. |
-| Second factor | TOTP is mandatory. A staff session is usable only after the TOTP step. |
-| Sessions | Short-lived, revocable, token stored hashed; CSRF header on every state-changing request, as in section 4.1. |
+| Identity | Staff users are separate from customer users: separate tables, separate sessions, separate keys, a separate cookie name (ADR-31). A customer session or an API key is never accepted. |
+| Second factor | TOTP is mandatory. A staff session is usable only after the TOTP step. Until then it can only complete the login, set up the first factor, or log out, and it ends after 10 minutes. |
+| Sessions | The cookie is `__Host-bdrouter_staff_session`: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. A session ends after 30 minutes without a visit and after 12 hours (`STAFF_SESSION_IDLE_TIMEOUT`, `STAFF_SESSION_LIFETIME`; working defaults), is revocable, and its token is stored hashed. The CSRF header `x-csrf-token` and the refusal of requests from another site are as in section 4.1. The role is read from the database with every request. |
+| Throttling | As in section 4.1, with counters of their own. After 10 wrong codes in a row the sessions that wait for the factor end and an alert is raised. After 50 no code is accepted until an operator has reset the password. |
 | Roles | A fixed set: `owner`, `finance`, `support`, `catalog`, `readonly` (section 5.2). No custom roles in the first release. |
-| First staff user | Created from the command line (`bdrouter staff create`), not through the API. |
+| First staff user | Created from the command line (`bdrouter staff create`), not through the API. `bdrouter staff reset-password` and `reset-totp` help somebody who is locked out: both print a new password and end every session, and the second one also removes the factor and the recovery codes. The API has no endpoint for either. |
 | Impersonation | Not offered. Staff cannot act as a customer in the first release. |
-| Audit | Every write is recorded in the append-only, hash-chained audit log with actor, target, and redacted before and after values (section 5.18). |
+| Audit | Every write is recorded in the append-only, hash-chained audit log with actor, target, and redacted before and after values (section 5.18). Reading customer data is recorded too (sections 5.11 to 5.13 and 5.16), except a list of wallets or requests that no filter ties to an organization; without its audit row the data is not returned. |
+| Slow reads | A `GET` that takes longer than 15 seconds is ended with 503 `service_unavailable` (a constant of the code; working default). |
 | Maker-checker | Financially sensitive writes do not take effect directly. They create an approval request that a second staff user must approve (section 5.3). The one exception is the review of a customer-filed top-up claim, where the customer is the maker and one staff user with the finance capability decides (sections 5.3 and 5.15). |
 | Errors, pagination, idempotency | As the Management API: problem details (section 4.2), cursor pagination (section 2.6), `Idempotency-Key` on `POST` (section 2.7). |
 
 ### 5.2 Roles and permission matrix
 
-The matrix is fixed for the first release.
+The matrix is fixed for the first release. **Phase 3** has the rows for staff users, organizations, wallets (view),
+requests and the audit log, and the groups "Users" and "Approvals" of the second table. `admin.yaml` holds what is
+built as `x-bdrouter-permissions`; tests compare it with the code (`TestTheMatrixIsThatOfTheContract`) and try
+every role on every endpoint (`TestEveryRoleOnEveryEndpointWithRealSessions`).
 
 | Capability | owner | finance | support | catalog | readonly |
 |---|---|---|---|---|---|
@@ -1325,13 +1460,13 @@ The matrix is fixed for the first release.
 An approver must be a different person from the requester, except in single-operator mode (section 5.3).
 
 Four endpoint groups are not named in the matrix. This document maps them as follows, to be confirmed
-(API-Q14):
+(API-Q14). The rows for users and approvals are built in this form:
 
 | Group | Mapped to matrix row | Result |
 |---|---|---|
 | Users (view, disable) | Orgs: view / suspend / limits | View: all roles. Disable: `owner`, `support`. |
 | Payments and refunds (list, view) | Wallets and ledger (view) | `owner`, `finance`, `support`, `readonly` |
-| Approvals (list, view) | The row of the approval's kind | A staff user sees the approvals of the kinds they may read, request or approve |
+| Approvals (list, view) | The row of the approval's kind | A staff user sees the approvals of the kinds they may read, request or approve: `price_change`, `fx_change` and `org_limit_change` for all roles; `manual_topup`, `wallet_adjustment`, `goodwill_credit` and `refund` for `owner`, `finance` and `support`. A request of another kind is answered with 404. |
 | Gateway health | Catalog, routes, probes (read) | All roles |
 
 A request by a role that lacks the capability is refused with 403 `forbidden` and recorded as a security event.
@@ -1345,12 +1480,16 @@ ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`
 and every staff-entered `topup`, references its approved request (invariant I9); a `topup` that follows a
 customer-filed claim is covered by invariant I6.
 
+**Phase 3** builds the mechanism and one kind, `org_limit_change`. Requests of the other kinds can be read (the
+development seed has approved prices and rates) but not made or decided through the API: a decision on one is
+refused with 403 `forbidden`.
+
 | Write | Approval kind | Created by | May request | May approve | Effect when approved |
 |---|---|---|---|---|---|
 | New provider price version | `price_change` | `POST /provider-prices` | `owner`, `finance`, `catalog` | `owner`, `finance` | Inserts the new version and closes the previous one |
 | New model price version | `price_change` | `POST /model-prices` | `owner`, `finance`, `catalog` | `owner`, `finance` | Same |
 | New FX rate version | `fx_change` | `POST /fx-rates` | `owner`, `finance`, `catalog` | `owner`, `finance` | Inserts the new rate and closes the previous one |
-| Organization limit change | `org_limit_change` | `PUT /orgs/{org_id}/limits` | `owner`, `support` | Not stated by the matrix (API-Q14) | Updates the organization's limits |
+| Organization limit change | `org_limit_change` | `PUT /orgs/{org_id}/limits` | `owner`, `support` | `owner`, `support` (as built; API-Q14) | Updates the organization's limits |
 | Refund | `refund` | `POST /payments/{id}/refunds` | `owner`, `finance`, `support` | `owner`, `finance` | Posts the refund to the ledger |
 | Staff-entered manual top-up (no customer claim) | `manual_topup` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the top-up to the ledger |
 | Wallet adjustment | `wallet_adjustment` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the ledger type named in the payload (`adjustment`, or a staff-initiated `writeoff`, `reversal` or `chargeback`) with its mandatory reason. A credit-direction adjustment increases `non_refundable_micros` unless the payload explicitly marks it refundable. |
@@ -1360,9 +1499,9 @@ customer-filed claim is covered by invariant I6.
 path is decided then. The manual refund payout made before a gateway exists is fixed at the start of Phase 6,
 before refunds are built (Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md)).
 
-Writes that take effect immediately (audited, no approval): staff user management, catalog edits (providers,
-provider models, models, routes) and probes, organization suspension, user disabling, reconciliation item
-status, system settings including drain mode.
+Writes that take effect immediately (audited, no approval): staff user management (which raises an alert), catalog
+edits (providers, provider models, models, routes) and probes, organization suspension, user disabling,
+reconciliation item status, system settings including drain mode.
 
 Further rules:
 
@@ -1375,12 +1514,19 @@ Further rules:
 - **Guard rails on prices and FX.** Every provider price, model price and FX version requires an approved
   approval request; no version takes effect on the requester's own authority. A change beyond the configured
   percentage (a system setting) can never be approved under the single-operator exception: it needs a second,
-  different staff user.
-- **Single-operator mode.** While exactly one active staff user exists, that user may approve their own
-  requests. Such approvals are marked `single_operator`, are limited by a per-day amount cap (system setting
-  `single_operator_daily_cap_micros`), and appear in a daily review list. This is a temporary exception; staffing
-  for maker-checker is an owner decision (OD-17). It never applies to a price or FX change beyond the guard-rail
-  percentage.
+  different staff user. (Not built; prices and rates come from the development seed only.)
+- **Single-operator mode.** While exactly one active staff user exists, that user may approve their own requests.
+  Such approvals are marked `single_operator`, are limited by a per-day amount cap (system setting
+  `single_operator_daily_cap_micros`; 0 as the working default, so no amount at all), and appear in a daily review
+  list. This is a temporary exception; staffing for maker-checker is an owner decision (OD-17). It never applies to
+  a price or FX change beyond the guard-rail percentage.
+- **Settling period.** For seven days after somebody created, enabled, disabled or gave a role to an account in the
+  Admin API, no approval between two people counts in which it is the requester or the approver. It can still request,
+  reject and cancel. For seven days after an account was disabled there, nobody approves an own request either. Without
+  this rule one owner could make or remove the second person. An account that was made on the command line is settled at
+  once. The period is a constant of the code; working default.
+- **Expiry.** A pending request ends after `approval_lifetime_hours` (system setting; 168 hours, working default).
+  From then on it cannot be decided; a job of the worker gives it the status `expired`.
 - A write that creates an approval request answers 202 with the approval object in status `pending`. It accepts
   `Idempotency-Key`, and its response contains no secret, so a replay returns the stored response.
 
@@ -1388,28 +1534,39 @@ Further rules:
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
-| `POST /auth/login` | First step of staff login | `email`, `password` | 200: `mfa_required: true`; sets the staff session cookie in a state that only allows the TOTP step | Anonymous |
-| `POST /auth/mfa` | Second step | `code` (TOTP) or `recovery_code` | 200: the staff user; the session becomes usable and its token is rotated | Session awaiting TOTP |
-| `POST /auth/logout` | Revoke the current staff session | — | 204 | Any |
-| `GET /me` | The signed-in staff user | — | `id`, `email`, `role`, `status`, `last_login_at`, and the capabilities of the role | Any |
+| `POST /auth/login` | First step of staff login | `email`, `password` | 200: `mfa_required: true` and `totp_confirmed`; sets the staff session cookie in a state that only allows the TOTP step. With `totp_confirmed: false` that step is to set up the factor. | Anonymous |
+| `POST /auth/mfa` | Second step | Exactly one of `code` (TOTP) and `recovery_code` | 200: the staff user; the session becomes usable and its token is rotated. 409 when the login is complete already or no factor is confirmed yet. | Session awaiting TOTP |
+| `POST /auth/mfa/totp/enroll` | Begin to set up the first factor | — | 200: `secret` and `otpauth_uri`, shown once; replaces an unconfirmed secret. 409 with a confirmed factor. | Session awaiting TOTP |
+| `POST /auth/mfa/totp/verify` | Confirm the factor and complete the login | `code` | 200: the staff user; the session becomes usable and its token is rotated | Session awaiting TOTP |
+| `POST /auth/mfa/recovery-codes` | Replace the own recovery codes | `current_password`, and `code` or `recovery_code` when the last code of this session is older than 10 minutes | 200: `recovery_codes`, ten of them, shown once | Any |
+| `POST /auth/password/change` | Change the own password | `current_password`, `new_password` | 204; the session gets a new token and every other own session is revoked | Any |
+| `GET /auth/sessions` | List the own sessions | Pagination | `data[]` as in section 4.4 | Any |
+| `DELETE /auth/sessions/{id}` | Revoke an own session | — | 204; 404 for a session that has ended already | Any |
+| `POST /auth/logout` | Revoke the current staff session | — | 204 | Any, also before the TOTP step |
+| `GET /me` | The signed-in staff user | — | `id`, `email`, `role`, `status`, `last_login_at`, and `permissions[]` of the role | Any |
 
-Errors are deliberately unspecific (401 `invalid_credentials`) and attempts are throttled. How a staff user
-other than the first one enrols TOTP is not placed on an endpoint yet (API-Q15).
+Errors are deliberately unspecific (401 `invalid_credentials`) and attempts are throttled. A new staff user signs
+in with the password that the owner hands over and sets up the factor within that login. A confirmed factor can be
+removed only on the command line (section 5.1). Tests: `apps/core/internal/staff/login_integration_test.go`.
 
 ### 5.5 Staff users
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /staff` | List staff users | Pagination; optional `role`, `status` | `data[]` of staff objects | `owner` |
-| `POST /staff` | Create a staff user | `email`, `role` | 201: staff object | `owner` |
+| `POST /staff` | Create a staff user | `email`, `role` | 201: staff object plus `initial_password`, which Core generates and which is **shown once** (secret-bearing, section 2.7). 409 when a staff user has the address. | `owner` |
 | `GET /staff/{id}` | One staff user | — | Staff object | `owner` |
 | `PATCH /staff/{id}` | Change role or status | Any of `role`, `status` (`active`, `disabled`) | Updated staff object; the user's sessions are revoked | `owner` |
 
 Staff object: `id`, `email`, `role`, `status`, `totp_confirmed` (boolean), `last_login_at`, `created_at`,
-`updated_at`. Password hashes and TOTP secrets are never returned. Staff users are disabled, not deleted, so
-that the audit log keeps its references. Disabling the last active `owner` is refused with 409.
+`updated_at`. Password hashes and TOTP secrets are never returned. Staff users are disabled, not deleted, so that
+the audit log keeps its references. A change that would leave no active `owner` is refused with 409. Every creation
+and change raises an alert (`bdrouter_staff_alerts_total`, event `access_changed`) and starts the settling period
+of section 5.3. The list and the single view are not recorded in the audit log.
 
 ### 5.6 Providers
+
+Not built.
 
 These endpoints edit Core's catalog only. They never change the gateway: providers, platform keys and routing
 profiles of the gateway are declared in a configuration file that is deployed with it (ADR-29), and Core never
@@ -1428,6 +1585,8 @@ true only for `builtin` providers (422 otherwise). No endpoint accepts, stores o
 platform keys live only in the gateway's deployment secrets.
 
 ### 5.7 Provider models
+
+Not built.
 
 A provider model is one upstream model at one provider, with the facts Core needs to bound and bill requests.
 
@@ -1448,6 +1607,8 @@ Rules enforced by the API:
 
 ### 5.8 Models
 
+Not built.
+
 A model is the public catalog entry that customers address by slug.
 
 | Method and path | Purpose | Request fields | Response | Roles |
@@ -1464,6 +1625,8 @@ with no valid exchange rate is not servable either: inference requests for it fa
 `pricing_unavailable`. Admin paths address models by `id`, so the slash in slugs is not an issue here.
 
 ### 5.9 Routes and probe
+
+Not built.
 
 A route binds a model to a provider model through a gateway profile (the first release has one profile,
 `managed-default`).
@@ -1497,6 +1660,8 @@ Rules:
   route is active.
 
 ### 5.10 Provider prices, model prices and FX rates
+
+Not built.
 
 Price and rate rows are immutable versions: a change inserts a new version and closes the previous one. There is
 no `PATCH` and no `DELETE`. Every creation is an approval request (section 5.3).
@@ -1532,13 +1697,16 @@ Rules:
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /orgs` | Search organizations | Pagination; optional `q` (name or slug), `status` | `data[]` of organization objects | All |
-| `GET /orgs/{org_id}` | One organization with its members, wallet summary and limits | — | Organization object (as section 4.5) plus `members[]`, `wallet` summary, `limits` | All |
+| `GET /orgs/{org_id}` | One organization with its members, wallet and limits | — | Organization object (as section 4.5) plus `members[]` and `wallet`, which is `null` for a role that may not see wallets | All |
 | `PUT /orgs/{org_id}/status` | Suspend or reactivate | `status` (`active`, `suspended`), `reason` | Updated organization | `owner`, `support` |
 | `GET /orgs/{org_id}/limits` | Read rate and concurrency limits | — | `rpm_limit`, `tpm_limit`, `max_concurrent_requests`, `updated_by`, `updated_at` | All |
-| `PUT /orgs/{org_id}/limits` | Request a change of limits | `rpm_limit`, `tpm_limit`, `max_concurrent_requests`, `reason` | 202: approval (`org_limit_change`) | `owner`, `support` |
+| `PUT /orgs/{org_id}/limits` | Request a change of limits | `rpm_limit`, `tpm_limit`, `max_concurrent_requests` (all three required; `null` stands for the default of the platform), `reason` | 202: approval (`org_limit_change`). Takes `Idempotency-Key`; without it a repetition creates another request. | `owner`, `support` |
 
 Suspension takes effect on the Inference API within the 30-second bound of section 3.1 (requests then receive
-403 `account_suspended`) and is audited with its reason. Suspension does not touch the wallet balance.
+403 `account_suspended`) and is audited with its reason. Approved limits need the same time. Suspension does not touch
+the wallet balance. A closed organization accepts neither change (409). A search, the single view and the limits are
+audited reads; the row of a search names the filters that were set, not their values. Test:
+`TestStaffSuspendsAnOrganization` in `tests/e2e/access_test.go`.
 Organizations cannot be created or deleted through the Admin API in the first release. An organization is
 closed, and a user set to `deleted`, only by the staff-run account-deletion procedure of
 [SECURITY.md](./SECURITY.md) section 12.6; no endpoint of this specification sets either status, and if the
@@ -1553,8 +1721,11 @@ procedure is built in Phase 5.
 | `GET /users/{id}` | One user with their organizations | — | `id`, `email`, `email_verified_at`, `display_name`, `status` (`active`, `suspended`, `deleted`), `mfa_enabled`, `last_login_at`, `created_at`, `organizations[]` | All |
 | `PUT /users/{id}/status` | Disable or re-enable a user | `status` (`active`, `suspended`), `reason` | Updated user; a disabled user's sessions are revoked | `owner`, `support` |
 
-Email addresses and IP addresses are personal data; access to these endpoints is audited. Staff cannot read or
-set a customer's password, cannot read TOTP secrets, and cannot sign in as a customer.
+Email addresses and IP addresses are personal data; access to these endpoints is audited, the search included. The
+filter `email` finds the exact address, without regard to letter case. A disabled user's API keys keep working,
+because they belong to the organization; suspending the organization stops them. A user with the status `deleted`
+cannot be changed (409). Staff cannot read or set a customer's password, cannot read TOTP secrets, and cannot sign
+in as a customer.
 
 ### 5.13 Wallets
 
@@ -1568,7 +1739,8 @@ The ledger is append-only. No endpoint edits or deletes a ledger transaction; a 
 adjustment transaction that goes through approval (section 5.3). Staff-initiated write-offs, reversals and
 chargebacks use approval kind `wallet_adjustment` with the ledger type named in the payload. The operations
 that request an adjustment or a goodwill credit, and that freeze a wallet, are not yet placed on endpoints
-(API-Q15).
+(API-Q15). The single view and the ledger are audited reads; the list is audited when it is filtered by `org_id`. The
+total of open holds is counted from the holds themselves and equals `reserved_micros` unless something is wrong.
 
 ### 5.14 Approvals
 
@@ -1576,27 +1748,38 @@ that request an adjustment or a goodwill credit, and that freeze a wallet, are n
 |---|---|---|---|---|
 | `GET /approvals` | List approval requests | Pagination; optional `status`, `kind`, `requested_by`, `single_operator` | `data[]` of approval objects | Per kind (section 5.2) |
 | `GET /approvals/{id}` | One approval request with its exact payload | — | Approval object | Per kind |
-| `POST /approvals/{id}/approve` | Approve and apply the change | Optional `note` | 200: approval object in status `approved`, with a reference to what was created (for example the ledger transaction or the price version) | The approve half of the kind's capability |
+| `POST /approvals/{id}/approve` | Approve and apply the change | Optional `note` | 200: approval object in status `approved` | The approve half of the kind's capability |
 | `POST /approvals/{id}/reject` | Reject | `reason` | 200: approval object in status `rejected` | Same |
+| `POST /approvals/{id}/cancel` | Withdraw an own request | — | 200: approval object in status `cancelled` | The request half, and only the staff user who made the request |
 
-Approval object: `id`, `kind`, `subject_type`, `subject_id`, `payload`, `amount_micros`, `reason`, `status`,
-`requested_by`, `decided_by`, `decided_at`, `single_operator`, `created_at`.
+Approval object: `id`, `kind`, `subject_type`, `subject_id`, `payload`, `amount_micros`, `currency`, `reason`,
+`status`, `requested_by`, `decided_by`, `decided_at`, `single_operator`, `created_at`. The note of an approval and
+the reason of a rejection are in the audit log only. None of the three decisions takes an `Idempotency-Key`: the
+approval id does that work. How the answer will name what an approval created (a ledger transaction, a price
+version) is decided with the first kind that creates something.
 
 | Case | Response |
 |---|---|
-| The approver is the requester and single-operator mode does not apply | 403; proposed code `self_approval_not_allowed` |
-| The approval is not `pending` (already decided, cancelled or expired) | 409; proposed code `approval_not_pending`. A decision is therefore applied at most once. |
-| The change can no longer be applied (for example a refund now exceeds the refundable balance, a price version would overlap, a transaction reference was credited meanwhile) | 409; proposed code `approval_precondition_failed`; nothing is applied and the approval stays `pending` |
-| Single-operator approval above the daily amount cap | 403 |
-| Single-operator approval of a `price_change` or `fx_change` beyond the guard-rail percentage | 403; the request stays `pending` until a second, different staff user decides it |
+| The approver is the requester and single-operator mode does not apply; one of the two accounts is in its settling period; or another staff user was disabled less than seven days ago and the requester decides alone (section 5.3) | 403 `self_approval_not_allowed` |
+| The requester rejects the own request | 403 `self_approval_not_allowed`; the requester cancels instead |
+| Somebody else cancels a request | 403 `forbidden` |
+| The approval is not `pending` (already decided, cancelled or expired), or is older than its lifetime | 409 `approval_not_pending`. A decision is therefore applied at most once. |
+| The change can no longer be applied (for `org_limit_change`: the organization is closed, or its limits were changed after the request was made; later kinds: a refund now exceeds the refundable balance, a price version would overlap, a transaction reference was credited meanwhile) | 409 `approval_precondition_failed`; nothing is applied and the approval stays `pending` |
+| Single-operator approval above the daily amount cap | 403 `single_operator_cap_exceeded` |
+| Single-operator approval of a `price_change` or `fx_change` beyond the guard-rail percentage (not built) | 403; the request stays `pending` until a second, different staff user decides it |
 
 The daily review list of single-operator approvals is `GET /approvals?single_operator=true`. Reviews of customer
 top-up claims are not approval requests; they are part of the same daily review and are listed from
 `GET /payments` filtered to `provider=manual` and a review-time range (filter names fixed in the OpenAPI file).
-Cancelling a pending request by its requester and the expiry period of pending requests are not placed yet
-(API-Q15).
+
+Tests: `apps/core/internal/approvals/integration_test.go`, `TestLimitsNeedTwoPeople` in
+`apps/core/internal/backoffice/integration_test.go` and `TestTwoPeopleChangeTheLimits` in
+`apps/core/internal/admin/integration_test.go`. No kind with an amount can be requested yet, so the daily cap is
+tested with test data only.
 
 ### 5.15 Payments, manual top-up review and refunds
+
+Not built.
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
@@ -1655,9 +1838,12 @@ Rules for refunds:
 |---|---|---|---|---|
 | `GET /requests` | Search inference requests across organizations | Pagination; optional `org_id`, `api_key_id`, `model_id`, `provider_model_id`, `status`, `outcome`, `error_code`, `from`, `to`, `attempt_id` | `data[]` of request objects (staff view) | All |
 | `GET /requests/{id}` | One request by `request_id` | — | Request object (staff view) | All |
-| `GET /usage` | Aggregated usage across organizations | `from`, `to`, `granularity`, optional `group_by` and filters over `org_id`, `api_key_id`, `model_id`, `provider_id`, `billing_mode`, `endpoint` | `data[]` of usage buckets (staff view) | All |
+| `GET /usage` (not built) | Aggregated usage across organizations | `from`, `to`, `granularity`, optional `group_by` and filters over `org_id`, `api_key_id`, `model_id`, `provider_id`, `billing_mode`, `endpoint` | `data[]` of usage buckets (staff view) | All |
 
-The staff view of a request adds, to the customer view of section 4.9: `org_id`, `attempt_id`,
+A single view is an audited read. The list is audited when it is filtered by `org_id`, `api_key_id` or `attempt_id`,
+because each of them names an organization.
+
+The staff view of a request adds, to the customer view of section 4.9: `org_id`, `model_id`, `attempt_id`,
 `gateway_profile_id`, `gateway_instance`, `provider_model_id`, `served_provider`, `served_model`,
 `upstream_status`, `upstream_retries`, `fault_domain`, `termination_cause`, `settle_after`, `settle_attempts`,
 `provider_cost_usd`, `absorbed_cost_usd`, the price version ids, `fx_rate_id`, `ledger_transaction_id` and
@@ -1669,6 +1855,8 @@ Core has fetched for a request (tokens, served route, the gateway's own cost fig
 through reconciliation items, not here.
 
 ### 5.17 Reconciliation
+
+The endpoints are not built.
 
 Reconciliation jobs compare records that must agree and open an item for every difference. The jobs are owned by
 [BILLING_DESIGN.md](./BILLING_DESIGN.md). R1 (ledger integrity) and R2 (request settlement completeness) run in the
@@ -1708,11 +1896,16 @@ was readable within 10 seconds (CT-07, pass), and a killed gateway process loses
 |---|---|---|---|---|
 | `GET /audit-logs` | Search the audit log | Pagination; optional `actor_type` (`user`, `staff`, `system`), `actor_id`, `org_id`, `action`, `target_type`, `target_id`, `from`, `to` | `data[]`: `id`, `seq`, `actor_type`, `actor_id`, `org_id`, `action`, `target_type`, `target_id`, `ip`, `user_agent`, `before`, `after`, `prev_hash`, `row_hash`, `created_at` | `owner`, `finance`, `readonly` |
 
-The audit log is read-only through the API. `before` and `after` are redacted and never contain secrets. Rows
-are hash-chained; the hashes are exposed so that the chain can be checked against the chain head that is
-exported outside the database ([SECURITY.md](./SECURITY.md)).
+The audit log is read-only through the API. `before` and `after` are redacted and never contain secrets. Rows are
+hash-chained; the hashes are exposed so that the chain can be checked against the chain head that is exported
+outside the database ([SECURITY.md](./SECURITY.md)). The list is ordered by `id`, which can differ from the order
+of the chain (`seq`) where two changes were made at the same moment. Since Phase 3 the worker writes the head of
+the chain to a file (`AUDIT_HEAD_FILE`) every 5 minutes and checks the chain every 15 minutes (working defaults).
+In development that file is on the same machine; a place outside the platform depends on the hosting (OD-11).
 
 ### 5.19 System settings and drain mode
+
+The endpoints and drain mode are not built. The table of settings exists (below).
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
@@ -1730,20 +1923,24 @@ Settings known in Phase 0 (the set is extended as needed; value shapes are fixed
 | `platform_output_cap` | Platform-wide ceiling of the output cap (section 3.4) |
 | `max_request_duration` | Maximum duration of one inference request |
 | `single_operator_daily_cap_micros` | Daily amount cap for single-operator approvals (section 5.3) |
+| `approval_lifetime_hours` | How long an approval request can be decided (section 5.3) |
 | Guard-rail percentage for price and FX changes (key name fixed in the OpenAPI file) | A change beyond it can never be approved under the single-operator exception (section 5.3) |
-| `email_verification_required` | Whether an unverified email blocks customer actions (section 4.1) |
+| `email_verification_required` | Whether an unverified email blocks the customer login (section 4.1) |
 
 Settings never hold secrets. Unknown keys and values of the wrong shape are refused with 422.
 
-**Phase 2.** The table exists with three of these keys, and the database refuses any other key and any value out of
-range. No endpoint changes a setting yet, and Core's database role can only read them. Core notices a changed value
-within 30 seconds.
+**Phases 2 and 3.** The table exists with six of these keys, and the database refuses any other key and any value
+out of range. No endpoint changes a setting yet, and Core's database role can only read them. Core notices a
+changed value of the first three within 30 seconds and reads the other three every time it needs them.
 
 | Key | Working default, awaiting the owner | Accepted |
 |---|---|---|
 | `reservation_safety_bps` | 500 (5 %) | 0 to 10,000 |
 | `platform_output_cap` | 32,768 tokens | 16 to 2,147,483,647 |
 | `max_request_duration` | 300 seconds | 1 to 300 |
+| `email_verification_required` | `true` | `true`, `false` |
+| `single_operator_daily_cap_micros` | 0 (no request with an amount) | 0 to 9,007,199,254,740,991, per currency and day (UTC) |
+| `approval_lifetime_hours` | 168 | 1 to 720 |
 
 Residual risk in single-operator mode: the guard-rail percentage and `single_operator_daily_cap_micros` are
 themselves settings, so the one operator could change them and then approve their own request. In the first
@@ -1769,6 +1966,8 @@ The restart requirement is an accepted operational limit of the first release. T
 are not affected by drain mode.
 
 ### 5.20 Gateway health
+
+Not built.
 
 | Method and path | Purpose | Response | Roles |
 |---|---|---|---|
@@ -1830,7 +2029,7 @@ customers; no outbound webhook is designed.
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `GET /healthz` | Liveness: the process is running and can answer | No dependency checks; used by the container runtime |
-| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
+| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. The `api`, `admin` and `worker` processes check PostgreSQL only. For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
 | `GET /metrics` | Operational metrics for scraping | Prometheus exposition format |
 
 Rules:
@@ -1840,10 +2039,10 @@ Rules:
   of any versioned API.
 - They need no customer or staff credential and therefore must never return secrets, customer data or
   configuration values. Their network exposure is a deployment control ([SECURITY.md](./SECURITY.md)).
-- Readiness is about Core's own dependencies. A Valkey outage degrades rate limiting to a conservative
-  in-process limiter and does not by itself endanger money (ADR-18); the exact readiness conditions per process
-  are defined in [ARCHITECTURE.md](./ARCHITECTURE.md). The worker is ready when PostgreSQL answers, also while the
-  gateway is away; it then settles later.
+- Readiness is about Core's own dependencies. Valkey is not one of the checks: an outage degrades rate limiting to
+  a conservative in-process limiter and does not by itself endanger money (ADR-18); the exact readiness conditions
+  per process are defined in [ARCHITECTURE.md](./ARCHITECTURE.md). The worker is ready when PostgreSQL answers,
+  also while the gateway is away; it then settles later.
 - The gateway's own health and metrics endpoints (BF-50, Verified (main; identifier present at tag)) are on its
   private listener and are never published. The metrics endpoint of the gateway is off in the template (CT-02).
   Staff see the gateway's state through `GET /gateway/health` (section 5.20).
@@ -1861,11 +2060,11 @@ Rules:
 | After Phase 1 | Where this document and an OpenAPI file disagree, the OpenAPI file wins and this document is corrected. Changes to an API are made in the OpenAPI file first. |
 
 The TypeScript client for both frontends (`packages/api-client`) is generated from `management.yaml` and
-`admin.yaml`, so the consoles cannot drift from the contract. The Phase 1 skeletons fixed the page sizes, the
-problem `type` and the codes `not_found`, `request_too_large` and `internal_error`. Other items marked "proposal"
-or "fixed in the OpenAPI file" in this document (problem codes, header names, value formats) are decided when the
-endpoint concerned is added to its file. `inference.yaml` now describes `POST /v1/chat/completions` as Core
-implements it, streaming included; `management.yaml` and `admin.yaml` have no endpoint yet.
+`admin.yaml`, so the consoles cannot drift from the contract. Items marked "proposal" or "fixed in the OpenAPI
+file" in this document are decided when the endpoint concerned is added to its file. Each file describes only what
+Core implements: `inference.yaml` has `POST /v1/chat/completions`, streaming included; `management.yaml` and
+`admin.yaml` have the endpoints of Phase 3 (section 1.5). They also carry extensions (`x-bdrouter-session`,
+`x-bdrouter-permission`, `x-bdrouter-idempotency` and others) from which tests are derived.
 
 ### 8.2 Versioning
 
@@ -1901,7 +2100,10 @@ implements it, streaming included; `management.yaml` and `admin.yaml` have no en
 
 ### 8.4 Conformance
 
-From Phase 1 the build checks that handlers and OpenAPI files agree and that the generated client is current.
+From Phase 1 the build checks that handlers and OpenAPI files agree and that the generated client is current. Since
+Phase 3 `TestTheRoutesAreThoseOfTheContract` (one for each of the two APIs) compares every route, and the rules of
+sessions, organizations and permissions, with the contract. `apps/core/api/openapi/openapi_test.go` checks the files
+themselves, for example that every operation that shows a secret is marked.
 Compatibility of the Inference API with OpenAI client libraries is tested against the mock upstream, including
 the differences listed in section 3.12. The phase plan is in
 [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
@@ -1927,10 +2129,10 @@ Phase 0 documents where there is one and resolves none of them.
 | OD-08 | Whether to offer BYOK, and its fee model | The Later groups of section 4.11 | None; the shape is agreed so that it can be added |
 | OD-09 | What "marketplace" means beyond a public model catalog | Section 4.10 | A public catalog operated by BDRouter only |
 | OD-11 | Hosting target, region and deployment model | All base URLs; the reverse proxy requirements of sections 1.2 and 2.2 | None |
-| OD-12 | Email provider and sender domain; SMS or phone sign-up | Email verification and password reset flows of section 4.4 | Email only; development uses a local mail catcher |
-| OD-14 | Data-retention periods and privacy policy; KYC, if any | How far back request history, usage and the audit log can be queried; whether sign-up or top-up needs more fields | Proposed defaults in SECURITY.md, to be confirmed |
-| OD-15 | Target scale | Numeric values of the limits in section 3.11 | None |
-| OD-17 | Staffing for maker-checker | Single-operator mode in section 5.3 | Single-operator mode is treated as a temporary exception |
+| OD-12 | Email provider and sender domain; SMS or phone sign-up | Email verification and password reset flows of section 4.4. Both are built, but Core can send only to a mail server without encryption and login, which is the local catcher. | Email only; development uses a local mail catcher |
+| OD-14 | Data-retention periods and privacy policy; KYC, if any | How far back request history, usage and the audit log can be queried; whether sign-up or top-up needs more fields; the device cookie of section 4.1, which a privacy notice has to name | Proposed defaults in SECURITY.md, to be confirmed |
+| OD-15 | Target scale | Numeric values of the limits in section 3.11, and of the throttles and session lifetimes in sections 4.1 and 5.1 | None. The code has working defaults. |
+| OD-17 | Staffing for maker-checker | Single-operator mode and the settling period in section 5.3 | Single-operator mode is treated as a temporary exception |
 
 ### 9.2 Open questions local to this document
 
@@ -1942,32 +2144,32 @@ records a decision that is already part of this design; its id is kept so that r
 | Id | Question | Proposal | Decided by |
 |---|---|---|---|
 | API-Q1 | May browsers call the Inference API cross-origin, or is it server-to-server only? | Server-to-server only in the first release; API keys must not be embedded in browser code | Owner, with SECURITY.md |
-| API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; the console grants both by default | OpenAPI |
+| API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; a key that is created without `scopes` gets both. Implemented in Phase 3; no endpoint needs `models.read` yet. | OpenAPI |
 | API-Q3 | Are cache-write tokens exposed in the inline `usage` object, which has no standard OpenAI field for them? | Expose only in the request record at first | OpenAPI |
 | API-Q4 | Does Core send its own keep-alive comments on streams, given that gateway heartbeats are not forwarded and intermediaries may close idle connections? | Yes, at a configurable interval, once a proxy is chosen. Not implemented; Core sends no comments today. | Architecture |
 | API-Q5 | What does the inline usage show when the provider reported none and settlement is deferred? | Omit the usage object or chunk instead of reporting zeros, which would read as "free". Implemented for both kinds of answer and written in `inference.yaml`. | OpenAPI, with BILLING_DESIGN.md |
 | API-Q6 | Embeddings: handling of `user`, and the error code for token-array input | `user` accepted and not forwarded; 400 `unsupported_parameter` with `param: "input"` | OpenAPI |
-| API-Q7 | Rate-limit headers: which limit they describe when key and organization limits both apply, and the format of the reset values | The limit closer to exhaustion; the format used by OpenAI clients | OpenAPI |
-| API-Q8 | Which endpoint lets a customer change the low-balance threshold, which is stored on the wallet | Accept it in the notification settings | OpenAPI |
-| API-Q9 | Key rotation: new record or same record, and is there an overlap window for the old secret? | New record and prefix; old key revoked at once; consider an optional short overlap later | Owner, with SECURITY.md |
+| API-Q7 | Rate-limit headers: which limit they describe when key and organization limits both apply, and the format of the reset values | The one with less remaining, for requests and for tokens separately; whole seconds with the unit, such as `12s`. Implemented in Phase 3 and written in `inference.yaml`. | OpenAPI |
+| API-Q8 | Which endpoint lets a customer change the low-balance threshold, which is stored on the wallet | Accept it in the notification settings. Still open: the notification settings of Phase 3 do not have it, and nothing sends the notice yet. | OpenAPI |
+| API-Q9 | Key rotation: new record or same record, and is there an overlap window for the old secret? | New record and prefix; old key revoked at once; consider an optional short overlap later. Implemented in Phase 3 without an overlap. | Owner, with SECURITY.md |
 | API-Q10 | Where do customers find the account to pay into for a manual top-up, and is it served by the API? | Static console content configured at deployment; no endpoint | Owner (OD-04) |
 | API-Q11 | May a customer withdraw a pending claim? | Not in the first release | Owner |
 | API-Q12 | How is a `private` model made available to specific organizations? | Not used in the first release; all listed models are public | Owner (OD-09) |
 | API-Q13 | Does the public catalog show the current exchange rate or indicative wallet-currency prices? | Show USD list prices and the current rate, labelled as subject to change | Owner (OD-01) |
-| API-Q14 | Role mapping for groups the matrix does not name (users, payments list, approvals list, gateway health); who approves an organization limit change | As mapped in sections 5.2, 5.3 and 5.15; limit changes approved by a second `owner` or `support` user | Owner (OD-17) |
+| API-Q14 | Role mapping for groups the matrix does not name (users, payments list, approvals list, gateway health); who approves an organization limit change | As mapped in sections 5.2, 5.3 and 5.15; limit changes approved by a second `owner` or `support` user. Implemented in Phase 3 for users, approvals and limits. | Owner (OD-17) |
 | API-Q15 | Operations required by the other documents but not yet placed on an endpoint (table below) | See the table | OpenAPI, per phase |
 | API-Q16 | Settled: the review of a customer claim is one staff decision, creates no approval request, is recorded on the intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and appears in the daily review list; I9 covers `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal`, `chargeback` and staff-entered `topup`; customer-claim top-ups are covered by I6 (sections 5.3 and 5.15). | — | — |
 | API-Q17 | Settled: every price and FX version needs an approved request; a change beyond the configured percentage can never be approved under the single-operator exception and needs a second, different staff user (sections 5.3 and 5.14). | — | — |
 | API-Q18 | Settled: a claim whose verified amount differs is rejected and the customer files a corrected claim; the reference uniqueness applies only to intents that are not `rejected`, `cancelled` or `expired` (partial unique index) (sections 4.8 and 5.15). | — | — |
 | API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503. Implemented in Phase 1. | OpenAPI |
 | API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached or drops the request, 502 when it answers with a fault or its answer is lost (section 3.9.3). Implemented in Phase 1. | OpenAPI |
-| API-Q21 | Conventions proposed in this document only: the problem codes that section 4.2 does not mark, the CSRF header name, idempotency conflict codes and key retention. Settled in the Phase 1 OpenAPI files: RFC 3339 timestamps in UTC, page sizes (section 2.6), the problem `type` as `urn:bdrouter:problem:<code>` (section 4.2), a CSRF header on the Admin API too (section 5.1) | As proposed in sections 2 and 4.2 | OpenAPI |
+| API-Q21 | Settled in the OpenAPI files. Phase 1: RFC 3339 timestamps in UTC, page sizes (section 2.6), the problem `type` as `urn:bdrouter:problem:<code>` (section 4.2). Phase 3: the problem codes (section 4.2), the header `x-csrf-token` on both APIs (section 4.1), the idempotency conflict codes and 24 hours of retention (section 2.7; working default). | — | — |
 | API-Q22 | Programmatic access to the Management API (for example reading usage from a script) | Not in the first release; consider a read-only management scope for API keys later | Owner |
 | API-Q23 | Notice period for deprecating endpoints, fields and models | None assumed | Owner |
-| API-Q24 | Settled: a frozen or closed wallet answers 403, type `permission_error`, code `wallet_inactive`, not retryable; wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance answers 403, not 402; only within the cache bound of at most 30 seconds after a freeze may the early refusal at authentication still be 402 (sections 3.1, 3.9.2 and 3.9.3). | — | — |
+| API-Q24 | Settled: a frozen or closed wallet answers 403, type `permission_error`, code `wallet_inactive`, not retryable; wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance answers 403, not 402; only for up to 2 seconds after a freeze, as long as a cached refusal is believed, may the early refusal at authentication still be 402 (sections 3.1, 3.9.2 and 3.9.3). | — | — |
 | API-Q25 | Does a 402 carry the required and the available amount in machine-readable form, in addition to the message (section 3.9.1)? | Three response headers: `x-bdrouter-required-micros`, `x-bdrouter-available-micros`, `x-bdrouter-currency`. Not implemented; there is the message only. | OpenAPI, with BILLING_DESIGN.md |
 | API-Q26 | What happens to a requested output limit below 16, which the gateway raises to 16 without a report (section 3.4)? | Raise it to 16 and show the result in the header, as Core does today; the alternative is 400 `invalid_request`. Same question as Q18 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) and P1-01 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3. To be settled before the API is published, because a later change of the answer is a breaking one. | Owner |
-| API-Q27 | How many messages may one request have (section 3.11)? | A fixed maximum in Core's configuration, answered with 400 `invalid_request` and enforced while the body is read. The number is open. P1-09 of the roadmap. | Owner |
+| API-Q27 | How many messages may one request have (section 3.11)? | A fixed maximum in Core's configuration, answered with 400 `invalid_request` and enforced while the body is read. Implemented in Phase 3 with 2,048 messages and as many content parts, together with limits for stop sequences and names per object; the numbers are working defaults, awaiting the owner. P1-09 of the roadmap. | Owner |
 | API-Q28 | What happens to `temperature`, `top_p`, `logprobs` and `top_logprobs` for a reasoning model, from which the gateway removes them without a report (section 3.3)? | 400 `unsupported_parameter` for models that the catalog marks; there is no such mark yet. Part of P1-08 of the roadmap. | Owner, with the disposition of CT-20 |
 
 **API-Q15: operations required by the other documents but not yet placed on an endpoint.**
@@ -1981,9 +2183,10 @@ records a decision that is already part of this design; its id is kept so that r
 | Recording a refund payout | Refund statuses `processing` and `succeeded`; ledger type `refund_payout` | Refunds |
 | Freezing and unfreezing a wallet | Wallet status `frozen` | Wallets group |
 | Manual release of a hold that is stuck `held`, as the resolution of a reconciliation item | Reservation `closed_by = staff` (`held → released` through the same compare-and-set; no ledger posting); audited | Reconciliation group; roles `owner`, `finance` |
-| Cancelling a pending approval; expiry of pending approvals | Approval statuses `cancelled` and `expired` | Approvals group |
-| Staff TOTP enrolment, staff recovery codes, staff password change, staff session list | Mandatory TOTP for every staff user; the first user is created from the command line. TOTP enrolment and recovery-code generation are secret-bearing endpoints in the sense of section 2.7 (response never stored for replay) | Admin auth group |
-| Staff revocation of a customer's API key | The abuse-response procedure (suspend the organization, revoke keys) and leaked-key handling | Organizations group |
+| Cancelling a pending approval; expiry of pending approvals | Approval statuses `cancelled` and `expired` | Placed and built in Phase 3 (sections 5.3 and 5.14) |
+| Staff TOTP enrolment, staff recovery codes, staff password change, staff session list | Mandatory TOTP for every staff user; the first user is created from the command line | Placed and built in Phase 3 (section 5.4) |
+| Staff reset of a colleague's password or second factor | Somebody is locked out | Command line only (section 5.1); no endpoint is planned |
+| Staff revocation of a customer's API key | The abuse-response procedure (suspend the organization, revoke keys) and leaked-key handling | Organizations group. Until it exists, suspending the organization stops all of its keys. |
 | Listing gateway profiles | Routes reference a gateway profile | Read-only, next to gateway health |
 | Matching gateway settlement payouts | Ledger type `payout`; reconciliation R5 | With the payment gateway phase |
 

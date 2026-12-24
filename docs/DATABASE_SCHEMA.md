@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning). The parts that Phases 1 and 2 need are built (section 10.3); nothing is deployed |
-| **Date** | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
+| **Phase** | 0 (architecture planning). The parts that Phases 1, 2 and 3 need are built (section 10.3); nothing is deployed |
+| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -13,8 +13,8 @@ This document is the home of the PostgreSQL design of BDRouter: the two database
 of the database `bdrouter` with its columns, keys, constraints and recommended indexes, the partitioning
 strategy, the data invariants and how each one is enforced, the handful of SQL statements on which the safety
 of customer money depends, the append-only and audit rules, data retention, and the migration policy. It is a
-design document, and every SQL fragment shown is an illustration of a design, not code to be run. Phases 1 and
-2 wrote migrations `0001` to `0011`, for a subset of the tables (section 10.3). Where a migration settled a point,
+design document, and every SQL fragment shown is an illustration of a design, not code to be run. Phases 1 to
+3 wrote migrations `0001` to `0016`, for a subset of the tables (section 10.3). Where a migration settled a point,
 the section concerned says so and names the file. A table that section 10.3 does not list is planned and does not
 exist. No database exists outside development and tests.
 
@@ -158,12 +158,12 @@ The schema follows from a small number of architecture decisions. Each is stated
 | `usage_records.estimation_detail` | How an estimated usage figure was produced: `method` (`gateway_tokenizer` or `core_upper_bound`), `fields` (the names of the counts that are estimated) and `uncapped_charge_micros` (the price before the limit of the hold). | Request or response text. |
 | `payment_intents.metadata` | Non-sensitive context of a top-up (for a manual claim: a reference to the supporting evidence). | Card numbers, wallet PINs, gateway tokens. |
 | `payment_events.payload` | A minimised copy of a payment notification. | Card or mobile-wallet credentials. |
-| `audit_logs.before`, `audit_logs.after` | The changed fields of the target row, after redaction. | Password hashes, key hashes, token hashes, encrypted secrets, ciphertext. |
+| `audit_logs.before`, `audit_logs.after` | The changed fields of the target row, as a JSON object. Core refuses to write an entry with a field whose name looks like a secret (section 8.4). | Password hashes, key hashes, token hashes, encrypted secrets, ciphertext. |
 | `security_events.detail` | Context of a security event (counts, key prefix, reason). | Submitted passwords, full API keys, session tokens. |
 | `idempotency_keys.response_body` | A stored response, only for endpoints on an explicit non-secret allow-list. | Any response that contains a secret (API key creation and rotation, TOTP enrolment, recovery-code generation, later bring-your-own-key creation). |
 | `outbox_events.payload` | Identifiers only; today `{"request_id": "<uuid>"}` for both topics. | Amounts, content, secrets. |
 | `reconciliation_runs.summary`, `reconciliation_items.expected`, `reconciliation_items.observed` | Counts, token figures, amounts, costs, times, states and identifiers. | Request content, secrets. |
-| `system_settings.value` | One configuration value; today a whole number for each of the three keys (section 4.9). | Secrets of any kind. |
+| `system_settings.value` | One configuration value; today a whole number for five of the six keys and a boolean for one (section 4.9). | Secrets of any kind. |
 
 ---
 
@@ -200,7 +200,7 @@ flowchart LR
 | Role | Used by | May | May not |
 |---|---|---|---|
 | `bdrouter_owner` | `bdrouter migrate` only | Own every object in `bdrouter`; run DDL; create the two extensions; own the trigger and maintenance functions. | Be used by a long-running process. Its credential is not present on the hosts or containers that run `edge`, `api`, `admin` or `worker`. |
-| `bdrouter_app` | `bdrouter edge`, `api`, `admin`, `worker` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on ordinary tables; `SELECT` and `INSERT` only on the append-only tables; `UPDATE` of single columns on the tables with a stricter class, among them `wallets`, `wallet_reservations` and `inference_requests` (section 8.1); `EXECUTE` on the maintenance functions listed in 2.4. | Run DDL; `TRUNCATE` anything; `UPDATE` or `DELETE` rows of `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `audit_logs` or `security_events`; `DELETE` a wallet, a reservation or a request, or change its organization, wallet or currency; change `system_settings` (no function of Core does so yet); disable triggers (it owns no table). |
+| `bdrouter_app` | `bdrouter edge`, `api`, `admin`, `worker` and the operator commands `bdrouter staff` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on ordinary tables; `SELECT` and `INSERT` only on the append-only tables; `UPDATE` of single columns on the tables with a stricter class, among them `wallets`, `wallet_reservations`, `inference_requests` and, since Phase 3, the tables of customers, staff and API keys (section 8.1); `EXECUTE` on the maintenance functions listed in 2.4 that exist. | Run DDL; `TRUNCATE` anything; `UPDATE` or `DELETE` rows of `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `audit_logs`, `audit_head_exports` or `security_events`; read or write `audit_chain`; `DELETE` a wallet, a reservation, a request, a user, a staff user, an API key or an approval request; change the organization, wallet or currency of a wallet, a reservation or a request; change `system_settings` (no function of Core does so yet); disable triggers (it owns no table). |
 | `bdrouter_ro` | Reporting and read-only support access | `SELECT` on the tables and columns needed for reporting. | Write anything. Recommended in addition: no access to secret-bearing columns (2.3). |
 | `bifrost` | Bifrost | Own database `bifrost` and everything in it. | Connect to `bdrouter`. |
 
@@ -226,13 +226,20 @@ defined together with the hosting target, which has not been decided (owner deci
   row through the application's own credential. Since migration `0006` it can neither add an entry to a posted
   transaction nor change the accounts that posted entries refer to. What it can still do is listed in section
   10.3.
-- Recommended (proposed): `bdrouter_ro` receives column-level `SELECT` that excludes `password_hash`,
-  `secret_hash`, `token_hash`, `code_hash`, `secret_encrypted` and `totp_secret_encrypted`, or reads through
-  views that omit them. Reporting needs none of these columns. Migration `0001` uses column-level `SELECT` for
-  `api_keys` and `staff_users`, the two tables of Phase 1 that have such columns.
-- Each Core process should connect with its own database credential even though all four use the role
-  `bdrouter_app` in the first release; splitting the role per process (for example a narrower role for `edge`)
-  is a later hardening step, not part of the first-release design.
+- `bdrouter_ro` has column-level `SELECT` that leaves out `password_hash`, `secret_hash`, `token_hash`,
+  `code_hash`, `secret_encrypted` and `totp_secret_encrypted`, on every table that has such a column:
+  `api_keys` and `staff_users` (migration `0001`), `users`, `user_mfa_factors`, `user_recovery_codes`,
+  `email_tokens` and `sessions` (`0012`), and `staff_recovery_codes` and `staff_sessions` (`0013`). Reporting
+  needs none of these columns.
+- Each Core process should connect with its own database credential even though all of them use the role
+  `bdrouter_app` in the first release.
+- **Known gap: customer and staff processes share the role `bdrouter_app`.** That role can write `staff_users`,
+  `staff_sessions`, `staff_recovery_codes` and `approval_requests`. The separation of the two login systems
+  (ADR-31) is therefore one of code, keys and cookies, not of the database: SQL injection in the customer API,
+  or its stolen database credential, could set the password hash of a staff user, clear the second factor and
+  then log in as staff. Phase 3 did not add a role. Recommended (proposed): a separate role for `admin` and for
+  the operator commands, and no write privilege on the staff tables for the others, before the first real staff
+  account exists. A narrower role for `edge` can come later.
 
 Illustrative privilege statements (not a migration):
 
@@ -255,28 +262,35 @@ GRANT SELECT, INSERT, UPDATE (status, captured_micros, closed_by, closed_at, lea
    ON wallet_reservations TO bdrouter_app;
 
 -- append-only tables: no UPDATE, no DELETE, no TRUNCATE
-GRANT SELECT, INSERT
-   ON ledger_accounts, ledger_transactions, ledger_entries, audit_logs, security_events TO bdrouter_app;
+GRANT SELECT, INSERT ON ledger_accounts, ledger_transactions, ledger_entries TO bdrouter_app;
+
+-- the audit log: the writer cannot name the columns that the trigger sets
+GRANT SELECT, INSERT (id, actor_type, actor_id, org_id, action, target_type, target_id, ip, user_agent, before, after)
+   ON audit_logs TO bdrouter_app;
 ```
 
 ### 2.4 Work that needs more than the runtime role
 
 Two background tasks need a privilege that `bdrouter_app` deliberately lacks. The shared design requires both
-that the runtime role has no DDL and that a worker pre-creates partitions; the proposal below satisfies both.
+that the runtime role has no DDL and that a worker pre-creates partitions; the mechanism below satisfies both.
+It is built for the second task and proposed for the first.
 
-| Task | Why the runtime role cannot do it | Proposed mechanism |
+| Task | Why the runtime role cannot do it | Mechanism |
 |---|---|---|
 | Pre-creating monthly partitions (section 5.3) | `CREATE TABLE … PARTITION OF` is DDL. | A function owned by `bdrouter_owner`, declared `SECURITY DEFINER` with a fixed `search_path`, that can do exactly one thing: create the next monthly partitions of the two partitioned tables, with computed names and bounds and no caller-supplied SQL. `bdrouter_app` receives `EXECUTE` on it. |
-| Deleting expired `security_events` rows (section 9) | `DELETE` on that table is not granted. | A function of the same kind that deletes only rows older than the configured retention horizon. |
+| Deleting expired `security_events` rows (section 9) | `DELETE` on that table is not granted. | **Built** (migration `0014`): `delete_expired_security_events()`, `SECURITY DEFINER`, owned by `bdrouter_owner`, with the fixed `search_path` `pg_catalog, pg_temp`. It takes no argument, deletes at most 10,000 rows older than 90 days in one call, and returns how many it deleted. The 90 days are a working default, awaiting the owner (OD-14). They are fixed in the function, so that the role that runs it cannot shorten them. Only `bdrouter_app` has `EXECUTE`. |
 
 Alternatives considered. Giving the worker the owner credential is rejected: it would put the credential
 that can disable every protection onto a long-running host. Running both tasks by hand, as an operator
 under the owner role, is workable for retention but not for partitions, where a forgotten run stops
 inference. Partitioning `security_events` by time and dropping old partitions is a sound alternative for
-that table if its volume turns out to be high. The choice is confirmed when the tables are built.
+that table if its volume turns out to be high.
 
-Neither function exists after Phase 2. The partitions that migration `0005` created end with December 2027
-(section 5.3), and `security_events` is not created yet.
+The function for partitions does not exist after Phase 3, and neither does a job that would call it. The
+partitions that migration `0005` created end with December 2027 (section 5.3).
+
+One more function runs with the rights of the owner: `chain_audit_row()`, the trigger of the audit log
+(section 8.3). Nobody can call a trigger function directly.
 
 ---
 
@@ -309,6 +323,8 @@ erDiagram
   staff_users ||--o{ staff_recovery_codes : "holds"
   staff_users ||--o{ approval_requests : "requests"
   staff_users |o--o{ approval_requests : "decides"
+  staff_users |o--o{ staff_users : "created, changed access of"
+  staff_users |o--o{ org_limits : "changed"
 ```
 
 ### 3.3 Catalog and pricing
@@ -382,11 +398,13 @@ erDiagram
   reconciliation_items |o--o| ledger_transactions : "is resolved by"
   staff_users |o--o{ reconciliation_items : "resolves"
   staff_users |o--o{ system_settings : "last updated"
+  audit_logs ||--o| audit_head_exports : "was the head of"
 ```
 
 The remaining operations tables stand alone: `audit_logs`, `security_events`, `idempotency_keys` and
 `outbox_events` refer to other rows only by identifier and type, never by a declared foreign key, so that they
-can record facts about any table and outlive the rows they describe.
+can record facts about any table and outlive the rows they describe. `audit_chain` holds one row, the end of the
+audit chain (section 8.3), and refers to nothing.
 
 ---
 
@@ -403,6 +421,9 @@ without a query that needs it.
 Customer accounts, their sessions and the organizations that own everything billable. The authentication
 design (argon2id parameters, session rotation, CSRF, throttling) is described in
 [SECURITY.md](./SECURITY.md); the endpoints are in [API_SPECIFICATION.md](./API_SPECIFICATION.md).
+
+`organizations` exists since migration `0001`. Migration `0012` created the other eight tables of this section,
+with every constraint and index shown.
 
 #### `users`
 
@@ -424,6 +445,10 @@ One row per customer login.
 - Unique: `email` — fixed.
 - Check: `status IN ('active','suspended','deleted')` — fixed.
 - Indexes: the unique index on `email` serves login and registration; nothing else is needed.
+- Privileges of `bdrouter_app`: `INSERT`, and `UPDATE` of `email_verified_at`, `password_hash`, `display_name`,
+  `status`, `last_login_at` and `updated_at`. The address does not change in this release, and no row is deleted.
+- `suspended` is set and removed by staff in the Admin API. Suspending revokes the sessions of the user; the API
+  keys belong to the organization and go on working.
 - Note: a `deleted` user keeps the row. The account-deletion procedure replaces `email` and `display_name`
   with a non-identifying placeholder (pseudonymisation, section 9); whether the original e-mail address may
   then be registered again is part of the privacy policy (OD-14). The status `deleted` is set only by the
@@ -442,11 +467,15 @@ Optional second factor of a customer. Only time-based one-time passwords (TOTP) 
 | `type` | `text` | no | | `totp`. |
 | `secret_encrypted` | `bytea` | no | | The TOTP secret, encrypted by Core with a key held outside the database. |
 | `confirmed_at` | `timestamptz` | yes | | Null until the user proves possession with a first valid code. |
+| `last_used_step` | `bigint` | yes | | Time step of the last accepted code. A code is accepted only for a later step, so no code works twice. |
+| `failed_codes` | `integer` | no | `0` | Wrong codes in a row, recovery codes included. |
 | `created_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `id`. Foreign key: `user_id` → `users(id)`.
-- Check: `type IN ('totp')` — fixed.
-- Unique: `(user_id, type)` — proposed (one TOTP factor per user); it also serves the lookup by user.
+- Checks: `type IN ('totp')` — fixed; `failed_codes >= 0` (migration `0012`).
+- Unique: `(user_id, type)` (one TOTP factor per user); it also serves the lookup by user.
+- Privileges of `bdrouter_app`: `INSERT`, `DELETE`, and `UPDATE` of `secret_encrypted`, `confirmed_at`,
+  `last_used_step` and `failed_codes`. A factor never changes its user.
 
 #### `user_recovery_codes`
 
@@ -462,6 +491,8 @@ One-time recovery codes for customers who enrolled a second factor.
 
 - Primary key: `id`. Foreign key: `user_id` → `users(id)`.
 - Index: `(user_id) WHERE used_at IS NULL`.
+- Privileges of `bdrouter_app`: `INSERT`, `DELETE`, and `UPDATE` of `used_at`. The codes are deleted when the user
+  makes new ones or removes the factor.
 
 #### `email_tokens`
 
@@ -480,7 +511,9 @@ Single-use tokens sent by e-mail.
 - Primary key: `id`. Foreign key: `user_id` → `users(id)`.
 - Unique: `token_hash` — fixed.
 - Check: `purpose IN ('verify_email','reset_password')` — fixed.
-- Index: `(user_id, purpose) WHERE used_at IS NULL` (invalidate older tokens when a new one is issued).
+- Indexes: `(user_id, purpose) WHERE used_at IS NULL` (invalidate older tokens when a new one is issued);
+  `(expires_at)` (clean-up, 7 days after expiry, section 9).
+- Privileges of `bdrouter_app`: `INSERT`, `DELETE`, and `UPDATE` of `used_at`.
 
 #### `sessions`
 
@@ -496,12 +529,16 @@ Customer browser sessions. The cookie carries an opaque token; only its hash is 
 | `mfa_verified_at` | `timestamptz` | yes | | Set when the second factor was presented in this session. |
 | `created_at` | `timestamptz` | no | `now()` | |
 | `last_seen_at` | `timestamptz` | no | `now()` | Updated at most once per interval, not on every request. |
-| `expires_at` | `timestamptz` | no | | |
+| `expires_at` | `timestamptz` | no | | The absolute limit. The idle limit follows from `last_seen_at`. |
 | `revoked_at` | `timestamptz` | yes | | |
 
 - Primary key: `id`. Foreign key: `user_id` → `users(id)`.
 - Unique: `token_hash` — fixed. This index is the lookup on every management API call.
-- Indexes: `(user_id) WHERE revoked_at IS NULL` (list and revoke a user's sessions); `(expires_at)` (clean-up).
+- Indexes: `(user_id) WHERE revoked_at IS NULL` (list and revoke a user's sessions); `(least(revoked_at, expires_at))`
+  (clean-up, which counts from the end of a session, whichever way it ended).
+- Privileges of `bdrouter_app`: `INSERT`, `DELETE`, and `UPDATE` of `token_hash`, `mfa_verified_at`,
+  `last_seen_at` and `revoked_at`. A session gets a new token when its second factor is verified; it never
+  changes its user.
 
 #### `organizations`
 
@@ -523,8 +560,9 @@ The owner of wallets, API keys, requests and usage (ADR-28).
 - Unique: `slug` — fixed.
 - Checks: `type IN ('personal')` and `status IN ('active','suspended','closed')` — fixed;
   `slug = lower(slug)` — proposed.
-- Note: a personal organization, its owner membership, its wallet and the wallet's ledger account are created
-  in one transaction at sign-up.
+- Note: the user, the personal organization, its owner membership, its wallet and the wallet's ledger account are
+  created in one transaction at sign-up, together with the token of the verification e-mail and the audit row.
+  The wallet is empty and in BDT. The slug is `p-` and 16 random characters, so it says nothing about the user.
 
 #### `organization_members`
 
@@ -541,6 +579,7 @@ Links users to organizations.
 - Foreign keys: `org_id` → `organizations(id)`; `user_id` → `users(id)`.
 - Check: `role IN ('owner')` — fixed.
 - Index: `(user_id)` (the organizations of a user, for `GET /orgs` and for every authorisation check).
+- Privileges of `bdrouter_app`: `INSERT` only. No function changes or removes a membership.
 
 #### `org_notification_settings`
 
@@ -552,9 +591,12 @@ repeatedly.
 | `org_id` | `uuid` | no | | |
 | `low_balance_enabled` | `boolean` | no | `true` | |
 | `low_balance_last_sent_at` | `timestamptz` | yes | | Updated by a conditional `UPDATE`, so two workers cannot both send. |
-| `billing_emails` | `text[]` | no | `'{}'` | Additional recipients. Personal data. |
+| `billing_emails` | `text[]` | no | `'{}'` | Additional recipients. Personal data. Core accepts at most 10. |
 
 - Primary key: `org_id` — fixed. Foreign key: `org_id` → `organizations(id)`.
+- An organization without a row has the defaults of the columns.
+- Privileges of `bdrouter_app`: `INSERT`, and `UPDATE` of `low_balance_enabled` and `billing_emails`. The job that
+  sends the notice is not built. `low_balance_last_sent_at` becomes writable with it.
 
 #### `org_limits`
 
@@ -572,7 +614,11 @@ Valkey; this table holds only the configured ceilings.
 
 - Primary key: `org_id` — fixed. Foreign keys: `org_id` → `organizations(id)`; `updated_by` →
   `staff_users(id)`.
-- Checks: each limit is null or greater than zero — proposed.
+- Checks: each limit is null or greater than zero (migration `0012`).
+- An organization without a row, or with a null limit, has the limits of the platform. Those are configuration of
+  Core, not rows: 300 requests a minute, 1,000,000 tokens a minute and 20 requests at once (working defaults,
+  awaiting the owner).
+- Privileges of `bdrouter_app`: `INSERT`, and `UPDATE` of every column except `org_id`.
 - Note: a change is requested through `approval_requests` with kind `org_limit_change`; the link is the
   approval's `subject_type` and `subject_id`, not a column here.
 
@@ -600,6 +646,12 @@ in [SECURITY.md](./SECURITY.md).
 The approver of a request must differ from its requester, except in single-operator mode (see
 `approval_requests` below).
 
+Of this matrix, Phase 3 built the rows for staff users, organizations, users, the view of a wallet, the search of
+requests and the audit log, and the approval of limit changes. The rest arrives with the function concerned.
+
+`staff_users` and `approval_requests` exist since migration `0001`. Migration `0013` created `staff_sessions` and
+`staff_recovery_codes` and added the columns, the trigger and the indexes that are marked below.
+
 #### `staff_users`
 
 | Column | Type | Null | Default | Notes |
@@ -611,13 +663,23 @@ The approver of a request must differ from its requester, except in single-opera
 | `status` | `text` | no | `'active'` | `active`, `disabled`. |
 | `totp_secret_encrypted` | `bytea` | yes | | Null only between creation and enrolment. |
 | `totp_confirmed_at` | `timestamptz` | yes | | A staff session cannot reach any business endpoint until this is set. |
+| `last_used_step` | `bigint` | yes | | Time step of the last accepted code, as in `user_mfa_factors`. Migration `0013`, like the next four. |
+| `failed_codes` | `integer` | no | `0` | Wrong codes in a row, recovery codes included. At 50 the second factor is locked until `bdrouter staff reset-password`. The count is here and not in Valkey, because it ends in a lock. |
+| `created_by` | `uuid` | yes | | Staff user who made the account in the Admin API. Null for an account from the command line. |
+| `access_changed_by` | `uuid` | yes | | Staff user who last enabled or disabled the account or changed its role in the Admin API. |
+| `access_changed_at` | `timestamptz` | yes | | When. The settling period of `approval_requests` counts from here. |
 | `last_login_at` | `timestamptz` | yes | | |
 | `created_at` | `timestamptz` | no | `now()` | |
 | `updated_at` | `timestamptz` | no | `now()` | |
 
-- Primary key: `id`. Unique: `email` — fixed.
+- Primary key: `id`. Unique: `email` — fixed. Foreign keys: `created_by`, `access_changed_by` → `staff_users(id)`.
 - Checks: `role IN ('owner','finance','support','catalog','readonly')` and `status IN ('active','disabled')` —
-  fixed.
+  fixed; `failed_codes >= 0`; `access_changed_at` is set when `created_by` or `access_changed_by` is set (migration
+  `0013`).
+- Privileges of `bdrouter_app`: `INSERT`, and `UPDATE` of every column except `id`, `email`, `created_by` and
+  `created_at`. A staff user is disabled, not deleted, and keeps the address, because other rows refer to it.
+- Migration `0013` disabled every active staff user whose password hash is `!`. The development seed had made one.
+  Nobody can log in with it, and active accounts are now counted, for the last owner and for the single operator.
 - Note: the first staff user is created by the operator command `bdrouter staff create`, never through an API.
   There is no customer impersonation, so no table links a staff session to a customer session.
 
@@ -629,9 +691,12 @@ The approver of a request must differ from its requester, except in single-opera
 | `staff_user_id` | `uuid` | no | | |
 | `code_hash` | `bytea` | no | | |
 | `used_at` | `timestamptz` | yes | | |
+| `created_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `id`. Foreign key: `staff_user_id` → `staff_users(id)`.
 - Index: `(staff_user_id) WHERE used_at IS NULL`.
+- Privileges of `bdrouter_app`: `INSERT`, `DELETE`, and `UPDATE` of `used_at`. The codes are deleted when new ones
+  are made or the factor is reset.
 
 #### `staff_sessions`
 
@@ -645,11 +710,12 @@ The approver of a request must differ from its requester, except in single-opera
 | `mfa_verified_at` | `timestamptz` | yes | | Mandatory before any business endpoint is served. |
 | `created_at` | `timestamptz` | no | `now()` | |
 | `last_seen_at` | `timestamptz` | no | `now()` | |
-| `expires_at` | `timestamptz` | no | | Staff sessions are short. |
+| `expires_at` | `timestamptz` | no | | The absolute limit. Staff sessions are short. |
 | `revoked_at` | `timestamptz` | yes | | |
 
 - Primary key: `id`. Foreign key: `staff_user_id` → `staff_users(id)`. Unique: `token_hash` — fixed.
-- Indexes: `(staff_user_id) WHERE revoked_at IS NULL`; `(expires_at)`.
+- Indexes: `(staff_user_id) WHERE revoked_at IS NULL`; `(least(revoked_at, expires_at))` (clean-up).
+- Privileges of `bdrouter_app`: as for `sessions`.
 
 #### `approval_requests`
 
@@ -669,7 +735,7 @@ approves or rejects it, and only an approved row allows the change to be applied
 | `status` | `text` | no | `'pending'` | `pending`, `approved`, `rejected`, `cancelled`, `expired`. |
 | `requested_by` | `uuid` | no | | Staff user (the maker). |
 | `decided_by` | `uuid` | yes | | Staff user (the checker). |
-| `decided_at` | `timestamptz` | yes | | |
+| `decided_at` | `timestamptz` | yes | | When the request left `pending`, also by a cancellation or by expiry; `decided_by` is then null. |
 | `single_operator` | `boolean` | no | `false` | True when the same person requested and approved under the single-operator exception. |
 | `created_at` | `timestamptz` | no | `now()` | |
 
@@ -678,16 +744,31 @@ approves or rejects it, and only an approved row allows the change to be applied
   `decided_by IS NULL OR decided_by <> requested_by OR single_operator`.
 - Checks — proposed: `status NOT IN ('approved','rejected') OR (decided_by IS NOT NULL AND decided_at IS NOT NULL)`;
   `(amount_micros IS NULL) = (currency IS NULL)`; `currency ~ '^[A-Z]{3}$'` (migration `0009`).
-- Indexes: `(created_at) WHERE status = 'pending'` (the approval queue); `(subject_type, subject_id)`;
-  `(decided_at) WHERE single_operator` (the daily review list).
+- Indexes (migration `0013`): `(created_at) WHERE status = 'pending'` (the approval queue);
+  `(subject_type, subject_id)`; `(decided_at) WHERE single_operator` (the daily review list).
+- Trigger `keep_decided` (function `keep_decided_request()`, migration `0013`): after an `UPDATE` or `DELETE` of a
+  row, for every role including the owner. A request that is no longer `pending` cannot change or be deleted. While
+  it is pending, only `status`, `decided_by`, `decided_at` and `single_operator` can change. The error code is
+  `restrict_violation`. It does not stop a `TRUNCATE` by the owner.
+- Privileges of `bdrouter_app`: `INSERT`, and `UPDATE` of the four columns of the decision. No `DELETE`.
 - Rules that a `CHECK` cannot express and Core enforces in the deciding transaction: `single_operator = true`
   is allowed only while exactly one active staff user exists and only under the per-day amount cap in the
   system setting `single_operator_daily_cap_micros`; the decision is a compare-and-set
-  (`… WHERE id = :id AND status = 'pending'`), so an approval cannot be decided twice.
-  `single_operator = true` is never allowed for a `price_change` or `fx_change` beyond the configured
-  percentage (a `system_settings` value); such a change needs a second, different staff user.
-- Note: the status `expired` has no dedicated timestamp column; expiry is computed from `created_at` and a
-  configured lifetime.
+  (`… WHERE id = :id AND status = 'pending'`), so an approval cannot be decided twice. The transaction first locks
+  every active staff user, so that nobody is enabled or disabled meanwhile. The cap counts a day of UTC in one
+  currency; its value is `0`, which allows no request with an amount.
+- The settling period, also in code (7 days, working default, awaiting the owner). An account that somebody made,
+  enabled or gave another role in the Admin API takes no part in an approval between two people for that time,
+  neither as requester nor as approver. For the same time after somebody was disabled there, nobody approves alone.
+  Accounts made on the command line are settled at once.
+- `single_operator = true` is never to be allowed for a `price_change` or `fx_change` beyond the configured
+  percentage (a `system_settings` value); such a change needs a second, different staff user. This rule and its
+  setting arrive with the change of prices.
+- After Phase 3 the only kind that Core offers is `org_limit_change`. Its subject is an `organization`. The payload
+  names all three limits, and null stands for the default of the platform. The approval is refused, and the request
+  stays pending, when the organization is closed or its limits changed after the request was made.
+- Expiry: a request can be decided for `approval_lifetime_hours` (section 4.9) after `created_at`. The decision
+  checks this itself; a job of the worker then sets the status `expired` and writes the audit row.
 
 ### 4.3 API keys
 
@@ -707,7 +788,7 @@ starts with `sk-bf-`, the prefix Bifrost reserves for its own virtual keys (BF-3
 | `name` | `text` | no | | Customer-chosen label. |
 | `key_prefix` | `text` | no | | 12 characters; public lookup identifier. |
 | `secret_hash` | `bytea` | no | | HMAC-SHA-256, under a server-side pepper, of the 43-character text of the secret (without prefix and checksum). |
-| `pepper_version` | `integer` | no | | Which pepper was used; allows pepper rotation with a dual-verification window. Phase 1 writes `1`. |
+| `pepper_version` | `integer` | no | | Which pepper was used; allows pepper rotation with a dual-verification window. The value is `API_KEY_PEPPER_VERSION`, `1` by default. After a rotation the next use of a key rewrites its hash under the new pepper. |
 | `last4` | `text` | no | | Last four characters of the key, for display only. They belong to the checksum, not to the secret. |
 | `status` | `text` | no | `'active'` | `active`, `revoked`, `expired`. |
 | `scopes` | `text[]` | no | | Vocabulary: `inference`, `models.read`. |
@@ -720,18 +801,24 @@ starts with `sk-bf-`, the prefix Bifrost reserves for its own virtual keys (BF-3
 | `revoked_at` | `timestamptz` | yes | | |
 | `created_at` | `timestamptz` | no | `now()` | |
 
-- Primary key: `id`. Foreign keys: `org_id` → `organizations(id)`; `created_by` → `users(id)`. The second one
-  is added when the table `users` arrives (Phase 3).
+- Primary key: `id`. Foreign keys: `org_id` → `organizations(id)`; `created_by` → `users(id)`. Migration `0012`
+  added the second one. For keys that existed before, it first made one suspended user for each creator, with the
+  address `unknown-<id>@example.invalid` and a password hash that no password matches.
 - Unique: `key_prefix` — fixed. This index is the authentication lookup of every inference request that
   misses the cache.
 - Checks — fixed: `status IN ('active','revoked','expired')`.
 - Checks — proposed: `char_length(key_prefix) = 12`; `scopes <@ ARRAY['inference','models.read']`;
   `status <> 'revoked' OR revoked_at IS NOT NULL`; limits null or greater than zero.
-- Indexes: `(org_id, id DESC)` (key list in the console);
+- Indexes (migration `0012`): `(org_id, id DESC)` (key list in the console);
   `(expires_at) WHERE status = 'active' AND expires_at IS NOT NULL` (the job that marks keys expired).
-- Notes: authentication checks `expires_at` against the database clock directly, so a key stops working at
-  its expiry even if the job that sets `status = 'expired'` has not yet run. Per-key spend limits are not in
-  the first release (section 11).
+- Privileges of `bdrouter_app` (migration `0012`): `INSERT`, and `UPDATE` of `name`, `secret_hash`,
+  `pepper_version`, `status`, `scopes`, `allowed_models`, `allowed_ips`, `rpm_limit`, `tpm_limit`, `expires_at`,
+  `last_used_at` and `revoked_at`. A key keeps its organization, its creator and its prefix, and is revoked, not
+  deleted.
+- Notes: a key stops working at its expiry even if the job that sets `status = 'expired'` has not yet run,
+  because authentication compares `expires_at` itself. An organization can have at most 100 active keys (working
+  default, awaiting the owner); Core counts them under a lock on the row of the organization, no constraint does.
+  Per-key spend limits are not in the first release (section 11).
 
 ### 4.4 Catalog
 
@@ -1240,8 +1327,10 @@ The header of one balanced set of entries. Append-only.
 - Proposed: a partial unique index on `(reverses_transaction_id) WHERE reverses_transaction_id IS NOT NULL`,
   so that a transaction can be reversed at most once.
 - Indexes: `(org_id, id DESC)` (the wallet transaction list of the console,
-  `GET /orgs/{org_id}/wallet/transactions`, paginated by cursor on `id`); `(reference_type, reference_id)`;
-  `(approval_request_id) WHERE approval_request_id IS NOT NULL`.
+  `GET /orgs/{org_id}/wallet/transactions`, paginated by cursor on `id`); `(reference_type, reference_id)`.
+- Unique (migration `0013`): `(approval_request_id, type) WHERE approval_request_id IS NOT NULL`. One approval
+  authorises one posting of each type. The type is part of the key because a refund and its payout may share an
+  approval. The same index serves the search by approval.
 - Append-only: section 8.
 
 Idempotency keys and references by transaction type:
@@ -1398,9 +1487,9 @@ that call live in this table.
 - Indexes, created by migration `0008` on the parent, so every partition gets them:
   `(settle_after) WHERE status IN ('settling','released') AND settle_after IS NOT NULL` (the worker);
   `(id) WHERE status IN ('reserved','in_flight')` (open requests).
-- Indexes planned, not created: `(org_id, id DESC)` (request list of the console, `GET /orgs/{org_id}/requests`, with
-  a cursor on `id`); `(attempt_id)` (matching gateway evidence to a request). An index on `(api_key_id, id DESC)` is
-  added only if per-key request lists need it.
+- Indexes, created by migration `0016` on the parent for the request search of staff: `(org_id, id DESC)` (also for
+  the request list of the console, `GET /orgs/{org_id}/requests`, which is not built); `(api_key_id, id DESC)`;
+  `(attempt_id)` (the id that the gateway names in its log).
 
 What deferred settlement may do. An estimate may be charged only after a success without usable usage, and only the
 process that saw the success knows that. It therefore writes the permission in the statement that sets the status
@@ -1716,41 +1805,73 @@ A refund is always against one payment intent.
 
 ### 4.9 Operations
 
-`outbox_events`, `reconciliation_runs`, `reconciliation_items` (migration `0010`) and `system_settings` (migration
-`0011`) exist. `audit_logs`, `security_events` and `idempotency_keys` are planned and not created.
+All tables of this section exist: `outbox_events`, `reconciliation_runs` and `reconciliation_items` since migration
+`0010`, `system_settings` since `0011`, `audit_logs`, `audit_chain`, `audit_head_exports` and `security_events` since
+`0014`, and `idempotency_keys` since `0015`.
 
 #### `audit_logs`
 
 The record of who changed what. Every write through the admin API produces a row, and so do the customer
 actions that matter for security or money (for example creating or revoking an API key, or changing a
-second factor), in the same transaction as the change. Append-only and hash-chained (section 8). The
-inference path writes no audit rows.
+second factor), in the same transaction as the change. When staff read the data of customers, that is a row too.
+Append-only and hash-chained (section 8). The inference path writes no audit rows.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | `uuid` | no | | |
-| `seq` | `bigint` | no | | Position in the hash chain; strictly increasing without gaps. |
+| `seq` | `bigint` | no | | Position in the hash chain; strictly increasing without gaps. Set by the trigger. |
 | `actor_type` | `text` | no | | `user`, `staff`, `system`. |
-| `actor_id` | `uuid` | yes | | Null for `system`. |
+| `actor_id` | `uuid` | yes | | Null exactly for `system`: a job, or the operator commands. |
 | `org_id` | `uuid` | yes | | The organization concerned, when there is one. |
-| `action` | `text` | no | | For example `api_key.create`, `approval.approve`, `system_setting.update` (vocabulary defined in code). |
+| `action` | `text` | no | | For example `api_key.created`, `approval_request.approved`, `organization.status_changed`, `wallet.viewed`. The vocabulary is in code (`apps/core/internal/audit`). |
 | `target_type` | `text` | no | | |
 | `target_id` | `text` | yes | | Usually a UUID in text form; text because some targets (a system setting) have a text key (proposed type). |
 | `ip` | `inet` | yes | | Personal data. |
 | `user_agent` | `text` | yes | | |
-| `before` | `jsonb` | yes | | Changed fields before the change, redacted. |
-| `after` | `jsonb` | yes | | Changed fields after the change, redacted. |
-| `prev_hash` | `bytea` | no | | `row_hash` of the row with `seq − 1`; a fixed value for the first row. |
-| `row_hash` | `bytea` | no | | SHA-256 over `prev_hash` and a canonical serialisation of this row. |
-| `created_at` | `timestamptz` | no | `now()` | |
+| `before` | `jsonb` | yes | | Changed fields before the change, without secrets (section 8.4). |
+| `after` | `jsonb` | yes | | Changed fields after the change, or the context of a view, without secrets. |
+| `prev_hash` | `bytea` | no | | `row_hash` of the row with `seq − 1`; 32 zero bytes for the first row. Set by the trigger. |
+| `row_hash` | `bytea` | no | | SHA-256 over `prev_hash` and a canonical serialisation of this row. Set by the trigger. |
+| `created_at` | `timestamptz` | no | | Time of the insert (`clock_timestamp()`), set by the trigger. |
 
-- Primary key: `id`. Unique: `seq` — proposed (the chain needs it).
-- Check — fixed: `actor_type IN ('user','staff','system')`.
+- Primary key: `id`. Unique: `seq` (the chain needs it).
+- Check — fixed: `actor_type IN ('user','staff','system')`. Migration `0014` adds: `action` and `target_type` are not
+  empty; `before` and `after` are JSON objects; `(actor_type = 'system') = (actor_id IS NULL)`.
 - No foreign keys: an audit row must be writable about any row and must outlive it.
 - Indexes: `(org_id, id DESC) WHERE org_id IS NOT NULL`; `(actor_type, actor_id, id DESC)`;
   `(target_type, target_id)`.
-- Not partitioned in the first release (section 5.4). Append-only: `UPDATE` and `DELETE` are not granted to
-  `bdrouter_app`.
+- Not partitioned in the first release (section 5.4). Append-only: `bdrouter_app` has `SELECT`, and `INSERT` of every
+  column except the four that the trigger sets. The trigger `append_only` refuses `UPDATE`, `DELETE` and `TRUNCATE`
+  for every role.
+
+#### `audit_chain`
+
+One row: the end of the audit chain. Every insert into `audit_logs` locks it until its transaction ends (section 8.3).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `one` | `boolean` | no | `true` | Always true, so there is at most one row. |
+| `seq` | `bigint` | no | | `seq` of the newest audit row; `0` before the first. |
+| `row_hash` | `bytea` | no | | Its `row_hash`; 32 zero bytes before the first. |
+
+- Primary key: `one`. Check: `one`.
+- No role except the owner has a privilege on this table. Only the trigger function `chain_audit_row()` uses it.
+
+#### `audit_head_exports`
+
+The heads of the chain that were written outside the database. The proof is the copy outside, because whoever can
+rewrite the log can rewrite this list. The list serves one purpose: a head in it that the copy lacks shows that the
+copy was lost or cut.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `seq` | `bigint` | no | | |
+| `row_hash` | `bytea` | no | | |
+| `exported_at` | `timestamptz` | no | `now()` | |
+
+- Primary key: `seq`. Foreign key: `seq` → `audit_logs(seq)`. Check: `row_hash` has 32 bytes.
+- Append-only: `bdrouter_app` has `SELECT`, and `INSERT` of `seq` and `row_hash`. The trigger `append_only` refuses
+  the rest, as on `audit_logs`.
 
 #### `security_events`
 
@@ -1762,7 +1883,7 @@ forensic trail for activity that never reaches `audit_logs` or `inference_reques
 |---|---|---|---|---|
 | `id` | `uuid` | no | | |
 | `kind` | `text` | no | | Known values: `login_failed`, `mfa_failed`, `key_auth_failed_burst`, `session_revoked`, `staff_login`, `permission_denied`. The list is expected to grow. |
-| `actor_type` | `text` | no | | The kind of principal involved; proposed to share the vocabulary of `audit_logs.actor_type`. |
+| `actor_type` | `text` | no | | The kind of principal involved: `user`, `staff`, `system`, as in `audit_logs`. |
 | `actor_id` | `uuid` | yes | | Null when the principal is unknown (a failed login for an unknown e-mail address). |
 | `org_id` | `uuid` | yes | | |
 | `ip` | `inet` | yes | | Personal data. |
@@ -1770,11 +1891,12 @@ forensic trail for activity that never reaches `audit_logs` or `inference_reques
 | `created_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `id`. No foreign keys.
-- Check — proposed: `kind` is restricted to the known list and the list is extended by migration.
+- Checks (migration `0014`): `kind` is restricted to the known list and the list is extended by migration; the list of
+  `actor_type`; `detail` is a JSON object.
 - Indexes: `(kind, id DESC)`; `(ip, id DESC)`; `(org_id, id DESC) WHERE org_id IS NOT NULL`;
-  `(actor_id, id DESC) WHERE actor_id IS NOT NULL`.
-- Append-only for the runtime role: `UPDATE` and `DELETE` are not granted to `bdrouter_app`. Expired rows
-  are removed by the maintenance function of section 2.4.
+  `(actor_id, id DESC) WHERE actor_id IS NOT NULL`; `(created_at)` (clean-up).
+- Append-only for the runtime role: `bdrouter_app` has `SELECT`, and `INSERT` of every column except `created_at`.
+  Expired rows are removed by the maintenance function of section 2.4.
 - Note: one row is written per *burst* of failed key authentication, not per failed request, so that an
   attacker cannot fill the table.
 
@@ -1785,23 +1907,27 @@ codes) is defined in [API_SPECIFICATION.md](./API_SPECIFICATION.md).
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `scope` | `text` | no | | `principal:org:method:route`. The key is unique only within its scope, so two tenants that happen to send the same key never meet. |
+| `scope` | `text` | no | | `principal:org:method:route`. The principal is `user:<id>`, `staff:<id>` or `anonymous`; the organization is `-` when there is none; the route has the identifiers of the path filled in. The key is unique only within its scope, so two tenants that happen to send the same key never meet. |
 | `key` | `text` | no | | The value of the `Idempotency-Key` header. |
-| `request_hash` | `bytea` | no | | Hash of the request body; the same key with a different body is refused. |
+| `request_hash` | `bytea` | no | | Keyed hash (HMAC-SHA-256) of the request body; the same key with a different body is refused. |
 | `state` | `text` | no | | `in_progress`, `completed`. |
 | `resource_type` | `text` | yes | | What the first execution created. |
 | `resource_id` | `uuid` | yes | | |
 | `response_status` | `integer` | yes | | |
 | `response_body` | `jsonb` | yes | | Stored **only** for endpoints on an explicit allow-list of responses that contain no secret. |
-| `locked_until` | `timestamptz` | yes | | While in the future, a second caller with the same key is told to retry later. |
+| `locked_until` | `timestamptz` | yes | | While in the future, a second caller with the same key is told to retry later. One minute after the claim. |
 | `created_at` | `timestamptz` | no | `now()` | |
-| `expires_at` | `timestamptz` | no | | |
+| `expires_at` | `timestamptz` | no | | 24 hours after the claim (working default, OD-14). |
 
 - Primary key: `(scope, key)` — fixed.
-- Check — fixed: `state IN ('in_progress','completed')`.
+- Check — fixed: `state IN ('in_progress','completed')`. Migration `0015` adds: `key` has 1 to 255 characters;
+  `response_status` is 200 to 599; a `completed` row has a `response_status`; an `in_progress` row has `locked_until`
+  and none of the four result columns.
 - Index: `(expires_at)` (clean-up).
+- Privileges: `bdrouter_app` may insert, read and delete, and update `state`, the four result columns and
+  `locked_until`.
 - Rule — fixed: endpoints whose response contains a secret (API key creation and rotation, TOTP enrolment,
-  recovery-code generation, later bring-your-own-key creation) never store the response. A replay of such a
+  recovery-code generation, creation of a staff user, later bring-your-own-key creation) never store the response. A replay of such a
   request returns 409 `idempotency_replay` with the resource id and without the secret.
 - Note: the first release does not de-duplicate retries of *inference* calls; an inference idempotency
   table is planned for later (section 11).
@@ -1910,8 +2036,8 @@ One discrepancy, or one fact worth a human look.
 #### `system_settings`
 
 Runtime configuration that staff may change without a deployment. Every change is audited. Both are the design: the
-settings screen of the Admin API and the audit log are not built, and `bdrouter_app` can only read the table. Until
-then a value changes with a migration, or by hand with the owner role.
+settings screen of the Admin API is not built, and `bdrouter_app` can only read the table. Until then a value changes
+with a migration, or by hand with the owner role, and no audit row records it.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -1921,10 +2047,11 @@ then a value changes with a migration, or by hand with the owner role.
 | `updated_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `key` — fixed. Foreign key: `updated_by` → `staff_users(id)`.
-- Check `system_settings_value_check` (migration `0011`): only the three keys below, and only a whole number in the
-  range of its key. A value that Core cannot use is refused when it is written, not when a customer sends a request.
-- Core keeps the values for at most 30 seconds. When it knows no value that recent and cannot read all three, it
-  refuses inference with 503.
+- Check `system_settings_value_check` (migration `0011`, replaced by `0015`): only the six keys below, and only a
+  boolean or a whole number in the range of its key. A value that Core cannot use is refused when it is written, not
+  when a customer sends a request.
+- Core keeps the first three values for at most 30 seconds. When it knows no value that recent and cannot read all
+  three, it refuses inference with 503. The other three are read in the transaction that needs them.
 
 Keys that exist. A key arrives with a migration, together with the code that reads it. The values are working
 defaults that await the owner; they were constants of the code before.
@@ -1934,6 +2061,11 @@ defaults that await the owner; they were constants of the code before.
 | `reservation_safety_bps` | 500 | 0 to 10,000 | Safety margin added to every hold, in basis points. |
 | `platform_output_cap` | 32,768 | 16 to 2,147,483,647 | Platform-wide upper bound of the output cap, in tokens. |
 | `max_request_duration` | 300 | 1 to 300 | Longest call to the gateway, in seconds; an input of `wallet_reservations.expires_at` and of the lease. The shutdown grace of Core and the stop timeouts of its containers are built for 300, so a larger value needs more than a changed row. |
+| `email_verification_required` | true | true, false | Whether a customer must verify the e-mail address before the first login (OD-12). |
+| `single_operator_daily_cap_micros` | 0 | 0 to 9,007,199,254,740,991 | What one staff user may approve alone per day (UTC) and currency, in micros. `0` allows no request with an amount. A request without an amount is not capped (OD-17). |
+| `approval_lifetime_hours` | 168 | 1 to 720 | Age at which an undecided approval request expires, in hours. |
+
+Migration `0011` created the first three, `0015` the other three.
 
 Planned keys, not created:
 
@@ -1941,15 +2073,14 @@ Planned keys, not created:
 |---|---|
 | `inference_drain` | When on, the inference ingress refuses new requests with 503 and a `retry-after`, so that the gateway can be restarted (ADR-29). |
 | `fx_max_age` | Maximum age of the current exchange-rate version before requests fail closed. |
-| `single_operator_daily_cap_micros` | Daily ceiling on amounts approved under the single-operator exception. |
-| `email_verification_required` | Whether an unverified e-mail address blocks use of the account. |
 
 Further settings are fixed by the design but not yet named, for example the percentage beyond which a
 price or exchange-rate change can never be approved under the single-operator exception and needs a second,
 different staff user.
 
 Residual risk. That percentage and `single_operator_daily_cap_micros` are themselves rows of this table, so
-in single-operator mode the one operator could change them and then approve their own request. In the first
+in single-operator mode the one operator could change them and then approve their own request. This cannot happen
+through Core today, because nothing in Core changes a setting. When the settings screen is built, in the first
 release every change of these two settings is audited, shown in the daily review list and raises an alert;
 a stronger control (putting such changes under approval themselves) is an open design question tied to
 OD-17 ([SECURITY.md](./SECURITY.md) section 5.5).
@@ -2014,8 +2145,8 @@ unique constraint. `inference_requests.attempt_id` is therefore indexed but not 
 - The job calls the narrowly scoped function of section 2.4; the runtime role itself has no DDL rights.
 - Partitions of both tables for the same month are created together, with identical bounds.
 - An alert fires if the newest existing partition ends less than one month ahead.
-- Neither the job nor the alert exists yet, and Phase 2 did not build them. Migration `0005` creates the partitions of
-  December 2026 to December 2027 (UTC) and the `DEFAULT` partitions of both tables; a row of any other month lands
+- Neither the job nor the alert exists yet; Phases 2 and 3 did not build them. Migration `0005` creates the partitions
+  of December 2026 to December 2027 (UTC) and the `DEFAULT` partitions of both tables; a row of any other month lands
   in `DEFAULT` (section 5.7).
 - No role has a privilege on a partition itself. Every query goes through the parent table.
 
@@ -2104,7 +2235,7 @@ enforced at the strongest level that can express it:
 | I6 | Every `payment_intents` row with `verified_at IS NOT NULL` and status `succeeded` has exactly one `topup` ledger transaction, and every `topup` transaction references exactly one such intent. | Unique `idempotency_key` (`topup:<intent_id>`); the partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`; proposed check that a succeeded intent carries its ledger transaction. | The intent row is locked, credited and marked in one transaction. | R5, which arrives with Phase 7 (see the note below). |
 | I7 | Every `usage_records` row with `charge_micros > 0` has exactly one `usage_capture` ledger transaction of the same amount, and the reverse. | Proposed check `(charge_micros > 0) = (ledger_transaction_id IS NOT NULL)`; unique `idempotency_key` (`usage:<request_id>`); foreign key. | Both rows are written in the settlement transaction. | R1 (`usage_without_capture`, `capture_without_usage`, and `capture_amount_mismatch` for the amounts). |
 | I8 | `0 <= non_refundable_micros`; refunds never exceed the refundable balance. | `non_refundable_micros >= 0`; `refunded_micros + charged_back_micros <= credit_micros` on the intent. | The conditional `UPDATE` of section 7.4 admits a refund only against the refundable balance. | R1, as a plain check that the value is not negative (`non_refundable_negative`; [BILLING_DESIGN.md](./BILLING_DESIGN.md), section 14.1). Refunds do not exist yet, so nothing else can be compared; the per-payment cap can additionally be compared in R5 once it exists. |
-| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved `approval_requests` row. Customer-claim top-ups are covered by I6. | Proposed check that `adjustment`, `goodwill_credit`, `refund` and `writeoff` carry `approval_request_id` (for the other types a check on `type` alone cannot tell a staff-initiated posting from a system posting, section 4.6); foreign key; the maker-checker check on `approval_requests`. | The posting transaction re-reads the approval row and requires `status = 'approved'`. A constraint trigger verifies the status and the kind again at commit whenever a posting names an approval (proposed; `0006`). It cannot see a posting that should name one and does not. | R1 (`posting_without_approval`). It reports a posting of these types without an approved request of the right kind; a `topup` only when it names an approval or `created_by` names a staff user. |
+| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved `approval_requests` row. Customer-claim top-ups are covered by I6. | Proposed check that `adjustment`, `goodwill_credit`, `refund` and `writeoff` carry `approval_request_id` (for the other types a check on `type` alone cannot tell a staff-initiated posting from a system posting, section 4.6); foreign key; the maker-checker check on `approval_requests`; one posting of a type for each approval, and a decided request does not change (`0013`). | The posting transaction re-reads the approval row and requires `status = 'approved'`. A constraint trigger verifies the status and the kind again at commit whenever a posting names an approval (proposed; `0006`). It cannot see a posting that should name one and does not. | R1 (`posting_without_approval`). It reports a posting of these types without an approved request of the right kind; a `topup` only when it names an approval or `created_by` names a staff user. |
 
 Notes:
 
@@ -2433,12 +2564,17 @@ admits no refunds ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 10.5), which
 
 | Class | Tables | Runtime role may | Enforced by |
 |---|---|---|---|
-| Append-only | `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; proposed: `ledger_accounts` | `INSERT`, `SELECT` | Privileges (fixed for the first four); triggers (fixed for `ledger_entries`, proposed for `ledger_accounts`, `ledger_transactions` and `audit_logs`, see 8.2). `audit_logs` and `security_events` do not exist yet. |
+| Append-only | `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; proposed: `ledger_accounts`, `audit_head_exports` | `INSERT`, `SELECT` | Privileges (fixed for the first four); triggers (fixed for `ledger_entries`, proposed for `ledger_accounts`, `ledger_transactions`, `audit_logs` and `audit_head_exports`, see 8.2). `security_events` has no trigger. |
 | Versioned | `provider_price_versions`, `model_price_versions`, `fx_rates` | `INSERT`, `SELECT`; one `UPDATE` that closes `effective_to` | Privileges (`UPDATE` on the column `effective_to` only); trigger; exclusion constraint. |
 | Guarded state | `wallet_reservations` | `INSERT`, `SELECT`; `UPDATE` of the columns of a status transition and of the lease only; no `DELETE` | The compare-and-set (fixed); privileges and trigger (`0008`). |
 | Guarded columns | `wallets` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the balance, reserved and non-refundable amounts and of `updated_at` only; no `DELETE` | Privileges (`0007`); constraints of section 4.6. |
 | Guarded columns | `inference_requests` (proposed) | `INSERT`, `SELECT`; `UPDATE` of what Core writes after the insert (section 4.7); no `DELETE` | Privileges and checks (`0008`). |
 | Guarded columns | `outbox_events`, `reconciliation_runs` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the delivery state or of the end of a run (section 4.9); `DELETE` on `outbox_events` only | Privileges (`0010`). |
+| Guarded columns | `users`, `org_notification_settings`, `org_limits`, `api_keys`, `staff_users` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the columns named in sections 4.1 to 4.3; no `DELETE` | Privileges (`0012`, `0013`). |
+| Guarded columns | `user_mfa_factors`, `user_recovery_codes`, `email_tokens`, `sessions`, `staff_recovery_codes`, `staff_sessions`, `idempotency_keys` (proposed) | `INSERT`, `SELECT`, `DELETE`; `UPDATE` of the columns named in sections 4.1, 4.2 and 4.9 | Privileges (`0012`, `0013`, `0015`). |
+| Decided once | `approval_requests` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the decision while the request is pending; no `DELETE` | Privileges and trigger (`0013`). |
+| Insert only | `organization_members`, until members can change (proposed) | `INSERT`, `SELECT` | Privileges (`0012`). |
+| Internal | `audit_chain` (proposed) | Nothing | Privileges (`0014`); only the trigger of `audit_logs` changes it. |
 | Write-once | `usage_records`; proposed: `ledger_balance_checkpoints`, and `reconciliation_items` until the Admin API resolves items | `INSERT`, `SELECT` | Privileges. |
 | Read-only | `system_settings`, until the Admin API changes settings | `SELECT` | Privileges (`0011`). |
 | Ordinary | everything else | `INSERT`, `SELECT`, `UPDATE`, `DELETE` | Constraints of section 4. |
@@ -2455,7 +2591,7 @@ disable or replace them. A file number in the last column names the migration th
 | Trigger | Table | Purpose | Status |
 |---|---|---|---|
 | Block change | `ledger_entries` | Raise an error on `UPDATE`, `DELETE` or `TRUNCATE`, for every role including the owner. | fixed; `0004` |
-| Block change | `ledger_accounts`, `ledger_transactions`, `audit_logs` | The same. | proposed; `0004` for `ledger_transactions`, `0006` for `ledger_accounts` |
+| Block change | `ledger_accounts`, `ledger_transactions`, `audit_logs`, `audit_head_exports` | The same. | proposed; `0004` for `ledger_transactions`, `0006` for `ledger_accounts`, `0014` for the other two |
 | Balance | `ledger_entries`, `ledger_transactions` | Deferred constraint trigger: per transaction and currency, debits equal credits (I1); a header has entries. | fixed; `0004` |
 | Own transaction | `ledger_transactions`, `ledger_entries` | The header records the database transaction that wrote it; an entry from any other one is refused (section 4.6). | proposed mechanism for a fixed rule; `0006` |
 | Posting approval | `ledger_transactions` | Deferred constraint trigger: a posting that names an approval needs an approved one of the right kind (I9). | proposed; `0006` |
@@ -2463,7 +2599,8 @@ disable or replace them. A file number in the last column names the migration th
 | Version approval | the three version tables | An inserted version refers to an approved request of the right kind (section 4.5). | proposed; `0003` |
 | Transition guard | `wallet_reservations` | Only the allowed transitions; a closed row does not change; `amount_micros` only shrinks, and never in the closing step (section 4.6). For every role including the owner. | proposed; `0008` |
 | Balance on wallet entries | `ledger_entries` | `wallet_balance_after_micros` is set on entries of a `customer_wallet` account, and on no other. | proposed; `0009` |
-| Hash chain | `audit_logs` | Assign `seq`, `prev_hash` and `row_hash` on insert (8.3). | proposed mechanism for a fixed property; not created |
+| Decided request | `approval_requests` | A decided request does not change and is not deleted; while it is pending only the decision can change (section 4.2). For every role including the owner. | proposed; `0013` |
+| Hash chain | `audit_logs` | Assign `seq`, `prev_hash`, `created_at` and `row_hash` on insert (8.3). | proposed mechanism for a fixed property; `0014` |
 
 `security_events` is protected by privileges only, because its expired rows are deleted by a maintenance
 function (section 2.4); a blanket trigger would block that function too.
@@ -2473,18 +2610,32 @@ function (section 2.4); a blanket trigger would block that function too.
 `audit_logs` is hash-chained so that removing or editing a row is detectable.
 
 - Each row stores `prev_hash`, the `row_hash` of its predecessor, and its own
-  `row_hash = SHA-256(prev_hash ‖ canonical serialisation of seq, actor, action, target, before, after,
-  created_at)`. PostgreSQL's built-in `sha256` function is sufficient; no additional extension is needed.
-- Proposed mechanism: a `BEFORE INSERT` trigger takes a transaction-scoped advisory lock, reads the last
-  row, and fills in `seq`, `prev_hash` and `row_hash`. Audit writes are thereby serialised. That is
+  `row_hash = SHA-256(prev_hash ‖ canonical serialisation of the row)`. PostgreSQL's built-in `sha256` function is
+  sufficient; no additional extension is needed.
+- The canonical serialisation covers every column except the two hashes, in this order: `seq`, `id`, `actor_type`,
+  `actor_id`, `org_id`, `action`, `target_type`, `target_id`, `ip`, `user_agent`, `before`, `after`, `created_at`. Each
+  value is written as its length in bytes, a colon and its text; null is `-`. The time is in microseconds since 1970.
+  An address and a JSON value are the text that PostgreSQL gives. The SQL function `audit_row_hash()` defines it.
+- Mechanism (migration `0014`): the trigger `chain`, a `BEFORE INSERT` trigger, locks the one row of `audit_chain`,
+  fills in `seq`, `prev_hash`, `created_at` and `row_hash`, and writes the new end of the chain back. The lock is held
+  until the transaction ends, so audit writes are serialised and the chain has no gap after a rollback. That is
   acceptable because audit rows come from management and staff actions, not from inference requests.
+- The lock is a row and not an advisory lock. Every role may take an advisory lock, the read-only one included, and
+  could stop all audited work with it. The trigger function is `SECURITY DEFINER`, because no other role may touch
+  `audit_chain`.
+- Core writes the audit row as the last statement of its transaction and waits at most 3 seconds for the lock. After
+  that the request ends with 503 and the change is rolled back.
 - **The chain head is exported outside the database periodically — fixed.** The head is the pair
   (`seq`, `row_hash`) of the newest row. Where it is exported to is not decided, because no hosting target
   exists (owner decision OD-11); the requirement is a location the database administrator cannot rewrite.
-- A worker job recomputes the chain from the last verified head and compares it with the exported heads; a
-  mismatch is a critical finding. The head export and this verification job are delivered in Phase 3,
-  together with the audit log. Until the hosting decision (OD-11) fixes the real export location, the head
-  is exported to a development location. Only the mechanism of the job is a proposal.
+- Two jobs of the worker are built. One exports the head every 5 minutes: first to the store outside, then into the
+  list `audit_head_exports`. The other recomputes the chain every 15 minutes from the last verified row, and from the
+  first row at the start of the worker and every 24 hours, and compares it with the exported heads. It computes the
+  hashes in Core and does not call the function in the database. A mismatch raises an alert, and a chain that was
+  altered is not exported. The intervals are working defaults. The alerts are counted in
+  `bdrouter_audit_alerts_total` and written to the log; nothing sends them to a person yet.
+- Until the hosting decision (OD-11) fixes the real export location, the only store is a file for development
+  (`AUDIT_HEAD_FILE`). It gives no protection against somebody who can write to both the database and the file.
 
 What the chain does and does not prove. Privileges stop the application from changing audit rows. The chain
 makes a change by someone *with* higher database privileges detectable, but only by comparison with a head
@@ -2494,10 +2645,12 @@ The ledger is append-only but not hash-chained in the shared design; extending t
 
 ### 8.4 Redaction
 
-Before `before` and `after` are written, Core removes every field on a central redaction list: password
-hashes, API key hashes, token and code hashes, encrypted secrets and, later, bring-your-own-key ciphertext
-and wrapped keys. Audit rows and outbox payloads carry identifiers, not secrets. The same list defines the
-columns the read-only role should not see (section 2.3).
+The code that writes an audit row names the fields it records; it never copies a whole row. As a second line, Core
+refuses an entry in which a field name of `before` or `after`, at any depth, contains `password`, `secret`, `token`,
+`_hash`, `otpauth` or `_code`. The entry fails, and with it the change, so the mistake shows in a test and not in the
+log. Only names are checked, not values. Later bring-your-own-key ciphertext and wrapped keys fall under the same
+rule. Audit rows and outbox payloads carry identifiers, not secrets. The columns that the read-only role does not see
+are in section 2.3.
 
 ---
 
@@ -2513,13 +2666,13 @@ differs from the confirmed schedule, the confirmed schedule prevails.
 | Table or group | Proposed default (OD-14) | Mechanism | Schema note |
 |---|---|---|---|
 | `users` | Life of the account | Pseudonymisation at account deletion, which is the staff-run procedure of [SECURITY.md](./SECURITY.md) section 12.6 (available from Phase 5; no self-service deletion in the first release); the row stays because financial rows refer to the organization | Whether the e-mail address is freed for re-use is part of OD-14. |
-| `user_mfa_factors`, `user_recovery_codes`, `staff_recovery_codes` | Until removed or the account is deleted | Row deletion | |
-| `sessions`, `staff_sessions` | 30 days after expiry or revocation | Scheduled deletion by the worker | Index on `expires_at`. |
-| `email_tokens` | 7 days after expiry or use | Scheduled deletion | |
-| `idempotency_keys` | 24 hours (`expires_at`) | Scheduled deletion | Index on `expires_at`. |
+| `user_mfa_factors`, `user_recovery_codes`, `staff_recovery_codes` | Until removed or the account is deleted | Row deletion, when the user removes the factor or makes new codes; built | |
+| `sessions`, `staff_sessions` | 30 days after expiry or revocation, whichever came first | Scheduled deletion by the worker; built | Contains IP addresses and user agents. |
+| `email_tokens` | 7 days after expiry, used or not | Scheduled deletion by the worker; built | Index on `expires_at`. |
+| `idempotency_keys` | 24 hours (`expires_at`) | Scheduled deletion by the worker; built | Index on `expires_at`. |
 | `outbox_events` | 7 days after `processed_at` (proposed here) | Scheduled deletion; built, with the daily full run of R1 | Unprocessed events are never deleted. |
-| `security_events` | 90 days | The maintenance function of section 2.4 | Contains IP addresses. |
-| `audit_logs` | To be set with legal input; not shorter than the ledger | Not deleted row by row; the hash chain makes rows immutable | Contains IP addresses and user agents. |
+| `security_events` | 90 days | The maintenance function of section 2.4, called by the worker; built | Contains IP addresses. |
+| `audit_logs`, `audit_head_exports` | To be set with legal input; not shorter than the ledger | Not deleted row by row; the hash chain makes rows immutable. Nothing deletes from these tables | `audit_logs` contains IP addresses and user agents. |
 | `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `wallets`, `wallet_reservations`, `approval_requests` | To be set with legal and accounting input | Not deleted during the retention period | Append-only or closed by status. |
 | `payment_intents`, `refunds` | Same as the ledger | Not deleted during the retention period | `payer_reference` is personal data. |
 | `payment_events` | Payload minimised on receipt; payload cleared 12 months after processing | Scheduled update by a maintenance job | The row and its `dedupe_key` stay, so replays remain detectable. |
@@ -2534,6 +2687,9 @@ differs from the confirmed schedule, the confirmed schedule prevails.
 
 Further points:
 
+- **The clean-up job.** The worker runs the scheduled deletions marked "built" every 15 minutes, in batches, except the
+  one of `outbox_events`. The same job sets the status `expired` on API keys and approval requests that are due. The
+  interval and every period are working defaults that await the owner (OD-14).
 - **Personal data in this database** is limited to e-mail addresses, display names, IP addresses, user
   agents, billing e-mail lists and payer references. No table holds prompts, completions or any other
   request content (ADR-25).
@@ -2558,7 +2714,7 @@ Further points:
 | History | The record is `migration.history`: `version`, `name`, `checksum` (SHA-256 of the file) and `applied_at`. The runner creates it in a schema of its own, on which no other role has any privilege, so that the default privileges of section 2.3 do not let `bdrouter_app` change it. The runner refuses to continue when an applied file has changed, or when the database has a migration that the binary does not know. |
 | Scope | Database `bdrouter` only. Core never migrates, alters or reads the `bifrost` database. |
 | Bootstrap | Creating the two databases and the four roles is not a migration. It is done by the bootstrap step with the server's administrative account (section 2.2). |
-| Seed data | Rows the system cannot run without are created by migration: the system ledger accounts for each wallet currency, the `manual` clearing account, the `managed-default` gateway profile and the default system settings (three keys, section 4.9). Catalog rows, prices and exchange rates are business data entered through the admin API, not seeds. The development seed of the walking skeleton is separate from migrations; it also creates a staff user and the approved requests (kinds `price_change` and `fx_change`) for its ILLUSTRATIVE price and exchange-rate versions (section 4.5). It is a separate program (`apps/core/cmd/devseed`), not part of the `bdrouter` binary, and connects as `bdrouter_app`. Its ILLUSTRATIVE starting balance of 500 BDT is a `goodwill_credit` posting with an approved request of that kind, because a `topup` would need a payment intent (I6); the balance is therefore non-refundable. The verification flags and the probe time of its model are fixtures that describe the mock upstream, not the result of a check. |
+| Seed data | Rows the system cannot run without are created by migration: the system ledger accounts for each wallet currency, the `manual` clearing account, the `managed-default` gateway profile and the default system settings (six keys, section 4.9). Catalog rows, prices and exchange rates are business data entered through the admin API, not seeds. The development seed of the walking skeleton is separate from migrations; it also creates a disabled staff user, a customer who owns the seeded organization, and the approved requests (kinds `price_change` and `fx_change`) for its ILLUSTRATIVE price and exchange-rate versions (section 4.5). Nobody can log in as either of the two. It is a separate program (`apps/core/cmd/devseed`), not part of the `bdrouter` binary, and connects as `bdrouter_app`. Its ILLUSTRATIVE starting balance of 500 BDT is a `goodwill_credit` posting with an approved request of that kind, because a `topup` would need a payment intent (I6); the balance is therefore non-refundable. `devseed -dev -credit-org <id>` (`make credit ORG=<id>`) posts the same credit to an organization that signed up. The verification flags and the probe time of its model are fixtures that describe the mock upstream, not the result of a check. |
 | Secrets | A migration never contains a secret, a credential or a real key. |
 
 ### 10.1 Expand and contract
@@ -2575,14 +2731,18 @@ against the same schema during a deployment:
 ### 10.2 Rules for changes on a live database
 
 - A new `CHECK` or foreign key on an existing table is added `NOT VALID` and validated in a second step, so
-  that the table is not locked while existing rows are checked. Migrations `0001` to `0011` do it in one step, and
-  build their indexes the same way, because no live database exists. The rules here bind from the first one on.
+  that the table is not locked while existing rows are checked.
+- **Exemption: migrations `0001` to `0016` do not follow the rules of this section.** They add checks and foreign
+  keys in one step, and `0012`, `0013` and `0016` build indexes on tables that already exist, without `CONCURRENTLY`
+  and without a `lock_timeout`. The reason: no live database exists, so there is no traffic that a lock could stop
+  and no large table to read. The exemption ends there. From the first live database on the rules bind for every new
+  migration, `CONCURRENTLY` for indexes included.
 - Changing an enumeration means replacing its `CHECK` constraint in the same way. Adding a value is an
   expand step; removing one is a contract step after no row uses it.
-- Indexes on large tables are built concurrently. On a partitioned table this is done partition by
-  partition and the results are attached to the parent index. PostgreSQL does not build an index concurrently
-  inside a transaction, so the present runner, which runs every file in one, needs a second mode before the
-  first such index.
+- From the first live database on, an index on an existing table is built with `CREATE INDEX CONCURRENTLY`. On a
+  partitioned table this is done partition by partition and the results are attached to the parent index.
+  PostgreSQL does not build an index concurrently inside a transaction, so the present runner, which runs every file
+  in one, needs a second mode before the first such index. That mode does not exist yet.
 - A column is made `NOT NULL` only after a backfill and a validated check.
 - A migration never rewrites or deletes rows of an append-only table. If a ledger or audit table needs a
   structural change, the migration states explicitly how history is preserved, and it is reviewed by a
@@ -2622,35 +2782,52 @@ The migrations of Phase 2 (money core) create five more tables and leave `0001` 
 | `0010_outbox_and_reconciliation.sql` | `outbox_events`, `reconciliation_runs`, `reconciliation_items`, `ledger_balance_checkpoints` | Their checks, indexes and privileges (sections 4.6 and 4.9) | — |
 | `0011_system_settings.sql` | `system_settings` | The check of keys and values, and the privileges (section 4.9) | `reservation_safety_bps`, `platform_output_cap`, `max_request_duration` |
 
+The migrations of Phase 3 (accounts, API keys, staff and audit) create fifteen more tables and leave `0001` to `0011`
+as they were. That makes 39 tables, without the partitions and `migration.history`:
+
+| File | Tables | What it does | Rows |
+|---|---|---|---|
+| `0012_customer_identity.sql` | `users`, `user_mfa_factors`, `user_recovery_codes`, `email_tokens`, `sessions`, `organization_members`, `org_notification_settings`, `org_limits` | Their checks, indexes and privileges (section 4.1). `api_keys`: the foreign key of `created_by`, two indexes, column-level `UPDATE` for `bdrouter_app` and no `DELETE` (section 4.3) | One suspended user for each creator of an existing API key |
+| `0013_staff_and_approvals.sql` | `staff_recovery_codes`, `staff_sessions` | `staff_users`: five columns and a check. `approval_requests`: the trigger `keep_decided` and three indexes. `ledger_transactions`: one posting of a type for each approval. Column-level `UPDATE` for `bdrouter_app` on the first two, and no `DELETE` (section 4.2) | None; disables the staff user of the development seed |
+| `0014_audit_and_security_events.sql` | `audit_logs`, `audit_chain`, `audit_head_exports`, `security_events` | The hash chain with its two functions and triggers (section 8.3), and the function `delete_expired_security_events()` (section 2.4) | The start of the chain in `audit_chain` |
+| `0015_idempotency_and_settings.sql` | `idempotency_keys` | A new check of `system_settings` (section 4.9) | `email_verification_required`, `single_operator_daily_cap_micros`, `approval_lifetime_hours` |
+| `0016_request_search.sql` | None | Three indexes on `inference_requests` (section 4.7) | — |
+
+The tests of Phase 3 are in `apps/core/migrations/identity_integration_test.go`: the constraints of the new tables,
+decided approvals, one posting for each approval and type, the audit chain under concurrent transactions and
+recomputed outside the database, the retention function, use of the indexes, and keys that were made before `0012`.
+`TestPrivileges` in `schema_integration_test.go` compares the privileges of both roles with the complete list.
+
 Rows of Phase 1 stay valid. A request that Phase 1 parked has no `settle_rule`, so the worker charges only usage that
 the provider reported. The tests are `apps/core/migrations/schema_integration_test.go` (privileges, constraints) and
 `settlement_integration_test.go` in the same folder (transitions, the estimate permission, the new tables, the
 settings, use of the indexes, and a database filled at `0007` and then migrated).
 
-The checks, unique constraints and foreign keys that section 4 proposes for the tables of `0001` to `0011` were
-created, except the foreign key of `api_keys.created_by` (section 4.3). Planned and not created yet:
+The checks, unique constraints and foreign keys that section 4 proposes for the tables of `0001` to `0016` were
+created. Planned and not created yet:
 
-- every table of section 4 that no migration above names: the identity tables other than `organizations`,
-  `staff_recovery_codes`, `staff_sessions`, the rollups and `request_rejections_hourly`, the payment tables,
-  `audit_logs`, `security_events` and `idempotency_keys`;
+- every table of section 4 that no migration above names: the rollups and `request_rejections_hourly`, and the
+  payment tables;
 - the re-check of the active-model rule at commit, and the `last_canary_*` columns of `gateway_profiles`
   (section 4.4);
-- the two maintenance functions of section 2.4, and with them partitions after December 2027;
-- the indexes of section 4 that serve lists, the search by `attempt_id` and archival. They arrive with the
-  queries that need them.
+- the maintenance function for partitions (section 2.4), and with it partitions after December 2027;
+- the indexes that section 4 names as planned: one on `usage_records` for the usage detail and one on
+  `wallet_reservations` for archival. They arrive with the queries that need them.
 
 What the database still does not enforce. Core does not do any of this, so each point is a second line of defence
 that is missing, not a wrong posting. The response to each is a proposal of this document (section 14.2).
 Migrations `0008` and `0009` closed two points of the Phase 1 list: the references of requests and holds, and the form
-of currencies and list prices. What remains:
+of currencies and list prices. Migrations `0012` and `0013` closed three more: the columns of `api_keys`, a change of
+an approval after its decision, and several postings of one type for one approval. What remains:
 
-- One approval request can cover several postings, and the trigger compares neither the ledger type nor the amount
-  nor the organization of the posting with the payload of the request.
-- `bdrouter_app` can change an approval request after the posting that refers to it.
+- The trigger that checks the approval of a posting compares neither the ledger type nor the amount nor the
+  organization of the posting with the payload of the request.
+- `bdrouter_app` can insert an approval request that is already `approved`. That two people decided, and who is active,
+  is a rule of Core, not of the database.
+- Every Core process has the role `bdrouter_app`, so the customer API could write the staff tables (section 2.3).
 - A staff-initiated `reversal`, `chargeback` or `topup` without any approval is accepted, because the type alone
   does not tell it from a posting of the system (section 4.6). R1 reports it afterwards, a `topup` only when it names a
   staff user (section 6, I9).
-- `bdrouter_app` can still change every column of `api_keys`, `org_id` included, and delete the row.
 - Nothing in the database compares the status of a request with the status of its hold, or the captured amount with
   the usage record. Core changes them in one transaction, and R2 compares them (section 6).
 - `created_xid` belongs to one database cluster. After a logical restore into a new cluster, where the counter
@@ -2833,7 +3010,8 @@ figures scale linearly with the request rate.
 - **Foreign keys on the reservation path.** Each declared foreign key on `inference_requests` takes a shared
   lock on its parent row. Under high concurrency on one organization this is measurable; the load test
   decides whether these five stay declared or become logical references checked by reconciliation.
-- **The audit chain** serialises audit writes (section 8.3). It is off the inference path.
+- **The audit chain** serialises audit writes (section 8.3): changes by customers and staff, and views by staff. It is
+  off the inference path.
 
 ### 13.3 Storage behaviour
 
@@ -2843,7 +3021,8 @@ figures scale linearly with the request rate.
   migration `0008` this also holds for `lease_until` and `settle_after`, so each renewal of a lease and each claim
   writes index entries.
 - Every index on the two partitioned tables is paid on every request. The recommended set in section 4.7 is
-  deliberately small; an index is added only for a measured query.
+  deliberately small. Migration `0016` added three to `inference_requests` for the request search of staff, so each
+  insert there writes three more index entries. What they cost under load has not been measured.
 - The unpartitioned money tables (`wallet_reservations`, `ledger_transactions`, `ledger_entries`) grow
   without bound in the first release. That is a deliberate trade for global uniqueness (section 5.4) and
   the first thing to revisit when volume data exists.
@@ -2855,8 +3034,8 @@ figures scale linearly with the request rate.
 - The PostgreSQL connection limit must cover the pools of the four Core processes and the connections
   Bifrost opens for its two stores. Pool sizes are set in the foundation phase from the pinned versions'
   actual configuration.
-- No connection pooler has been chosen. The design does not depend on session state: the advisory locks it
-  proposes are transaction-scoped.
+- No connection pooler has been chosen. The design does not depend on session state, except in `bdrouter migrate`,
+  which holds a session advisory lock (section 10) and needs a direct connection.
 - PostgreSQL is a single point of failure for the whole product in the first release: Core cannot reserve
   or settle without it. Replication, backups, point-in-time recovery and the restore drill depend on the
   hosting decision (OD-11) and are planned in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md). If
@@ -2885,44 +3064,45 @@ exists and does not resolve any of them.
 | OD-08 | Whether to offer BYOK, and its fee model | The tables of section 11.1, `platform_fee_rules` | Later phase; shape fixed, nothing migrated. |
 | OD-09 | What "marketplace" means beyond a public catalog | Third-party listings, reviews or revenue share would need tables that do not exist | The first release assumes a public catalog operated by BDRouter only. |
 | OD-11 | Hosting target, region, deployment model | PostgreSQL topology, backups, where the audit chain head is exported | To be decided; nothing is assumed. |
-| OD-12 | E-mail provider; SMS or phone sign-up | Phone sign-up would add identity columns and a token purpose | Not in the first release unless decided. |
-| OD-14 | Data-retention periods, privacy policy, identity verification | Section 9; pseudonymisation of `users`; any identity-verification tables | Proposed defaults only. |
+| OD-12 | E-mail provider; SMS or phone sign-up | Phone sign-up would add identity columns and a token purpose | Not in the first release unless decided. Verification of the address before the first login is a setting, on as a working default (`email_verification_required`). |
+| OD-14 | Data-retention periods, privacy policy, identity verification | Section 9; pseudonymisation of `users`; any identity-verification tables | Proposed defaults only. Phase 3 built the deletions with them; the 90 days of `security_events` are fixed in a function, so another period needs a migration. |
 | OD-15 | Target scale | Partition granularity, index set, pool sizes, the hot-wallet scale path | Monthly partitions as a starting point; measured in the load test. |
-| OD-17 | Staffing for maker-checker | `approval_requests.single_operator` and its daily cap | Single-operator mode is a temporary exception with a cap and a daily review; it never covers a price or exchange-rate change beyond the configured percentage. |
+| OD-17 | Staffing for maker-checker | `approval_requests.single_operator` and its daily cap; `staff_users.access_changed_at` for the settling period | Single-operator mode is a temporary exception with a cap and a daily review; it never covers a price or exchange-rate change beyond the configured percentage. Working defaults: cap 0, settling period 7 days, lifetime of a request 168 hours. |
 
 ### 14.2 Schema details still to be settled
 
 These are design details, not owner decisions. Each has a proposal in this document and is settled when the
-corresponding migration is written and reviewed. "Phase 1 chose" and "Phase 2 chose" mark a point that a migration
-now answers; like the rest of the schema it awaits the owner's review. The numbers are kept so that references stay
-valid.
+corresponding migration is written and reviewed. "Phase 1 chose", "Phase 2 chose" and "Phase 3 chose" mark a point that
+a migration or the code now answers; like the rest of the schema it awaits the owner's review. The numbers are kept so
+that references stay valid.
 
 | # | Open point | Proposal here |
 |---|---|---|
-| 1 | The runtime role has no DDL rights, yet a worker must pre-create partitions. | A narrowly scoped function owned by the owner role (section 2.4). Not built after Phase 2; migration `0005` creates the partitions up to December 2027 (section 5.3). |
-| 2 | Vocabularies not yet fixed: `inference_requests.termination_cause`; how a fault inside Core itself is expressed in `fault_domain` (the four fixed values describe the gateway call); `model_routes.last_probe_status`; how a probe requested through the Admin API is queued for the worker; `security_events.actor_type`; outbox topics; audit action names; `subject_type` and `reference_type` values; the keys of `reconciliation_runs.summary`. | Fixed in the phase that first writes each column; each becomes a `CHECK` list where the column allows it. For `inference_requests.endpoint` Phase 1 chose `chat_completions` and `embeddings` (migration `0005`). Phase 2 chose the four values of `termination_cause` (migration `0008`; Q7 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2), two outbox topics and five values of `reconciliation_items.subject_type` (migration `0010`), and the first keys of `summary` (section 4.9; no check). For a fault inside Core, such as a shutdown or a crash, Core stores no `fault_domain`; the outcome `platform_error` or the termination cause names it. The others are open. |
+| 1 | The runtime role has no DDL rights, yet a worker must pre-create partitions. | A narrowly scoped function owned by the owner role (section 2.4). Not built after Phase 3; migration `0005` creates the partitions up to December 2027 (section 5.3). |
+| 2 | Vocabularies not yet fixed: `model_routes.last_probe_status`; how a probe requested through the Admin API is queued for the worker; the `reference_type` values of postings that do not exist yet; the values of `approval_requests.subject_type` other than `organization`. | Fixed in the phase that first writes each column; each becomes a `CHECK` list where the column allows it. For `inference_requests.endpoint` Phase 1 chose `chat_completions` and `embeddings` (migration `0005`). Phase 2 chose the four values of `termination_cause` (migration `0008`; Q7 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2), two outbox topics and five values of `reconciliation_items.subject_type` (migration `0010`), and the first keys of `summary` (section 4.9; no check). For a fault inside Core, such as a shutdown or a crash, Core stores no `fault_domain`; the outcome `platform_error` or the termination cause names it. Phase 3 chose the values of `security_events.actor_type` and the first list of `kind` (migration `0014`), the names of the audit actions (in code, `apps/core/internal/audit`; no check beyond "not empty") and the approval subject `organization` (in code). Those named on the left are open. |
 | 3 | Whether a `cost_plus` price version leaves its price columns null, and how such a price is shown in the public catalog. | Null, with the displayed price derived from the current provider price and the markup. Phase 1 chose null, as a check (migration `0003`); the display in the catalog is still open. |
 | 4 | The key name, in `system_settings`, of the percentage beyond which a price or exchange-rate change can never be approved under the single-operator exception. | Named in the pricing phase, with the planned keys of section 4.9. |
-| 5 | Several fixed tables listed no `created_at` (`provider_price_versions`, `model_price_versions`, `fx_rates`, `gateway_profiles`, `staff_recovery_codes`). | Add `created_at` to each. Phase 1 chose this for the first four (migrations `0002` and `0003`); `staff_recovery_codes` does not exist yet, and section 4.2 still shows it without the column. |
+| 5 | Several fixed tables listed no `created_at` (`provider_price_versions`, `model_price_versions`, `fx_rates`, `gateway_profiles`, `staff_recovery_codes`). | Add `created_at` to each. Phase 1 chose this for the first four (migrations `0002` and `0003`), Phase 3 for `staff_recovery_codes` (migration `0013`). |
 | 6 | `approval_requests.amount_micros` had no currency column beside it. | Phase 1 chose a `currency` column, present exactly when the amount is (migration `0001`). |
 | 7 | `reconciliation_items.run_id` for items raised by the settlement path outside any run. | Nullable. Phase 2 chose this (migration `0010`). |
 | 8 | Rollups: `currency` is not a key column; which timestamp assigns a request to a bucket; the time zone of the daily bucket. | Add `currency` to the key if an organization can ever hold two currencies; bucket by the request's creation time; decide the daily boundary together with the console's reporting needs. |
-| 9 | Which key encrypts `user_mfa_factors.secret_encrypted` and `staff_users.totp_secret_encrypted`. | An application encryption key in the secrets inventory of [SECURITY.md](./SECURITY.md). |
+| 9 | Which key encrypts `user_mfa_factors.secret_encrypted` and `staff_users.totp_secret_encrypted`. | An application encryption key in the secrets inventory of [SECURITY.md](./SECURITY.md). Phase 3 chose two separate keys, one for customers and one for staff, both outside the database. |
 | 10 | I6 has no reconciliation until R5 exists; I8 is assigned to no reconciliation level. | Run both as plain checks with R1 (section 6). Phase 2 built the one for I8, as far as I8 exists without refunds. The one for I6 comes with manual top-ups. |
 | 11 | Whether the five foreign keys on `inference_requests` stay declared. | Declared first (migration `0005`); decided by the load test. |
 | 12 | The spelling of ledger idempotency keys other than `usage:<request_id>` and `topup:<intent_id>`. | The table in section 4.6. Fixing these spellings closes Q8 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. The development seed writes `goodwill_credit:<approval_request_id>`, which does not fix the spelling. |
 | 13 | `refunds` has no currency column and no idempotency column of its own. | Currency from the payment intent; the refund id as the idempotency anchor (`refund:<refund_id>`, `refund_payout:<refund_id>`). |
 | 14 | `inference_requests` holds no client address, which limits the investigation of a stolen key. | Not added here; raised in [SECURITY.md](./SECURITY.md) and subject to OD-14. |
-| 15 | The mechanism of the audit hash chain and the place its head is exported to. | A trigger under an advisory lock. The export and its verification job exist from Phase 3; only the export target is open and follows OD-11. |
-| 16 | `approval_requests` has a status `expired` but no expiry column. | Derive expiry from `created_at` and a configured lifetime. |
+| 15 | The mechanism of the audit hash chain and the place its head is exported to. | Phase 3 chose a trigger that locks the one row of `audit_chain` (migration `0014`, section 8.3). The export and its verification job exist; only the export target is open and follows OD-11. |
+| 16 | `approval_requests` has a status `expired` but no expiry column. | Derive expiry from `created_at` and a configured lifetime. Phase 3 chose this, with the setting `approval_lifetime_hours` (migration `0015`). |
 | 17 | Whether `usage_records` joins the fixed append-only list. | Yes: no `UPDATE` or `DELETE` for the runtime role (section 8.1). Phase 1 chose this (migration `0005`), by privileges and without a trigger. |
-| 18 | A one-time code must not be accepted twice inside its validity window, but `user_mfa_factors` and `staff_users` have no column that remembers the last accepted time step (raised in [SECURITY.md](./SECURITY.md)). | Add a nullable `last_used_step bigint` to both; a code is accepted only for a step greater than the stored one. |
+| 18 | A one-time code must not be accepted twice inside its validity window, but `user_mfa_factors` and `staff_users` have no column that remembers the last accepted time step (raised in [SECURITY.md](./SECURITY.md)). | Add a nullable `last_used_step bigint` to both; a code is accepted only for a step greater than the stored one. Phase 3 chose this (migrations `0012` and `0013`). |
 | 19 | `gateway_profiles` has no place for the result of the last canary, which the gateway-health view of the Admin API must read from storage. | Three nullable columns, `last_canary_at`, `last_canary_status` and `last_canary_error` (section 4.4). Not created in Phase 1. |
-| 20 | One approval request can authorise several ledger postings, and nothing compares its payload with them (section 10.3). | A unique constraint on `(approval_request_id, type)` in `ledger_transactions`. The type is part of it because a refund and its payout may share one approval, which depends on Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. The comparison with the payload stays in the posting transaction and in R1. Needed before the first staff posting. |
-| 21 | An approval request can be changed after it was decided. | A trigger that refuses every change of a decided request, for every role. Needed before the approval functions of the Admin API. |
-| 22 | `bdrouter_app` can change the owner or the wallet of existing rows in `wallet_reservations`, `inference_requests` and `api_keys`. | Column-level `UPDATE` as migration `0007` does for `wallets`, in the phase that knows which columns its writers change. Phase 2 chose this for the first two tables (migration `0008`). `api_keys` is open; its functions arrive in Phase 3. |
+| 20 | One approval request could authorise several ledger postings, and nothing compares its payload with them (section 10.3). | A unique constraint on `(approval_request_id, type)` in `ledger_transactions`. The type is part of it because a refund and its payout may share one approval, which depends on Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. Phase 3 chose this (migration `0013`). The comparison with the payload stays in the posting transaction and in R1. It is not built, and is needed before the first staff posting. |
+| 21 | An approval request could be changed after it was decided. | A trigger that refuses every change of a decided request, for every role. Phase 3 chose this (migration `0013`). |
+| 22 | `bdrouter_app` could change the owner or the wallet of existing rows in `wallet_reservations`, `inference_requests` and `api_keys`. | Column-level `UPDATE` as migration `0007` does for `wallets`, in the phase that knows which columns its writers change. Phase 2 chose this for the first two tables (migration `0008`), Phase 3 for `api_keys` (migration `0012`). |
 | 23 | Currency columns outside `wallets` and `ledger_accounts` have no format check, and `usage_records.list_price_usd` may be negative. | The check of migration `0006` on the other tables, and `list_price_usd >= 0`. Phase 2 chose both (migration `0009`). |
 | 24 | How a person closes a finding that cannot be undone. A ledger row cannot be edited, so after such an item is set to `resolved` or `ignored`, the next full run of R1 opens a new one. The same holds for a wrong checkpoint, which no role of Core can correct. | Settled with the function of the Admin API that resolves items, together with the columns it may change. |
+| 25 | All Core processes share the role `bdrouter_app`, so a fault in the customer API reaches the staff tables (section 2.3). | A separate role for `admin` and the operator commands, and no write privilege on the staff tables for the others. Needed before the first real staff account. |
 
 ### 14.3 Points settled by this design
 

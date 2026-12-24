@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning). The parts of Phases 1 and 2 are built, except the staging milestone; nothing is deployed |
-| **Date** | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
+| **Phase** | 0 (architecture planning). The parts of Phases 1 to 3 are built, except the staging milestone of Phase 2; nothing is deployed |
+| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,10 +16,13 @@ proves afterwards that its books agree with what actually happened. It is a desi
 database tables that pricing, holds, the ledger and usage need, with their constraints
 ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), a development seed, and the inline path: estimate,
 hold, settlement and release of non-streaming chat requests. Phase 2 added streaming, deferred settlement from
-evidence, the sweeper, late capture, the outbox and reconciliation levels R1 and R2. Payments, refunds, staff
-functions, levels R3 to R6 and the `cancel` policy are not built. Paragraphs marked **Phase 1** or **Phase 2** say
-what the code does today. Where the owner has not decided, the code follows a **working default**: the recommendation
-of this document, which awaits the owner and can be changed. No customer money exists, no payment gateway has
+evidence, the sweeper, late capture, the outbox and reconciliation levels R1 and R2. Phase 3 changed no rule of
+pricing, holds or settlement. It added the wallet that every new organization gets (section 9.1), the auth cache
+with its early look at the balance (section 5.6), and limits on requests, tokens and concurrency (section 5.8).
+Payments, refunds, staff functions that move money, levels R3 to R6 and the `cancel` policy are not built.
+Paragraphs marked **Phase 1**, **Phase 2** or **Phase 3** say what the code does today. Where the owner has not
+decided, the code follows a **working default**: the recommendation of this document, which awaits the owner and can be
+changed. No customer money exists, no payment gateway has
 been chosen, no provider account exists, and every price, exchange rate and amount shown is marked
 ILLUSTRATIVE.
 
@@ -386,7 +389,8 @@ agrees with the wrong price. The controls are therefore placed on the change its
    (section 11.2). Every version row carries its approved request (`approval_request_id` is NOT NULL on
    `provider_price_versions`, `model_price_versions` and `fx_rates`), and a trigger refuses a version whose
    request is not approved or is of another kind. Development seed data complies by seeding a staff user and
-   approved requests, marked `single_operator` because the seed has one staff user.
+   approved requests, marked `single_operator` because the seed has one staff user. That user is disabled, so
+   nobody can log in as it and it does not count as an active staff user.
 2. **Guard rails.** A change that moves a price or the FX rate by more than the configured percentage (a
    `system_settings` value) relative to the version it replaces can never be approved under the
    single-operator exception; it needs a second, different staff user. The residual risk that remains while
@@ -901,13 +905,26 @@ Wallet status takes precedence over the balance block of section 6.7: the derive
 authentication refuses with 402 only while the wallet is `active`. For a frozen or closed wallet Core answers
 403 `wallet_inactive` at that step too (the auth cache entry carries the wallet status; it can only refuse
 early, never admit). A frozen wallet with a negative balance is therefore answered with 403, not 402. The
-only exception lies within the cache bound: for at most 30 seconds after a freeze, a cached entry that still
-shows the wallet as active may answer 402 at authentication, or let the request pass on to the admission
-statement, which refuses it with 403 `wallet_inactive`.
+only exception lies within the cache bound. After a freeze, a cached entry that still shows the wallet as active
+may answer 402 at authentication for at most 2 seconds, or for at most 30 seconds let the request pass on to the
+admission statement, which refuses it with 403 `wallet_inactive`.
 
-**Phase 2** has no auth cache. Core reads the wallet on every request right after authentication, before it reads the
-body, so this exception cannot occur yet. The early look only refuses; the admission statement decides
-(`TestAdmissionDoesNotTrustTheEarlyLook`).
+**Phase 3** has the auth cache. An entry says whether the organization and the wallet are active and whether anything
+is available (`balance_micros > reserved_micros`), without an amount. Core looks at it right after it has verified the
+key, before the limits and before it reads the body, in this order: suspended organization (403 `account_suspended`),
+inactive wallet (403 `wallet_inactive`), nothing available (402). The error of this early 402 names no amounts; the 402
+of the admission statement states the required and the available amount.
+
+- An entry is believed for at most 30 seconds. A freeze, or a wallet that runs empty, may therefore pass the early look
+  for that long. The admission statement refuses the request all the same.
+- An entry that refuses because of the organization or the wallet is believed for at most 2 seconds. A credit, or the
+  end of a freeze, is therefore seen after 2 seconds at the latest. Within them a request can be refused although
+  the money is there.
+- Without Valkey, Core reads PostgreSQL for every request.
+
+Both times are working defaults that await the owner. The early look only refuses; the admission statement decides.
+Tests: `TestAnEntryIsBelievedForThirtySeconds` and `TestARefusalOfTheAccountEndsSoon` in `apikeys`,
+`TestAdmissionDoesNotTrustTheEarlyLook` in `inference`.
 
 ### 5.7 Why there is no automatic cap lowering
 
@@ -927,6 +944,22 @@ though each will probably cost a fraction of its hold. This is the price of neve
 keep it tolerable: the default output cap is modest; a customer who knows the answer will be short can send a
 small `max_tokens` and get a proportionally small hold; and the unused part of every hold is returned in the
 same transaction that settles the request, normally within the duration of the request itself.
+
+**Phase 3** adds limits per organization on requests a minute, tokens a minute and requests at once. A request takes a
+slot right after authentication and before its hold. **The slot is not the hold.** The slot lives in Valkey and limits
+load; the hold lives in PostgreSQL and protects money.
+
+- Core gives the slot back at every ending: an answer, a refusal, a disconnect, a fault. Without streaming this is after
+  the settlement and just before the answer is written. With streaming it is just before the last event is written, and
+  the settlement follows. After a disconnect the slot stays taken until the drained call has ended.
+- The next request of a streaming customer can therefore start while the hold of the last one is still open. That costs
+  no money: the new request needs a hold of its own, and the admission statement counts the open one.
+- Losing the slots, or all of Valkey, changes no hold and no balance. A slot that a crashed process held ends by itself
+  after 60 seconds; its hold ends as section 6 says.
+
+The default of 20 requests at once is a working default that awaits the owner. With small balances the holds are the
+tighter limit. Tests in `inference`: `TestEveryEndingGivesTheSlotBack`, `TestTheSlotIsFreeBeforeTheAnswerEnds`,
+`TestRequestsWithoutValkey`.
 
 ---
 
@@ -1160,7 +1193,7 @@ customer's money must not stay blocked while the gateway is away; a late capture
 
 **Wake-up hints.** Valkey may carry a hint that a request needs deferred settlement, so the worker reacts
 faster. A hint contains ids only, never amounts, and losing it changes nothing: the worker also finds the work
-by querying PostgreSQL. Hints are not built; Core has no Valkey client yet.
+by querying PostgreSQL. Hints are not built. Since Phase 3 Core uses Valkey, but only for the auth cache, limits and login throttles.
 
 ### 6.6 Reading gateway evidence
 
@@ -1217,7 +1250,8 @@ section 4.4):
    authentication (lifecycle step 2) and keeps in the short-lived auth cache; no column stores it, and the
    admission statement remains the authority. A stale cached value can only refuse a request early, for at
    most the lifetime of the cache entry; it can never admit one. A frozen or closed wallet is answered with
-   403 `wallet_inactive` instead (section 5.6). **Phase 2** has no such cache and reads the wallet on every request.
+   403 `wallet_inactive` instead (section 5.6). **Phase 3** built this
+   cache; a stale value refuses for at most 2 seconds.
 
 A charge based on an **estimated** usage source is treated differently: it is capped by the hold and can
 never create an overage (section 7.1).
@@ -1524,9 +1558,11 @@ All balance-changing events are recorded in an append-only, double-entry ledger.
 - Each **account** (`ledger_accounts`) has a `kind` and a normal side. Per-wallet and per-payment-provider
   accounts are distinguished by `wallet_id` or `ref`; the combination `(kind, wallet_id, ref, currency)` is
   unique, with null values treated as equal (`UNIQUE NULLS NOT DISTINCT`), so a racing code path cannot
-  create a second revenue account or a second wallet account. Recommended: a wallet's `customer_wallet`
-  account is created in the same transaction as the wallet, and the system accounts are seeded by a
-  migration.
+  create a second revenue account or a second wallet account. A wallet's `customer_wallet` account is created in
+  the same transaction as the wallet, and the system accounts are seeded by a migration. **Phase 3:** the
+  transaction that creates an organization at sign-up opens its wallet and this account (`TestOpen` in `wallet`).
+  The wallet is empty, active and in BDT, the working default of OD-01. No ledger transaction is written, because no
+  money has moved.
 - **Holds are not in the ledger** (P4). A hold is `wallet_reservations` plus `wallets.reserved_micros`. This
   keeps the ledger at one transaction per charged request instead of three, and keeps unconfirmed amounts out
   of the books.
@@ -1627,6 +1663,11 @@ is frozen.
 `wallets.non_refundable_micros` is increased by the same amount, unless the approval payload explicitly marks
 the credit refundable. v1 has no automatic sign-up or promotional credit (OD-06). The starting balance of the
 development seed (500 BDT) is a posting of this type, because a `topup` would need a payment intent (I6).
+**Phase 3:** the seed program can post the same credit to an organization that signed up:
+`make credit ORG=<id>`, once for each call. It needs the option `-dev` and refuses an API key pepper that is not a
+placeholder of the development environment. The request it records is approved and marked `single_operator`; nobody
+decided it, so it is no example of maker-checker. Until Phase 5 builds top-ups there is no other way to a balance, and the Admin API cannot
+grant a credit.
 
 | Account | Debit | Credit |
 |---|---|---|
@@ -1756,7 +1797,7 @@ refundable = balance_micros − reserved_micros − non_refundable_micros
 ```
 
 `available` is what a new request can reserve. `refundable` is the most that can be refunded (section 11.4).
-v1 has one wallet per organization, in the wallet currency.
+v1 has one wallet per organization, in the wallet currency. It is opened at sign-up and starts empty (section 9.1).
 
 ### 10.2 What changes each field
 
@@ -1832,7 +1873,8 @@ After a settlement commits, an outbox consumer compares the new available balanc
 (`low_balance_last_sent_at` de-duplicates), a notice is sent to the organization's billing addresses. Notices
 are driven by the outbox, never sent inside the settlement transaction, so a mail problem cannot delay or
 fail a settlement. Email delivery sits behind a port and no email provider is chosen yet (OD-12). The notices are not
-built: the consumer of Phase 2 does not look at the threshold.
+built: the consumer of the outbox does not look at the threshold, and nothing in Core sets it. A customer can already
+change the setting and the billing addresses (Phase 3).
 
 ### 10.7 What the customer sees
 
@@ -1937,6 +1979,15 @@ stronger control (putting such changes under approval themselves) is an open des
 (Q17 in section 18.2; [SECURITY.md](./SECURITY.md) section 5.5).
 
 Reviews of customer-filed top-up claims appear in the same daily review list.
+
+**Phase 3** built requests, decisions, cancellation and expiry, but offers only the kind `org_limit_change`, which has no
+amount. No staff function moves money yet. The daily cap is `0`, so no request with an amount can be approved alone, and
+only a migration or the owner role of the database can change it. Two more rules are working defaults of 7 days: an
+account that was made or changed in the Admin API takes no part in an approval between two people, and nobody approves
+alone after another staff user was disabled there ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 4.2). Undecided
+requests expire after 168 hours, also a working default. The database accepts one posting of each type for one
+approval. That the posting matches the payload is not checked by any code yet, and must be before the first staff
+posting.
 
 Single-operator mode is a temporary exception, not a second operating model. When a second staff member is
 added, the two-person rule applies automatically. Staffing for maker-checker is owner decision OD-17.
@@ -2107,12 +2158,13 @@ never rests on them alone, and never on Valkey.
   duplicate that arrives while the first is still running is told to retry later rather than executed in
   parallel.
 - The response body is stored for replay **only** for endpoints on an explicit allow-list of responses that
-  contain no secret (top-up claim creation is a candidate). Endpoints whose response contains a secret (API
-  key creation, API key rotation, TOTP enrolment, recovery-code generation, and later BYOK credential
-  creation) never store the response: a replay returns 409 `idempotency_replay` with the resource id, and the
+  contain no secret (top-up claim creation is a candidate; approval requests are on it since Phase 3). Endpoints whose
+  response contains a secret (API key creation, API key rotation, TOTP enrolment, recovery-code generation, creation of
+  a staff user, and later BYOK credential creation) never store the response: a replay returns 409 `idempotency_replay` with the resource id, and the
   caller revokes and recreates the secret if it was lost. Otherwise the replay store would keep plaintext API
   keys, TOTP secrets and recovery codes in the database.
-- Keys expire (`expires_at`).
+- Keys expire (`expires_at`), 24 hours after the first use (working default, OD-14). The table and its rules are built
+  since Phase 3.
 
 The endpoint contracts are in [API_SPECIFICATION.md](./API_SPECIFICATION.md).
 
@@ -2206,13 +2258,13 @@ exit criterion of the money-core phase in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT
 | T15 | Clock skew | An application host clock that is wrong by minutes changes no expiry and no price selection. |
 | T16 | Hot-wallet load | Latency and throughput of reserve and settle for one wallet at the target concurrency. |
 
-**Status after Phase 2.** Paths are below `apps/core/internal`, except `tests/e2e`. The end-to-end tests use the pinned
+**Status after Phase 3.** Paths are below `apps/core/internal`, except `tests/e2e`. The end-to-end tests use the pinned
 gateway and a mock provider; no real provider has been called. The results of the last runs are in the
-[Phase 2 report](./PHASE2_REPORT.md).
+[Phase 3 report](./PHASE3_REPORT.md).
 
 | # | State | Where, and what is not covered |
 |---|---|---|
-| T1 | Covered | `billing`: `TestAdmissionRace`. `inference`: `TestConcurrentAdmission`, `TestAdmissionDoesNotTrustTheEarlyLook`, `TestRefusedRequestsLeaveNoTrace`. There is no auth cache, so its 30-second bound is not tested |
+| T1 | Covered | `billing`: `TestAdmissionRace`. `inference`: `TestConcurrentAdmission`, `TestAdmissionDoesNotTrustTheEarlyLook`, `TestRefusedRequestsLeaveNoTrace`. The bounds of the auth cache are tested in `apikeys`: `TestAnEntryIsBelievedForThirtySeconds`, `TestARefusalOfTheAccountEndsSoon` |
 | T2 | Covered | `settlement`: `TestEveryOrder` (every order of the steps of three cases), `TestRandomOrders` (random orders with fixed seeds), `TestRealConcurrency` (two workers at once, with breaking connections) |
 | T3 | Covered | `billing`: `TestReleaseThenCapture` |
 | T4 | Covered | `billing`: `TestExpiryThenLateCapture`. `settlement`: `TestLateEvidence` |
@@ -2220,7 +2272,7 @@ gateway and a mock provider; no real provider has been called. The results of th
 | T6 to T9 | Open | Refunds and top-ups do not exist |
 | T10 | Covered | `settlement`: `TestCrashAtEveryStatement`, `TestCrashDuringReservation`. `tests/e2e`: `TestFaults` kills the processes at chosen steps |
 | T11 | Covered | `settlement`: `TestDatabaseOutageAtSettlement`. `inference`: `TestDatabaseFailureAtSettlement`. `tests/e2e`: `TestFaults` |
-| T12 | In part | Core has no Valkey client yet. `tests/e2e` settles a request with and one without streaming while Valkey is absent; loss under load cannot be tested before Core uses it |
+| T12 | In part | `inference`: `TestRequestsWithoutValkey`. `tests/e2e`: `TestWithoutValkey` stops Valkey, refuses a frozen wallet at the next request, sends 40 requests at once that the wallet cannot all cover, and then checks the balance, the holds and reconciliation. No test stops or empties Valkey while many requests are running |
 | T13 | Covered | `settlement`: `TestPriceChangeDuringTheRequest` |
 | T14 | In part | `pricing`: `TestCharge`, `TestChargeIsTheExactAmountRoundedUp`, `TestQuote`. No test of its own shows that the charge never falls when a count rises |
 | T15 | Covered | `billing`: `TestNoHostTimeReachesTheDatabase`. `settlement`: `TestHostClockIsYearsOff`. Ids still carry the time of the host (section 8, known limit 5) |
@@ -2488,7 +2540,7 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 | F1 | **Double spend on reservation**: concurrent requests admitted against the same money | Single conditional `UPDATE` as the only admission gate; no read-then-write; not dependent on Valkey | R1 (I3); admission race test T1 | Low. Limited to a defect in that one statement, which is covered by tests. |
 | F2 | **Double settlement**: a request charged twice, or released and then charged with a double decrement of the reserved amount | Reservation compare-and-set as the single gate; `usage_records` primary key; ledger key `usage:<request_id>` | R1 (I7); property test T2 | Low. Three independent barriers. |
 | F3 | **Lost settlement**: a dispatched request is never closed (crash, database outage) | Lease, deferred worker, sweeper; outbox inside the transaction | R2 (I4, I5) | Low. A hold may stay in place until expiry, which temporarily reduces the customer's available balance. The worker and the sweeper are built (Phase 2); without a running worker process such a hold stays for good. |
-| F4 | **Unbilled dispatch**: the provider billed, Core charged nothing (expiry without evidence, release on a fault) | Evidence lookup before release or expiry; late capture; drain policy | R3 and R3b items; R4 | Medium until R4 exists. Bounded by the output cap, and by rate and concurrency limits once they are built. Under the working defaults usage that is lost after a platform fault is absorbed (section 8, known limits). |
+| F4 | **Unbilled dispatch**: the provider billed, Core charged nothing (expiry without evidence, release on a fault) | Evidence lookup before release or expiry; late capture; drain policy | R3 and R3b items; R4 | Medium until R4 exists. Bounded by the output cap, and by the rate and concurrency limits of Phase 3 (working defaults). Under the working defaults usage that is lost after a platform fault is absorbed (section 8, known limits). |
 | F5 | **Estimator shortfall**: real input tokens exceed the estimate, the charge exceeds the hold, the balance goes negative | Upper-bound estimate; worst-case rates; safety margin; block while available ≤ 0 | `overage_micros` metric and alert | Medium for Bangla and mixed-script prompts, and for prompts of digits, punctuation or rare characters, until the estimator is calibrated per model family (Q21). Loss per request is bounded by the context window. |
 | F6 | **Missing or zero usage**: a successful response without usage is treated as free | `usage_reliability` gate before listing; "usage unknown" predicate; deferred settlement; flagged estimate | R3; delisting alert | Low to medium. CT-05 passed with the mock; what remains depends on per-provider verification (CT-17). |
 | F7 | **Output cap not honoured**: the provider generates beyond the cap and the hold is exceeded | `cap_verified` before listing; all compat flags off; gateway fault if a cap parameter is reported dropped; never a cap below 16, which the gateway would raise without a report (CT-20, provisional, Q18) | R6; overage metric; alert `output_above_cap` | Low for verified models. Converters for providers outside the OpenAI wire format are unverified until CT-17 runs for each. |

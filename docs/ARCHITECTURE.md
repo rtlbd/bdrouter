@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning). Phase 1 and the money core of Phase 2 are built; the staging milestone of Phase 2 is not |
-| **Date** | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
+| **Phase** | 0 (architecture planning). Phase 1, the money core of Phase 2 and Phase 3 are built; the staging milestone of Phase 2 is not |
+| **Date** | 2026-12-20; notes of Phases 1 to 3 added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -46,7 +46,19 @@ Phase 0 found BDRouter at a clean start and produced seven documents and nothing
 
 Phase 1 followed. Its foundation (commit `de56e7e`, 2026-12-24) adds the first code, configuration and development environment; [section 11.1](#111-proposed-layout) shows what exists. There is still no deployment. The contract tests of Appendix B and a first billed request, end to end but not streamed, followed (commit `044a693`, same date). Where Phase 1 settled or contradicted something in this document, the section concerned says so.
 
-Phase 2 (same date) added the money core: streamed chat, settlement of every failure branch, deferred settlement and recovery, the sweeper, the outbox, reconciliation levels R1 and R2, the reader of gateway evidence, the settings of the money path in `system_settings`, and the processes `edge` and `worker`. Not built: rate limits and any use of Valkey by Core, embeddings, drain mode, probes and drift checks, the management and admin APIs, reconciliation levels R3 to R6, alert delivery and the staging milestone. Several Phase 2 rules rest on questions that the owner has not answered. They are marked "working default, awaiting the owner".
+Phase 2 (same date) added the money core: streamed chat, settlement of every failure branch, deferred settlement and recovery, the sweeper, the outbox, reconciliation levels R1 and R2, the reader of gateway evidence, the settings of the money path in `system_settings`, and the processes `edge` and `worker`. Several Phase 2 rules rest on questions that the owner has not answered. They are marked "working default, awaiting the owner".
+
+Phase 3 (same date) added identity and access:
+
+- customer accounts with sessions, email tokens and an optional second factor, one personal organization for each user, and the Management API for them and for API keys;
+- the check of an API key with all its refusals, a sealed cache in Valkey, and limits for keys, organizations and client addresses;
+- staff accounts with a mandatory second factor, the fixed roles, approvals by a second person, the Admin API for staff, organizations, users, wallets, requests, approvals and the audit log, and the staff console;
+- the hash-chained audit log with heads exported outside the database, security events, and the clean-up job;
+- the processes `api` and `admin` and the operator command `staff`.
+
+Every number chosen in Phase 3 is a working default, awaiting the owner. The [Phase 3 report](./PHASE3_REPORT.md) has the results, the limits and the open decisions.
+
+Still not built: the pages of the customer console, the administration of catalog, prices and exchange rates, the public catalog, usage rollups, embeddings, drain mode, probes and drift checks, top-ups and refunds, reconciliation levels R3 to R6, alert delivery and the staging milestone.
 
 The technology stack was fixed by the owner: a Go backend, Vue 3 with TypeScript for the frontends, PostgreSQL, Valkey (an open-source in-memory data store compatible with the Redis protocol), Bifrost OSS (the open-source edition of the Bifrost gateway) as the AI gateway, and Docker.
 
@@ -181,7 +193,6 @@ flowchart TB
   edge --> vk
   api --> vk
   adm --> vk
-  worker --> vk
   psp -.->|"webhook, later"| proxy
   api -.->|"later"| psp
   api -.->|"later"| mail
@@ -226,17 +237,17 @@ Three properties of this picture are deliberate and are explained by the decisio
 | From | To | Transport | Details |
 |---|---|---|---|
 | Customer application | Edge reverse proxy, then `bdrouter edge` | HTTPS | `Authorization: Bearer <BDRouter API key>`. The reverse proxy terminates TLS; no product has been chosen for it. |
-| Customer browser | `web` static application, then `bdrouter api` | HTTPS, JSON | Session cookie plus a CSRF (cross-site request forgery) token header. |
-| Staff browser | `admin` static application, then `bdrouter admin` | HTTPS, JSON | A separate listener that the public proxy does not route by default. |
+| Customer browser | `web` static application, then `bdrouter api` | HTTPS, JSON | Session cookie plus a CSRF (cross-site request forgery) token header. The API is built; the page is a placeholder that calls nothing yet. |
+| Staff browser | `admin` static application, then `bdrouter admin` | HTTPS, JSON | A separate listener that the public proxy does not route by default. Session cookie plus CSRF token header, both different from those of customers. |
 | `bdrouter edge` | Bifrost | Private HTTP | Native routes only: `POST /v1/chat/completions` and `POST /v1/embeddings` for customer requests, plus `GET /health` and the per-profile canary behind its readiness check. Every header is written by Core; see [section 7.2](#72-routes-and-headers-core-uses). |
 | `bdrouter worker` | Bifrost `/api` and the inference routes | Private HTTP | Read-only evidence and health calls with a session cookie; platform-initiated probes and drift checks with the profile key, marked `x-bf-lh-purpose`; see [section 7.2](#72-routes-and-headers-core-uses). |
 | Core | PostgreSQL database `bdrouter` | PostgreSQL protocol | Core's own database. |
-| Core | Valkey | Valkey protocol | Rate-limit counters, a sealed authentication cache, concurrency leases and wake-up hints. Never money. |
+| `bdrouter edge`, `api`, `admin` | Valkey | Valkey protocol | Rate-limit counters, concurrency leases, a sealed authentication cache and the throttles of logins ([section 9.2](#92-valkey)). Never money. The worker does not use Valkey. |
 | Bifrost | PostgreSQL database `bifrost` | PostgreSQL protocol | Bifrost's own configuration and log store. |
 | Bifrost | AI providers | HTTPS | Egress restricted to provider hosts (and a datasheet mirror, if one is used; today the datasheets are mounted files, see section 7.3). |
 | `bdrouter api` | Payment gateway | HTTPS egress | Later. No gateway is chosen or assumed (OD-04). |
 | Payment gateway | `bdrouter api` at `/webhooks/payments/{provider}` | HTTPS | Later. Needs a public HTTPS origin, which does not exist today. |
-| Core | Mail provider | To be decided | Later. No provider or sender domain is chosen (OD-12). Development uses a local mail catcher. |
+| `bdrouter api` | Mail server | SMTP without TLS and login | Development only: the local mail catcher. No provider or sender domain is chosen (OD-12), and a real one needs TLS and a login first. |
 
 Two rules complete the picture. No component other than Core talks to Bifrost. Bifrost's port is never published.
 
@@ -412,15 +423,17 @@ RETURNING *;
 
 ### ADR-18 — Valkey is never trusted for money, identity or amounts
 
-- **Decision.** Valkey holds rate-limit counters, a sealed authentication cache (entries carry a message authentication code written by Core and live at most 30 seconds), concurrency leases and wake-up hints. Losing or corrupting Valkey must not lose or create money or grant access. The eviction policy is `maxmemory-policy volatile-lru`; every cache key has a time to live; concurrency slots are leases with an expiry that the owning request refreshes.
+- **Decision.** Valkey holds rate-limit counters, the throttles of logins, a sealed authentication cache (entries carry a message authentication code written by Core and live at most 30 seconds), concurrency leases and wake-up hints. Losing or corrupting Valkey must not lose or create money or grant access. The eviction policy is `maxmemory-policy volatile-lru`; every cache key has a time to live; concurrency slots are leases with an expiry that the owning request refreshes.
 - **Rationale.** An in-memory store can be flushed, evicted or poisoned. Anything that must be right goes to PostgreSQL.
-- **Consequences.** When Valkey is unavailable, Core falls back to a conservative in-process limiter and authenticates against PostgreSQL. Throughput drops; correctness does not. Core does not use Valkey yet: every key is looked up in PostgreSQL, and limits come in Phase 3.
+- **Consequences.** When Valkey is unavailable, Core falls back to a conservative in-process limiter and authenticates against PostgreSQL. Throughput drops; correctness does not.
+- **Built in Phase 3**, except the wake-up hints: the worker polls. The absence of Valkey is an alert and never makes a process unready. Without it each process counts for itself and allows half of each limit (working default, awaiting the owner). `TestWithoutValkey` in `tests/e2e` stops and pauses Valkey under the running system: a revoked key, a suspended organization and a frozen wallet are refused on the next request, a concurrency limit of 4 admits at most 2, and of 40 expensive requests at once PostgreSQL admits only those that the wallet covers. [Section 9.2](#92-valkey) has the keys, the users and the behaviour.
 
 ### ADR-19 — PostgreSQL: one server, two databases, separate roles
 
 - **Decision.** One PostgreSQL server hosts two databases: `bdrouter`, owned and migrated by Core, and `bifrost`, owned and migrated by Bifrost. There are no cross grants. Core never reads or writes Bifrost tables; evidence is fetched through Bifrost's HTTP logs API. PostgreSQL 16 or newer is required. The database clock (`now()`) is the authority for every expiry and effective-date decision.
 - **Rationale.** Bifrost runs its own migrations into un-prefixed tables with no schema option, so it needs a database of its own, and it enforces PostgreSQL 16 or newer for its log store (BF-54 [store configuration shape and environment references Verified (tag); remainder Verified (main)]). A single clock avoids expiry decisions that depend on which host made them.
 - **Consequences.** One server to operate in v1. A Bifrost upgrade can change its schema without touching Core. Evidence access is slower than SQL but stays inside the HTTP contract (ADR-03).
+- **Known gap.** All processes of Core share the role `bdrouter_app`, those for customers and those for staff. The separation of the two (ADR-31) is one of code, keys, cookies and networks, not of database rights: SQL injection in the customer surface, or its stolen database credential, could write the staff tables. **Recommended:** a separate role for the staff surface before the first real staff account exists. It is not built.
 
 ### ADR-20 — Bifrost runs as a single replica in v1
 
@@ -435,6 +448,7 @@ RETURNING *;
 - **Decision.** One Go module and one binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer management API and payment webhooks), `admin` (staff admin API on its own listener), `worker` (background jobs), `migrate`, `staff` (operator command line, for example `bdrouter staff create`) and `serve` (all listeners and the background jobs in one process, for development). No microservices in v1.
 - **Rationale.** The team starts from an empty repository. Wallet, ledger and usage must change in one database transaction, which is simplest inside one codebase. Subcommands let the processes be scaled and isolated separately without splitting the code.
 - **Consequences.** Module boundaries are enforced by package structure, not by network boundaries. The processes share one database schema and one release.
+- **As built since Phase 3.** Every subcommand works. `serve` refuses to start unless `BDROUTER_ENVIRONMENT` is `development`, because it holds every secret and has the staff listener beside the public one. Each other process refuses to start with a secret of another one ([section 6.1](#61-one-binary-several-processes)).
 - **Rejected alternatives.** Microservices in v1.
 
 ### ADR-22 — Payments behind a port; manual top-up first
@@ -474,12 +488,14 @@ RETURNING *;
 - **Decision.** (1) The inference API is OpenAI-compatible: path prefix `/v1`, bearer API key, OpenAI error shape. (2) The management API: path prefix `/api/v1`, customer session cookie plus CSRF token, errors as RFC 9457 problem details (`application/problem+json`), cursor pagination. (3) The admin API: path prefix `/admin/v1`, a separate listener, staff session with mandatory time-based one-time password (TOTP) and fixed roles, problem details.
 - **Rationale.** Inference clients are existing OpenAI-compatible libraries and need that exact contract. Console and admin clients are BDRouter's own and benefit from a stricter, modern contract. Staff functions need a separate trust boundary.
 - **Consequences.** Three OpenAPI documents are maintained. The surfaces are specified in the [API specification](./API_SPECIFICATION.md).
+- **As built.** All three surfaces answer, each with the endpoints of its phase. For the Management and the Admin API a test compares the route table with the OpenAPI file: path, session, organization scope and permission (`TestTheRoutesAreThoseOfTheContract` in `internal/management` and `internal/admin`).
 
 ### ADR-28 — Organizations own everything billable
 
 - **Decision.** Wallets, API keys and usage (and later BYOK credentials) belong to an organization. v1 ships personal organizations only: one owner, created at sign-up. The membership table exists from the start so that team organizations can be added later without a data migration.
 - **Rationale.** Moving ownership from users to organizations after launch would mean migrating every financial table.
 - **Consequences.** Every billable row carries an organization id, and every query is scoped by it. The v1 user interface shows one organization per user.
+- **Built in Phase 3.** A registration creates the user, the organization, the membership as owner and the wallet in one transaction, without credit. There are no invitations and no other member roles. `TestNoOrganizationPathServesAnotherUser` in `internal/management` takes every organization path of the contract and expects the same 404 for the organization of somebody else as for one that does not exist.
 
 ### ADR-29 — Gateway configuration is config-as-code
 
@@ -493,18 +509,21 @@ RETURNING *;
 - **Decision.** Four settings carry every externally visible address: `PUBLIC_INFERENCE_BASE_URL`, `CONSOLE_BASE_URL`, `MANAGEMENT_API_BASE_URL` and `ADMIN_BASE_URL`. The recommended default is the console and the management API on one origin (routed by path, `SameSite=Lax` cookies, no cross-origin resource sharing), and the admin application and admin API on a separate listener that the public proxy does not route by default (reached through a VPN or an IP allow-list), with distinct cookie names. No domain is assumed anywhere; documents use placeholders such as `{INFERENCE_BASE_URL}`.
 - **Rationale.** No domain exists. Cookie and CSRF behaviour depends on how origins are laid out, so the layout must be an explicit, changeable setting.
 - **Consequences.** The same build runs in development, staging and production. The hosting decision (OD-11) fills in the values.
+- **As built.** Core reads two of the four: `CONSOLE_BASE_URL` in `api`, for the links in emails, and `ADMIN_BASE_URL` in `admin`. Each is also the only origin from which its API accepts a request of another page, and outside development both must begin with `https://`. Core sends no cross-origin headers, so a console and its API need one origin; the staff console has it in development too ([section 10](#10-frontend-architecture)). `MANAGEMENT_API_BASE_URL` is read by the placeholder page only, and `PUBLIC_INFERENCE_BASE_URL` by nothing yet. The cookies are `__Host-bdrouter_session` (`SameSite=Lax`) for customers and `__Host-bdrouter_staff_session` (`SameSite=Strict`) for staff. `TRUSTED_PROXIES` names the networks of the reverse proxies whose `X-Forwarded-For` counts; outside development it must be set, if only to the word `none`.
 
 ### ADR-31 — Staff identity is separate from customer identity
 
 - **Decision.** Staff accounts live in separate tables (`staff_users`, `staff_sessions`), use a separate listener, require TOTP, and have one role from a fixed list: `owner`, `finance`, `support`, `catalog`, `readonly`. The first staff user is created from the command line. There is no customer impersonation in v1. Financially sensitive staff actions go through `approval_requests`, a maker-checker control in which one person requests and a different person approves. The one staff action outside this control is the review of a customer-filed top-up claim, where the customer is the maker and one staff user with the finance capability is the checker; it is recorded on the payment intent and in the audit log.
 - **Rationale.** A staff account can move money and change prices. Sharing tables, sessions or a login page with customers would make a customer-side flaw a staff-side breach.
 - **Consequences.** Two authentication implementations. Maker-checker needs at least two staff members; a capped, reviewed single-operator mode is a temporary exception, and staffing for it is owner decision OD-17. The single-operator exception never covers a price or exchange-rate change beyond the configured percentage (a `system_settings` value); such a change needs a second, different staff user. The guard-rail percentage and `single_operator_daily_cap_micros` are themselves system settings, so in single-operator mode the one operator could change them and then approve their own request. In v1 every change of these two settings is audited, shown in the daily review list and raises an alert; a stronger control (putting such changes under approval themselves) is an open design question tied to OD-17 ([Security](./SECURITY.md), section 5.5). Controls are detailed in [Security](./SECURITY.md).
+- **Built in Phase 3.** The two surfaces share no table, session, key, cookie or Valkey right, but they share the database role (ADR-19, known gap). Approvals offer one kind of change, `org_limit_change`: the limits of an organization. Kinds with an amount come with the phase that builds their effect, and `single_operator_daily_cap_micros` is 0. No API writes `system_settings`; only the owner role of the database can, so the audit row and the alert for such a change are still design. **Working defaults, awaiting the owner:** an account that was made, enabled or given another role in the Admin API takes no part in an approval between two people for 7 days, and for 7 days after somebody was disabled there nobody approves alone. An account that its maker keeps for longer counts as a second person; `created_by`, the audit row and the alert `access_changed` show it to a review. The details are in [Security](./SECURITY.md), section 5.5.
 
 ### ADR-32 — Email is behind a port
 
 - **Decision.** Email is sent through one interface, `notify.Mailer`, with a development adapter (a Mailpit container or log output). No email provider or sender domain is chosen (OD-12). Whether email verification is enforced is a system setting.
 - **Rationale.** Verification, password reset and low-balance notices need email, but no provider or domain exists yet.
 - **Consequences.** The early phases can be built and tested without any external mail service.
+- **Built in Phase 3.** The one adapter speaks SMTP without TLS and login to the mail catcher; there is no adapter that logs, because a message can hold a token. Messages wait in a queue in the memory of `api` and are written and sent after the answer, so that its time does not tell whether an address is known. What still waits when the process ends is sent for up to 5 s and then lost; the customer asks for a new message. The setting is `email_verification_required`, `true` as a working default, awaiting the owner. The links lead to pages of the customer console that do not exist yet.
 
 ---
 
@@ -517,42 +536,91 @@ Core is a modular monolith (ADR-21): one Go module that builds one binary, `bdro
 | Subcommand | Role | Listener | Container name |
 |---|---|---|---|
 | `bdrouter edge` | Public inference ingress: the OpenAI-compatible API under `/v1` and the whole request lifecycle of section 8 | Public, behind the reverse proxy | `core-edge` |
-| `bdrouter api` | Customer management API under `/api/v1`, the public catalog endpoints, and (later) payment webhooks | Public, behind the reverse proxy | `core-api` |
+| `bdrouter api` | Customer management API under `/api/v1`. It also sends the emails. Later: the public catalog endpoints and payment webhooks | Public, behind the reverse proxy | `core-api` |
 | `bdrouter admin` | Staff admin API under `/admin/v1` | Separate listener, not publicly routed by default | `core-admin` |
-| `bdrouter worker` | Background jobs. Built: deferred settlement, recovery of holds whose lease has lapsed, late capture, the reservation sweeper, the outbox consumer, reconciliation R1 and R2. Later: usage rollups, R3 to R6, partition maintenance, audit chain head export and verification, route probes (including those queued by the Admin API), gateway drift checks | None for customers | `core-worker` |
+| `bdrouter worker` | Background jobs. Built: deferred settlement, recovery of holds whose lease has lapsed, late capture, the reservation sweeper, the outbox consumer, reconciliation R1 and R2, verification of the audit chain and export of its head, clean-up of what has expired. Later: usage rollups, R3 to R6, partition maintenance, route probes (including those queued by the Admin API), gateway drift checks | None for customers | `core-worker` |
 | `bdrouter migrate` | Applies forward-only SQL migrations to database `bdrouter`, then exits | None | Runs as a one-shot job |
-| `bdrouter staff` | Operator command line, for example `bdrouter staff create` to create the first staff user | None | Run by an operator |
-| `bdrouter serve` | All listeners and the worker's jobs in one process, for development | All of the above | `core` in the development Compose file |
+| `bdrouter staff` | Operator command line: `create` (also the first staff user), `reset-password`, `reset-totp` and `rotate-totp-keys`. A generated password goes to standard output alone, once | None | Run by an operator |
+| `bdrouter serve` | All listeners and all jobs in one process. It starts in development only | All of the above | `core` in the development Compose file |
 | `bdrouter healthcheck` | Helper for container health checks, added in Phase 1: requests `GET /readyz` of the process in the same container, on the port of `INTERNAL_LISTEN_ADDR`, and exits non-zero unless the answer is 200. The runtime image has no shell and no HTTP client, so the binary brings its own. | None | Run inside the container of a serving process |
 
-`edge`, `worker`, `serve`, `migrate` and `healthcheck` run. `api`, `admin` and `staff` are recognised and exit with the message that they are not available until Phase 3. The three long-running processes differ as follows:
+The five long-running processes differ as follows. "Refused" means that the process does not start when the variable is set.
 
-| | `edge` | `worker` | `serve` |
-|---|---|---|---|
-| Listeners | Inference and internal | Internal only | Inference, management, admin and internal |
-| Background jobs | None | All that are built | All that are built |
-| Ready when | PostgreSQL answers and the gateway passes its canary | PostgreSQL answers. A gateway that is away is an alert (`evidence_unavailable`), not a reason to be unready | As `edge` |
-| Profile key of the gateway | Required | Not used today; probes will need it | Required |
-| Administrative credential of the gateway | **Refused: the process does not start with it** | Required | Required |
+| | `edge` | `api` | `admin` | `worker` | `serve` |
+|---|---|---|---|---|---|
+| Listeners | Inference and internal | Management and internal | Admin and internal | Internal only | All four |
+| Background jobs | None | Sending of email | None | Settlement, reconciliation, audit, clean-up | All |
+| Ready when | PostgreSQL answers and the gateway passes its canary | PostgreSQL answers | PostgreSQL answers | PostgreSQL answers. A gateway that is away is an alert (`evidence_unavailable`), not a reason to be unready | As `edge` |
+| Profile key of the gateway | Required | Refused | Refused | Refused; probes will need it | Required |
+| Administrative credential of the gateway | Refused | Refused | Refused | Required | Required |
+| Address of Valkey with a user | Required | Required | Required | Not read | Required |
+| `API_KEY_PEPPER` | Required | Required | Refused | Refused | Required |
+| `AUTH_CACHE_MAC_KEY` | Required | Refused | Refused | Refused | Required |
+| Session, CSRF and TOTP keys of customers | Refused | Required | Refused | Refused | Required |
+| Session, CSRF and TOTP keys of staff | Refused | Refused | Required | Refused | Required |
 
-**What a process refuses at its start.** None of the three accepts `MIGRATE_DATABASE_URL`, the credential that owns the schema. A secret that contains `dev-only-`, also inside a URL or percent-encoded, is refused unless `BDROUTER_ENVIRONMENT` is `development`. Only the development Compose file sets that. The check covers the secrets that Core itself reads, not those of PostgreSQL and Bifrost.
+Valkey is no readiness check: each process works without it. Readiness does not look at the version of the schema either, so a deployment must run `migrate` before it starts the processes, as the development file does.
 
-**The jobs** run at fixed intervals, set by `SETTLEMENT_INTERVAL` (5 s), `SWEEPER_INTERVAL` (30 s), `OUTBOX_INTERVAL` (5 s) and `RECONCILIATION_INTERVAL` (5 min), each between 100 ms and 1 h. A job that ends early ends the process with an error, so that the platform restarts it.
+**What a process refuses at its start.** Only `migrate` accepts `MIGRATE_DATABASE_URL`, the credential that owns the schema. Outside development, that is unless `BDROUTER_ENVIRONMENT` is `development`, Core also refuses
+
+- a secret that contains `dev-only-`, also inside a URL or percent-encoded. The check covers the secrets that Core itself reads, not those of PostgreSQL, Valkey and Bifrost;
+- `bdrouter serve`. It is the default command of the image, so a container without a command does not start there;
+- a `CONSOLE_BASE_URL` or `ADMIN_BASE_URL` without `https://`;
+- a `VALKEY_URL` without a user and a password;
+- a missing `TRUSTED_PROXIES`.
+
+Only the development Compose file sets the variable. An error names the variable and the rule, never the value. The tests are `TestAPartRefusesTheSecretsOfTheOthers` in `cmd/bdrouter`, and `TestDevelopmentSecretsAreRefusedOutsideDevelopment` and `TestSettingsForDevelopmentOnly` in `internal/platform/config`.
+
+**The jobs** run at fixed intervals between 100 ms and 1 h:
+
+| Variable | Default | Job |
+|---|---|---|
+| `SETTLEMENT_INTERVAL` | 5 s | Parked requests, lapsed leases, late evidence |
+| `SWEEPER_INTERVAL` | 30 s | Holds past their expiry |
+| `OUTBOX_INTERVAL` | 5 s | Outbox events |
+| `RECONCILIATION_INTERVAL` | 5 min | R1 and R2 over what is new; a full run once a day |
+| `AUDIT_EXPORT_INTERVAL` | 5 min | Export of the verified head of the audit chain to `AUDIT_HEAD_FILE` |
+| `AUDIT_VERIFY_INTERVAL` | 15 min | Verification of the new audit rows; of the whole chain after the start and once a day |
+| `CLEAN_UP_INTERVAL` | 15 min | Marks expired API keys and approval requests; deletes old sessions, email tokens, idempotency keys and security events. The audit log is never deleted. The periods are in [Security](./SECURITY.md), section 12.3 |
+
+Several workers may run side by side. A job that ends early ends the process with an error, so that the platform restarts it.
+
+**Other settings.** Every setting is an environment variable. `.env.example` lists them, except those that the Compose file writes itself (`BDROUTER_ENVIRONMENT`, `VALKEY_URL`, `AUDIT_HEAD_FILE`), and [Security](./SECURITY.md), section 10.3 says which process gets which secret. The numbers are working defaults, awaiting the owner.
+
+| Variables | Read by | Default |
+|---|---|---|
+| `DATABASE_URL`, `INTERNAL_LISTEN_ADDR`, `LOG_LEVEL` | Every long-running process | Required; `127.0.0.1:9090`; `info` |
+| `INFERENCE_LISTEN_ADDR`, `MANAGEMENT_LISTEN_ADDR`, `ADMIN_LISTEN_ADDR` | `edge`; `api`; `admin` | Ports 8080, 8081 and 8082 of `127.0.0.1`; the image listens on every address |
+| `VALKEY_URL`, `TRUSTED_PROXIES`, `MAX_REQUEST_BODY_BYTES` | `edge`, `api`, `admin` | Required; see above; 10 MiB. The Management and the Admin API take at most 64 KiB, a constant of the code |
+| `DEFAULT_ORG_REQUESTS_PER_MINUTE`, `DEFAULT_ORG_TOKENS_PER_MINUTE`, `DEFAULT_ORG_CONCURRENT_REQUESTS` | `edge` | 300; 1,000,000; 20. The limits of an organization in `org_limits` replace them |
+| `IP_AUTH_FAILURES_PER_MINUTE`, `MAX_MESSAGES_PER_REQUEST` | `edge` | 600; 2,048 |
+| `MAX_ACTIVE_API_KEYS_PER_ORG` | `api` | 100 |
+| `CUSTOMER_SESSION_IDLE_TIMEOUT`, `CUSTOMER_SESSION_LIFETIME` | `api` | 336 h; 720 h |
+| `STAFF_SESSION_IDLE_TIMEOUT`, `STAFF_SESSION_LIFETIME` | `admin` | 30 min; 12 h |
+| `CONSOLE_BASE_URL`, `MAIL_SMTP_ADDR`, `MAIL_FROM` | `api` | Required |
+| `ADMIN_BASE_URL` | `admin` | Required |
+| `GATEWAY_BASE_URL` | `edge`, `worker` | Required |
+| `GATEWAY_CANARY_PROVIDER` | `edge` | Required |
+
+`serve` reads all of them. `API_KEY_PEPPER`, `CUSTOMER_TOTP_KEY` and `STAFF_TOTP_KEY` have a version (`…_VERSION`) and, during a rotation, a predecessor (`…_PREVIOUS`). Settings that staff will change at run time are not variables but rows of `system_settings`.
 
 Every process exposes the internal endpoints `GET /healthz` (liveness), `GET /readyz` (readiness) and `GET /metrics`, none of which is routed publicly.
 
-The processes hold no durable state of their own. Durable state is in PostgreSQL; shared short-lived state (rate-limit counters, concurrency leases) will be in Valkey, which Core does not use yet; a small amount of approximate state (rejection counters, a fallback limiter) is held in process memory and is allowed to be lost.
+The processes hold no durable state of their own. Durable state is in PostgreSQL; shared short-lived state (rate-limit counters, concurrency leases, login throttles) is in Valkey. A small amount of approximate state is held in process memory and is allowed to be lost: the counts of wrong keys for each address, the changes of each user in a minute, the limiter that replaces Valkey, and emails that wait to be sent.
 
 ### 6.2 Packages
 
-All packages live under `apps/core/internal/`. The table gives each package and its responsibility. The dependency rule that matters most is in the last two rows: only the adapter package knows anything about Bifrost (ADR-04).
+All packages live under `apps/core/internal/`. The table gives each package and its responsibility. The dependency rule that matters most is in the last two rows: only the adapter package knows anything about Bifrost (ADR-04). `payments`, `byok` and `analytics` do not exist yet.
 
 | Package | Responsibility |
 |---|---|
-| `platform` | Shared technical foundations: configuration, the settings in `system_settings`, database access, Valkey access, logging, telemetry, cryptography helpers, HTTP helpers, the clock, id generation |
+| `platform` | Shared technical foundations: configuration, the settings in `system_settings`, database access, Valkey access, logging, cryptography helpers, the HTTP server, what the two session APIs share (cookies, sessions, CSRF, pages, problem details), the address of a client behind proxies, id generation |
+| `management` | The HTTP layer of the Management API: its route table, the session and membership checks, reading and writing. What a request does is decided by `identity` and `apikeys` |
+| `admin` | The HTTP layer of the Admin API: its route table, the session and permission checks, reading and writing |
 | `identity` | Customer users, sessions, optional multi-factor authentication, email tokens, organizations and memberships |
-| `staff` | Staff users, staff sessions, mandatory TOTP, the fixed roles |
-| `apikeys` | Creation, hashing, lookup, rotation and revocation of BDRouter API keys |
+| `staff` | Staff users, staff sessions, mandatory TOTP, the fixed roles and their permissions, the operator commands |
+| `backoffice` | What staff see and change of the data of customers. Its queries cross organizations |
+| `apikeys` | Creation, hashing, rotation and revocation of BDRouter API keys; the gate that checks a presented key, with its sealed cache |
 | `catalog` | Providers, provider models, public models, gateway profiles, routes and route probes |
 | `pricing` | Provider price versions, model price versions, exchange-rate versions and price calculation |
 | `wallet` | Wallets, reservations and the double-entry ledger |
@@ -561,22 +629,26 @@ All packages live under `apps/core/internal/`. The table gives each package and 
 | `payments` | The `payments.Provider` port, the manual top-up flow and (later) gateway adapters |
 | `byok` | Customer provider credentials (later phase) |
 | `inference` | The public inference handlers and the lifecycle orchestrator of section 8 |
-| `ratelimit` | Request, token and concurrency limits |
+| `ratelimit` | Request, token and concurrency limits, the limit of wrong keys for each address, the throttles of logins, the limit of changes for each user, and what replaces Valkey while it is away |
 | `analytics` | Usage rollups and usage queries |
 | `reconciliation` | Reconciliation runs and items, balance checkpoints and the outbox consumer |
 | `approvals` | Maker-checker approval requests |
-| `audit` | The append-only audit log |
-| `notify` | The `notify.Mailer` port and its adapters |
+| `audit` | The append-only, hash-chained audit log: writing, listing, verification and export of its head |
+| `securityevents` | Security signals that are no changes: refused logins and second factors, bursts of wrong API keys |
+| `idempotency` | `Idempotency-Key` for the POST requests of the two session APIs |
+| `retention` | The clean-up job. The steps belong to the packages that own the tables |
+| `notify` | The `notify.Mailer` port, its SMTP adapter and the queue in memory |
 | `aigateway` | The port: Core's own vocabulary for talking to an AI gateway |
 | `aigateway/bifrost` | The Bifrost adapter: the only package that may know Bifrost routes, headers, virtual keys or response extensions |
 
-The architecture check (`make arch-check`, package `internal/archcheck`) enforces the last two rows on the whole Core module, tests included:
+The architecture check (`make arch-check`, package `internal/archcheck`) enforces the last two rows, and since Phase 3 the place of `backoffice`, on the whole Core module, tests included:
 
 - **Text.** In `.go`, `.sql`, `.yaml`, `.yml` and `.json` files outside the adapter, these may not appear, comments included and in any letter case: `x-bf-`, `x-bifrost`, `sk-bf-`, `extra_fields` (also `ExtraFields`) and "virtual key". The word "bifrost" alone is allowed.
 - **Import of the adapter.** Allowed in the port package, in the adapter itself and in one wiring file, `cmd/bdrouter/gateway.go`. The wiring file is an exception to the wording of ADR-04: the adapter imports the port, so Go would refuse an import in the other direction as a cycle, and some file has to connect the two. The text rule still applies to that file.
 - **Import of Bifrost.** No file may import a module under `github.com/maximhq/`, not even the adapter (ADR-03).
+- **Import of `backoffice`.** Allowed in `internal/admin` and `cmd/bdrouter` only, because its queries are not limited to one organization.
 
-A deliberately wrong tree under `testdata/` proves in the same test that the check fails when it should.
+A deliberately wrong tree under `testdata/` proves in the same test that the check fails when it should. Two more rules are kept by review and not by the check: only `platform/valkey` imports the Valkey client, and only `platform/crypto` imports `golang.org/x/crypto`.
 
 ### 6.3 The AI gateway port
 
@@ -868,7 +940,7 @@ ADR-29 makes `deploy/bifrost/config.json` the single declaration of what the dat
 
 Changing a virtual-key value in the environment is **not** a rotation with an overlap, although BF-30 was read that way: the new value works at the restart and the old one is refused at once, whatever `client.vk_rotation_cooldown` says (CT-21). Two ways are proposed, for the owner to choose: Core and Bifrost receive the new value in the same change under drain mode; or the declaration refers to a second variable while the first stays set, and then both values work until the cooldown ends.
 
-`core-edge` and `core-worker` can reach the gateway network. `core-edge` holds the gateway profile key; `core-worker` will need it once it performs probes and drift checks, and a probe requested through the Admin API is queued for it. `core-api` and `core-admin` hold no gateway credential and have no route to Bifrost ([section 12.2](#122-networks)).
+`core-edge` and `core-worker` can reach the gateway network. `core-edge` holds the gateway profile key; `core-worker` refuses it today and will need it once it performs probes and drift checks; a probe requested through the Admin API will be queued for it. `core-api` and `core-admin` hold no gateway credential and have no route to Bifrost ([section 12.2](#122-networks)).
 
 ### 7.5 Restart and drain runbook
 
@@ -901,7 +973,7 @@ Bifrost offers much more than BDRouter uses. Each item below is left unused on p
 | Bifrost capability | Why it is not used | Fact and label |
 |---|---|---|
 | Budgets | US-dollar floating-point caps checked after the fact, no reservation, no BDT; concurrent requests overshoot | BF-32 [Verified (main; identifier present at tag)] |
-| Rate limits | Same mechanism and weaknesses as budgets; counters are in process memory. Core will limit tenants itself with Valkey (Phase 3). | BF-32 [Verified (main; identifier present at tag)] |
+| Rate limits | Same mechanism and weaknesses as budgets; counters are in process memory. Core limits tenants itself ([section 8.2](#82-the-ten-steps), step 3). | BF-32 [Verified (main; identifier present at tag)] |
 | Teams and customers in Bifrost governance | Customer identity is a Core concern (ADR-06) | BF-11 [Verified (main; identifier present at tag)] |
 | Request-level fallbacks and automatic provider selection | A request priced for one route must not be served by another (ADR-14) | BF-33 [Verified (main; identifier present at tag)]; BF-47 [Verified (main)] |
 | Bifrost's computed cost | Never returned to the caller; floating point; driven by a vendor price sheet. Kept as reconciliation evidence only. | BF-40 [Verified (main; identifier present at tag)] |
@@ -932,17 +1004,30 @@ Every request that is dispatched to the gateway ends in exactly one of three way
 
 ### 8.2 The ten steps
 
-**What is built.** Steps 4 to 9 for chat, streamed or not, and the parts of steps 1, 2 and 10 named below. Not built yet: the per-IP limiter, the use of client-IP headers and drain mode of step 1, the Valkey cache of step 2, all of step 3, the check of a model's capabilities in step 4, the maximum age of the exchange rate in step 5, and rollups and notices in step 10.
+**What is built.** Steps 1 to 10 for chat, streamed or not, except: drain mode in step 1, the check of a model's capabilities in step 4, the maximum age of the exchange rate in step 5, and rollups and notices in step 10. Embeddings are not built. The numbers of Phase 3 in this section are working defaults, awaiting the owner.
 
 **Step 1 — Ingress.** The reverse proxy terminates TLS. Core trusts client-IP headers only when they come from configured proxy addresses. Core assigns the `request_id` (UUID version 7), which is returned in the `x-request-id` response header. The body size limit is enforced. A cheap per-IP limiter that runs before authentication, and the checksum built into every API key, reject garbage before any lookup is made. If `system_settings.inference_drain` is on, the request is refused with HTTP 503 `service_unavailable` and a `retry-after` header.
 
-**Step 2 — Authenticate.** Core parses the key and looks it up by its `key_prefix`: first in the sealed Valkey cache (entries live at most 30 seconds and are invalidated on revocation), then in PostgreSQL on a miss. The secret is compared in constant time against its stored HMAC. Core checks the key's status, expiry, scope and IP allow-list, and the organization's status. A malformed, unknown, revoked or expired key gives HTTP 401 `invalid_api_key`; a missing scope or a client address outside the allow-list gives 403 `permission_denied`; a suspended organization gives 403 `account_suspended`; an organization that is blocked because its available balance is zero or negative gives 402 `insufficient_balance` (see [API specification](./API_SPECIFICATION.md), section 3.9.3). This is 402, not 401 or 403. The block is a cached flag that can only refuse early, never admit; the reserve statement of step 6 stays the authority. The early balance refusal applies only while the organization's wallet is `active`. When the wallet is frozen or closed, Core answers 403 `wallet_inactive` at this step instead: the cached entry carries the wallet status next to the balance flag and, like the flag, it can only refuse early, never admit. A frozen wallet with a negative balance, the normal state after a chargeback, is therefore answered with 403, not 402. The only exception lies within the cache bound: for at most 30 seconds after a freeze, a cached entry that still shows the wallet as active may answer 402 at this step, or let the request pass on to step 6, where the reserve statement refuses it with 403 `wallet_inactive`.
+*As built:* the limiter for each address counts only requests without a valid key, because many good requests of one address are the business of their keys. An IPv4 address or an IPv6 /64 may send 600 in a minute, and a /48 four times as many, in each process; then HTTP 429 `rate_limit_exceeded` follows without a lookup. A key that this process has accepted before passes all the same, so that somebody behind a shared address cannot shut out the others. `X-Forwarded-For` counts only as far as proxies of `TRUSTED_PROXIES` wrote it.
 
-*As built:* there is no cache. Every request reads the key and then the wallet from PostgreSQL, before Core reads the body. A wallet that is not active gives 403 `wallet_inactive` whatever its balance, and an available balance of zero or less gives 402. Everything that is wrong with a key gives 401 until Phase 3 adds the 403 answers: also a missing scope, a suspended organization, and a key that is limited to certain models or addresses, because Core cannot check these limits yet.
+**Step 2 — Authenticate.** Core parses the key and looks it up by its `key_prefix`: first in the sealed Valkey cache (entries live at most 30 seconds and are invalidated on revocation), then in PostgreSQL on a miss. The secret is compared in constant time against its stored HMAC. Core checks the key's status, expiry, scope and IP allow-list, and the organization's status. A malformed, unknown, revoked or expired key gives HTTP 401 `invalid_api_key`; a missing scope or a client address outside the allow-list gives 403 `permission_denied`; a suspended organization gives 403 `account_suspended`; an organization that is blocked because its available balance is zero or negative gives 402 `insufficient_balance` (see [API specification](./API_SPECIFICATION.md), section 3.9.3). This is 402, not 401 or 403. The block is a cached flag that can only refuse early, never admit; the reserve statement of step 6 stays the authority. The early balance refusal applies only while the organization's wallet is `active`. When the wallet is frozen or closed, Core answers 403 `wallet_inactive` at this step instead: the cached entry carries the wallet status next to the balance flag and, like the flag, it can only refuse early, never admit. A frozen wallet with a negative balance, the normal state after a chargeback, is therefore answered with 403, not 402. The only exception lies within the cache bound: after a freeze, a cached entry that still shows the wallet as active may answer 402 at this step for at most 2 seconds, or for at most 30 seconds let the request pass on to step 6, where the reserve statement refuses it with 403 `wallet_inactive`.
+
+*As built:* this step runs before Core reads the body, and all these answers exist.
+
+- **What is cached.** Only the entry of a key that was presented in full; an unknown prefix or a wrong secret is never cached. `edge` alone can write and read entries, and it alone has the sealing key. Core refuses an entry with a wrong seal (alert `cache_forged`) and one that is too old, whatever lifetime Valkey reports.
+- **How long it is believed.** 30 s from the read of the database, and 2 s when it refuses because of the organization or its wallet, so that a customer who just got credit does not wait. A 402 of this step names no amounts, because the entry may be old.
+- **Changes.** When a key is revoked, rotated or changed, `api` removes its entry after the commit. If that fails, the alert `not_invalidated` is raised and the old entry works for up to 30 s. A suspended organization, a frozen wallet and new limits are not announced to the cache: they reach `edge` within 30 s, or at once while Valkey is away. The tests are `TestARevokedKeyStopsAtOnce` and `TestARevokedKeyStopsWithinTheLifetimeOfTheCache` in `cmd/bdrouter`.
 
 **Step 3 — Rate limit and concurrency.** Atomic scripts in Valkey enforce requests per minute per key, requests per minute per organization, concurrent requests per organization (as leases), and tokens per minute on estimated tokens. If Valkey is down, a conservative in-process limiter takes over; the safety of money never depends on Valkey. A failure gives HTTP 429 with `retry-after`.
 
-**Step 4 — Validate and route.** The body is validated against the endpoint's allow-list (ADR-13). The `model` slug is resolved to a model, then to its single active route, then to a provider model and a gateway profile. Core checks the model's capabilities against the request and the key's model allow-list. A failure gives HTTP 400, 403 or 404, or 503 `model_unavailable` when the model exists but has no active route.
+*As built:* one script counts the request for the key and its organization and takes a slot of the organization, all or nothing, after step 2 and before the body is read. The tokens per minute need the parsed request, so a second script counts them between steps 5 and 6: input estimate plus output cap.
+
+- **Limits.** 300 requests and 1,000,000 tokens per minute and 20 requests at once for an organization without limits of its own; those of a key come on top. A window begins with its first request and lasts a minute. A refused request is not counted.
+- **Slots.** A slot is a lease of 60 s that Core renews every 20 s, so a process that crashed keeps none. It is given back when the request is closed and before its answer ends; when the customer has left, it stays taken until the call to the gateway has ended.
+- **Answers.** HTTP 429 `rate_limit_exceeded` or `concurrency_limit_exceeded`. The `x-ratelimit-*` headers are described in the [API specification](./API_SPECIFICATION.md), section 3.
+- **Without Valkey** see [section 9.2](#92-valkey).
+
+**Step 4 — Validate and route.** The body is validated against the endpoint's allow-list (ADR-13). The `model` slug is resolved to a model, then to its single active route, then to a provider model and a gateway profile. Core checks the model's capabilities against the request and the key's model allow-list. A failure gives HTTP 400, 403 or 404, or 503 `model_unavailable` when the model exists but has no active route. *As built:* the model allow-list of the key is checked before the catalog is read, so the answer does not tell whether another model exists. The numbers of messages, content parts, stop sequences and names in an object are limited while the body is decoded, so that a large body cannot take a multiple of its size in memory.
 
 **Step 5 — Price and bound.** Core loads the current price versions and exchange rate (cached by version id). If no valid price or rate exists, or the rate is too old, the request fails closed with HTTP 503 `pricing_unavailable`. Core then computes:
 
@@ -994,7 +1079,7 @@ The order follows the lock order used everywhere in Core: reservation, then wall
 
 ### 8.3 Happy path as a sequence
 
-The diagram shows a successful non-streaming chat completion. A stream differs only in step 8: chunks are relayed as they arrive, and the usage comes in a final chunk. The exchanges with Valkey, drain mode, rollups and notices are design; see the start of section 8.2.
+The diagram shows a successful non-streaming chat completion. A stream differs only in step 8: chunks are relayed as they arrive, and the usage comes in a final chunk. Drain mode, rollups and notices are design; see the start of section 8.2.
 
 ```mermaid
 sequenceDiagram
@@ -1010,7 +1095,7 @@ sequenceDiagram
 
   C->>P: POST /v1/chat/completions with Bearer API key
   P->>E: Forward over the private network
-  E->>E: Step 1 assign request_id, check drain mode, size and key checksum
+  E->>E: Step 1 assign request_id, check drain mode, size, address and key checksum
   E->>V: Step 2 look up key in the sealed cache
   V-->>E: Hit, or miss followed by a PostgreSQL lookup
   E->>V: Step 3 rate and concurrency checks
@@ -1018,6 +1103,8 @@ sequenceDiagram
   E->>D: Step 4 and 5 resolve model, route, price versions and exchange rate
   D-->>E: Route and pinned versions
   E->>E: Step 5 compute output cap, input upper bound and hold
+  E->>V: Step 3 count the estimated tokens per minute
+  V-->>E: Allowed
   E->>D: Step 6 one transaction inserts request and reservation and updates the wallet conditionally
   D-->>E: One wallet row updated, hold placed
   E->>B: Step 7 POST /v1/chat/completions with profile key and attempt_id
@@ -1061,9 +1148,9 @@ Three facts about Bifrost's timers matter here (BF-65 [Verified (tag)]): the def
 | Gateway retry budget and evidence grace | 5 min and 10 min, so a hold expires 20 min after admission | The same |
 | Deferred-settlement grace period | 10 min after the request was parked | The same |
 | Search for late evidence | 24 h after a hold expired | `internal/settlement` |
-| Core's shutdown | 7 min for requests in flight (1 min to read a body + the longest lease), then up to 31 s | `cmd/bdrouter` |
+| Core's shutdown | `edge` and `serve`: 7 min for requests in flight (1 min to read a body + the longest lease), then up to 31 s. `api` and `admin`: 90 s, then up to 31 s. `worker`: only the step its jobs are at | `cmd/bdrouter` |
 
-**What happens at a stop.** On SIGTERM a process turns its readiness off and takes no new connection. Requests in flight have 7 minutes to end, while the background jobs go on. A call that still runs then is closed by Core with the cause `core_shutdown` (row 12a of section 8.5), and its handler gets 15 s to store that. The internal endpoints close, and the jobs get 15 s to finish the step they are at. Without work in flight a stop takes about as long as those steps need, not the limits. The platform must wait longer than the sum, 7 min 31 s; the development file waits 7 min 45 s.
+**What happens at a stop.** On SIGTERM a process turns its readiness off and takes no new connection. Requests in flight have 7 minutes to end, while the background jobs go on. A call that still runs then is closed by Core with the cause `core_shutdown` (row 12a of section 8.5), and its handler gets 15 s to store that. The internal endpoints close, and the jobs get 15 s to finish the step they are at. Without work in flight a stop takes about as long as those steps need, not the limits. The platform must wait longer than the sum, 7 min 31 s; the development file waits 7 min 45 s. `api` and `admin` never wait for the gateway, so their sum is 2 min 1 s, and the development file waits 2 min 15 s; it waits 1 min for `worker`. `TestStopGracePeriods` in `tests/bifrostlint/` compares these periods with the constants in the code, except that of `worker`.
 
 **The number of calls decides, not `max_retries` alone.** After a refused key Bifrost tries another one *in addition to* `max_retries`, and each call has its own request timeout (CT-12, CT-26). The worst case is therefore:
 
@@ -1177,31 +1264,56 @@ The data model is specified in [Database schema](./DATABASE_SCHEMA.md). This sec
 | Database `bifrost` | Owned and migrated by Bifrost itself: its configuration store and log store. Core never connects to it. |
 | Clock | The database clock (`now()`) decides every expiry and every effective date |
 | Money | 64-bit integer micro-units with a currency code; prices as exact decimals (ADR-10) |
-| Immutability | Ledger and audit tables are append-only: the runtime role has no `UPDATE` or `DELETE` on them, and on the ledger a trigger blocks both as well. The audit log is hash-chained. Its chain head is exported periodically outside the database and a worker job verifies the chain against the exported heads; both are delivered in Phase 3 with the audit log. |
+| Immutability | Ledger and audit tables are append-only: the runtime role has no `UPDATE` or `DELETE` on them, and triggers block both as well. The database chains the audit rows by hash as they are inserted. A worker job computes the chain again, compares it with the heads that it exported before, and exports the new head outside the database, every 5 minutes by default. Today the outside is a file: whoever runs Core can rewrite it, and where a real copy goes is open (OD-11). Rows that were not exported yet have no witness. |
 | Partitioning | `inference_requests` and `usage_records` are range-partitioned by month on their UUID version 7 key. The migrations created the partitions up to December 2027; a `DEFAULT` partition exists as a safety net. A worker job that creates partitions ahead of time, and an alert when a row lands in the default one, are not built yet. Reservations, ledger and audit tables are not partitioned in v1. |
 | Backups | Required and encrypted; the mechanism depends on the hosting target (OD-11) |
 
 | Role | Used by | Privileges |
 |---|---|---|
 | `bdrouter_owner` | `bdrouter migrate` | Owns all objects in database `bdrouter`; runs migrations |
-| `bdrouter_app` | `edge`, `api`, `admin`, `worker` at run time | Reads and writes data; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; on `wallet_reservations` and `inference_requests` it may update only the columns that change, and delete nothing |
+| `bdrouter_app` | `edge`, `api`, `admin`, `worker` at run time, and the command `staff` | Reads and writes data; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; on `wallet_reservations` and `inference_requests` it may update only the columns that change, and delete nothing |
 | `bdrouter_ro` | Reporting and support | Read-only |
 | `bifrost` | The Bifrost container | Owns database `bifrost` only |
 
-There are no grants across the two databases.
+There are no grants across the two databases. The processes for customers and those for staff share `bdrouter_app`; ADR-19 describes this known gap and the recommendation.
 
 ### 9.2 Valkey
 
-Valkey is a performance component, not a store of record (ADR-18). The development environment runs it, but Core does not connect to it yet; the first use comes in Phase 3.
+Valkey is a performance component, not a store of record (ADR-18). Core uses it since Phase 3, through one client library (`github.com/valkey-io/valkey-go`) that only the package `platform/valkey` imports. Every change of more than one step is a script, so that it is atomic.
 
 | Used for | Not used for |
 |---|---|
 | Rate-limit counters (requests and tokens per minute) | Balances, holds or any amount |
 | Concurrency leases with an expiry refreshed by the owning request | Identity decisions without verification: cached authentication entries are sealed with a message authentication code and live at most 30 seconds |
 | The sealed authentication cache | Anything that must survive a restart |
-| Wake-up hints for the worker (ids only) | Bifrost's semantic cache: plain Valkey without a search module does not work for it (BF-59 [Verified (main; identifier present at tag)]) |
+| The throttles of logins, second factors, registrations and email requests | Email addresses and client addresses: the throttle keys hold keyed hashes |
+| Later: wake-up hints for the worker (ids only). The worker polls and does not use Valkey yet | Bifrost's semantic cache: plain Valkey without a search module does not work for it (BF-59 [Verified (main; identifier present at tag)]) |
 
-The eviction policy is `volatile-lru` and every key has a time to live. Each process connects with its own access-control user. If Valkey is lost, Core authenticates from PostgreSQL and limits with a conservative in-process limiter.
+**Users.** Each process connects with its own access-control user, which has single commands on its own keys. The default user is off. The rules are in `deploy/compose/valkey/users.acl`.
+
+| User | Keys | Rights beyond the commands of its scripts |
+|---|---|---|
+| `core-edge` | `bdr:rpm:*`, `bdr:tpm:*`, `bdr:lease:*`, `bdr:auth:*` | Reads and writes the authentication cache |
+| `core-api` | `bdr:throttle:customer:*`, `bdr:auth:*` | May remove entries of the authentication cache, and neither read nor write them |
+| `core-admin` | `bdr:throttle:staff:*` | None |
+| `core-serve` | All of these | The three together, for `bdrouter serve` in development |
+| `monitor` | None | `PING` and `INFO`, for the health check of the container |
+
+`TestTheValkeyUsersHaveTheLeastRights` and `TestEachProcessWorksWithItsValkeyUser` in `cmd/bdrouter` test the rules, and `make dev-check` tests them on the running server.
+
+**When Valkey is away** or gives no usable answer within 100 ms, a caller goes on without it, raises an alert, and leaves it alone for 1 s:
+
+| What | Without Valkey |
+|---|---|
+| Authentication | Reads PostgreSQL for each request, so every change to a key, an organization or a wallet counts at once |
+| Limits of requests, tokens and concurrency | Counted in each process, with half of each limit and at least 1. The gauge `bdrouter_ratelimit_degraded` is 1 |
+| Throttles of logins | Counted in each process, with half of the free attempts |
+| Removal of a changed key from the cache | Fails with the alert `not_invalidated`. The old entry ends with its age of 30 s, also when Valkey returns with it |
+| Money | No change: the statement of step 6 decides |
+
+Several processes without Valkey allow together more than one does. At the moment when Valkey goes away or comes back, one process can run up to 1.5 times the concurrency limit until the older requests end, because the slots of the process and those in Valkey do not know each other.
+
+The eviction policy is `volatile-lru` and every key has a time to live. When memory runs short, counters and slots can be evicted, and the limits are weaker for a while. The development server has a limit of 128 MB.
 
 ---
 
@@ -1210,15 +1322,15 @@ The eviction policy is `volatile-lru` and every key has a time to live. Each pro
 | Aspect | Design |
 |---|---|
 | Applications | `apps/web`: the customer console and the public marketplace catalog. `apps/admin`: the staff console. Both are Vue 3 + TypeScript applications built with Vite, in one pnpm workspace. |
-| Customer console (`apps/web`, signed in) | Sign-up and sign-in, API keys, wallet and transactions, manual top-up claims, usage, request history, account and notification settings; calls `/api/v1` with the session cookie. |
+| Customer console (`apps/web`, signed in) | Sign-up and sign-in, API keys, wallet and transactions, manual top-up claims, usage, request history, account and notification settings; calls `/api/v1` with the session cookie. **Not built:** the application is a placeholder page. The API for accounts, organizations and keys exists. |
 | Marketplace (`apps/web`, public) | Model list, model detail with capabilities and list prices, provider list; needs no session; reads only the cacheable `/catalog/*` endpoints. |
-| Staff console (`apps/admin`) | One area per Admin API group (staff, catalog and routes, prices and exchange rates, organizations and users, wallets, approvals, payments and top-up review, requests, reconciliation, audit log, settings and drain, gateway health); what a role sees follows the permission matrix, which is enforced by the API and not by the screens. |
-| Deployment | Each is a static build served by its own container (`web`, `admin`). The `admin` application is deployed separately and is not publicly routed by default. |
+| Staff console (`apps/admin`) | One area per Admin API group (staff, catalog and routes, prices and exchange rates, organizations and users, wallets, approvals, payments and top-up review, requests, reconciliation, audit log, settings and drain, gateway health); what a role sees follows the permission matrix, which is enforced by the API and not by the screens. **Built in Phase 3:** login with the setup of the second factor, own account, staff, organizations with their limits, users, wallets, requests, approvals and the audit log. The other areas come with their APIs. |
+| Deployment | Each is a static build served by its own container (`web`, `admin`). The `admin` application is deployed separately and is not publicly routed by default. No image serves the static build yet, and nothing sets its content security policy and other security headers: that comes with the web server (OD-11). |
 | API access | Both call Core only: `apps/web` calls the management API (`/api/v1`), `apps/admin` calls the admin API (`/admin/v1`). Neither talks to Bifrost, PostgreSQL or Valkey. |
-| Generated client | `packages/api-client` is a TypeScript client generated from Core's OpenAPI 3.1 documents (`management.yaml`, `admin.yaml`), so the frontends cannot drift from the API contract. A shared user-interface package is added only when both applications need the same components. |
-| Session model | Server-side sessions. The browser holds an opaque session cookie (`HttpOnly`, `Secure`, `SameSite`); the token is stored hashed on the server. State-changing requests carry a CSRF token header. No credential is kept in browser storage. |
+| Generated client | `packages/api-client` is a TypeScript client generated from Core's OpenAPI 3.1 documents (`management.yaml`, `admin.yaml`), so the frontends cannot drift from the API contract. The staff console uses it; `make api-client-check` fails when it differs from the documents. A shared user-interface package is added only when both applications need the same components. |
+| Session model | Server-side sessions. The browser holds an opaque session cookie (`HttpOnly`, `Secure`, `SameSite`); the token is stored hashed on the server. State-changing requests carry a CSRF token header, which the console keeps in memory and gets again from `GET /me` after a reload. No credential is kept in browser storage. |
 | Staff sessions | A separate cookie name, a separate listener, short sessions and mandatory TOTP (ADR-31) |
-| Origins | Configuration, not code (ADR-30). Recommended default: console and management API on one origin, routed by path, so no cross-origin resource sharing is needed; admin application and admin API together on a separate listener. Placeholders: `{CONSOLE_BASE_URL}`, `{MANAGEMENT_API_BASE_URL}`, `{ADMIN_BASE_URL}`, `{INFERENCE_BASE_URL}`. The development environment does not follow this default yet: the consoles and their APIs are on different ports, and Core sends no cross-origin headers. The placeholder pages call no API; see [section 16.2](#162-technical-questions-still-open). |
+| Origins | Configuration, not code (ADR-30). Recommended default: console and management API on one origin, routed by path, so no cross-origin resource sharing is needed; admin application and admin API together on a separate listener. Placeholders: `{CONSOLE_BASE_URL}`, `{MANAGEMENT_API_BASE_URL}`, `{ADMIN_BASE_URL}`, `{INFERENCE_BASE_URL}`. In development the staff console follows it: the Vite server on port 5174 passes `/admin/v1` on to `ADMIN_API_PROXY_TARGET` (by default port 8082 of the same machine, in Compose the service `core`), and the page always calls its own origin. `make dev-check` logs in this way. The customer console is still a placeholder that calls no API; see [section 16.2](#162-technical-questions-still-open). |
 | Public catalog | The catalog pages read unauthenticated, cacheable endpoints of the management API (`/catalog/models`, `/catalog/providers`) |
 | Secrets in the user interface | An API key is displayed once, at creation, and can never be retrieved again |
 | Scope of "marketplace" | v1 assumes a public catalog of models with prices, operated by BDRouter only. Anything beyond that is owner decision OD-09. |
@@ -1229,7 +1341,7 @@ The eviction policy is `volatile-lru` and every key has a time to live. Each pro
 
 ### 11.1 Proposed layout
 
-Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not. Phase 2 added the packages `settlement`, `reconciliation` and `platform/settings`, the migrations `0008` to `0011` and tests; it added no new part to the tree.
+Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not. Phase 2 added the packages `settlement`, `reconciliation` and `platform/settings`, the migrations `0008` to `0011` and tests; it added no new part to the tree. Phase 3 added the packages listed below, the migrations `0012` to `0016`, the staff console and `deploy/compose/valkey/`.
 
 ```text
 bdrouter/
@@ -1240,7 +1352,8 @@ bdrouter/
 ├── .golangci.yml  .gitleaks.toml
 ├── package.json  pnpm-workspace.yaml  pnpm-lock.yaml  eslint.config.js  tsconfig.base.json
 ├── docs/                     PRD, ARCHITECTURE, DATABASE_SCHEMA, API_SPECIFICATION,
-│                             BILLING_DESIGN, SECURITY, DEVELOPMENT_ROADMAP
+│                             BILLING_DESIGN, SECURITY, DEVELOPMENT_ROADMAP, and a report
+│                             for each phase
 ├── apps/
 │   ├── core/                 Go module
 │   │   ├── cmd/bdrouter/     main: edge | api | admin | worker | migrate | staff | serve
@@ -1256,7 +1369,7 @@ bdrouter/
 ├── deploy/
 │   ├── docker/               Dockerfiles (core, web, admin)
 │   ├── compose/              docker-compose.dev.yml, devseed.Dockerfile, postgres/ (init.sql,
-│   │                         pg_hba.conf)
+│   │                         pg_hba.conf), valkey/ (users.acl, start.sh)
 │   └── bifrost/              VERSION (tag and digest), config.json template (environment
 │                             references only), pinned copies of the pricing and
 │                             model-parameters datasheets
@@ -1274,10 +1387,11 @@ bdrouter/
 
 Notes on the layout:
 
-- **Packages.** `apps/core/internal/` holds `platform` (`config`, `database`, `health`, `httpserver`, `ids`, `logging`, `migrate`, `settings`), `aigateway` with its adapter, `apikeys`, `billing`, `catalog`, `inference`, `pricing`, `reconciliation`, `settlement`, `wallet`, and the helpers `archcheck` and `devseed`. The other packages of section 6.2 are created by the work package or phase that needs them.
+- **Packages.** `apps/core/internal/` holds `platform` (`clientip`, `config`, `crypto`, `database`, `health`, `httpserver`, `ids`, `logging`, `migrate`, `problem`, `settings`, `valkey`, `webapi`), `aigateway` with its adapter, `admin`, `apikeys`, `approvals`, `audit`, `backoffice`, `billing`, `catalog`, `idempotency`, `identity`, `inference`, `management`, `notify`, `pricing`, `ratelimit`, `reconciliation`, `retention`, `securityevents`, `settlement`, `staff`, `wallet`, and the helpers `archcheck` and `devseed`. The other packages of section 6.2 are created by the work package or phase that needs them.
 - **Go toolchain.** Go 1.27.5 is pinned in the `go.mod` of `apps/core` and of `tests`. Core does not import Bifrost, so Bifrost's own toolchain requirement does not apply to Core.
 - **Frontend workspace.** A pnpm workspace covers `apps/web`, `apps/admin` and `packages/api-client`.
 - **No dependency is installed in Phase 0.**
+- **Dependencies added in Phase 3.** In Core `github.com/valkey-io/valkey-go`, the client of the Valkey project, and `golang.org/x/crypto`, for Argon2id, which the standard library lacks. In the staff console `happy-dom`, for its tests only.
 - **`deploy/bifrost/VERSION`** records the pinned tag, the image repository and the image digest (`sha256:1d0a243b…`; in full under BF-04). The Compose file repeats the reference, and a unit test in `tests/bifrostlint/` fails when the two differ.
 - **Frontend images.** `web.Dockerfile` and `admin.Dockerfile` build the Vite development servers of section 12.1. An image that serves the static build of section 10 does not exist yet; its web server is chosen with the hosting target (OD-11).
 - **`.env.example`** holds only placeholder values that are visibly for development (prefixed `dev-only-`; the gateway profile key is `sk-bf-dev-only-…`, because Bifrost replaces a value without the `sk-bf-` prefix). No real secret is ever committed; the repository is public.
@@ -1315,34 +1429,36 @@ The development environment runs everything on one machine and needs nothing fro
 |---|---|---|---|---|---|---|
 | `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net`, `gw-db-net` | None; `docker compose exec` reaches it |
 | `postgres-init` | One-shot script that creates the databases `bdrouter` and `bifrost` and the four roles | `postgres` | Exits 0 | — | `db-net` | — |
-| `valkey` | Valkey, pinned | — | `PING` | `valkey-data` | `cache-net` | — |
+| `valkey` | Valkey, pinned; `start.sh` makes the users of `users.acl` | — | `PING` as the user `monitor` | `valkey-data` | `cache-net` | — |
 | `migrate` | Core image running `bdrouter migrate` | `postgres-init` | Exits 0 | — | `db-net` | — |
 | `mock-upstream` | Built from `tests/mock-upstream` | — | HTTP | — | `gw-net` | — |
 | `bifrost` | `maximhq/bifrost` v2.9.2, by digest | `postgres-init` | `/health` | `/app/data`; `config.json` and the datasheets mounted read-only | `gw-net`, `gw-db-net` | **None** |
-| `mailpit` | Mailpit, pinned | — | HTTP | — | `app-net` | Its web interface port |
-| `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz`, through `bdrouter healthcheck` | — | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
+| `mailpit` | Mailpit, pinned. Core sends every email to its port 1025 | — | HTTP | — | `app-net` | Its web interface port |
+| `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz`, through `bdrouter healthcheck` | `audit-heads`, for the exported heads of the audit chain | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
+| `core-edge`, `core-api`, `core-admin`, `core-worker` | The same image, one process each; only with the Compose profile `split` | — | As `core` | `core-worker`: `audit-heads` | [Section 12.2](#122-networks) | **None** |
+| `staff` | One-shot, only through `make staff`: one command of `bdrouter staff`. It has no TOTP keys, which `rotate-totp-keys` needs in addition | `migrate` | — | — | `db-net` | — |
 | `web` and `admin` | Vite development servers | `core` started, not necessarily ready | HTTP | Source mounts, read-only | `app-net` | Development ports |
-| `seed` | One-shot, only through `make seed`: creates a development organization and prints its API key | `migrate` | — | — | `db-net` | — |
+| `seed` | One-shot, only through `make seed`, which creates a development organization and prints its API key, or `make credit`, which gives fake credit to an organization that signed up | `migrate` | — | — | `db-net` | — |
 
-The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles. It also checks that a negative token count leaves the gateway running and that Docker starts it again after a crash.
+The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles. It also checks that a negative token count leaves the gateway running and that Docker starts it again after a crash, that each process of Core starts apart with its own secrets and refuses those of the others, which container holds which secret, and that a new audit row has its head exported.
 
-`bifrost` has `restart: on-failure`, because it is the only way to every model, and a stop grace period of 5 min 40 s; `core` has one of 7 min 45 s. The reasons are in sections 7.3 and 8.4, and a unit test in `tests/bifrostlint/` compares both periods with the constants in the code.
+`bifrost` has `restart: on-failure`, because it is the only way to every model, and a stop grace period of 5 min 40 s; `core` has one of 7 min 45 s. The reasons are in sections 7.3 and 8.4, and a unit test in `tests/bifrostlint/` compares the periods with the constants in the code.
 
 Start order follows from the "starts after" column: PostgreSQL, then the initialisation script, then migrations and Bifrost, then Core, then the frontends.
 
-The services that run Core's code (`migrate`, `core`, `seed`) have `BDROUTER_ENVIRONMENT=development`. Without it they refuse the placeholder secrets of `.env.example` ([section 6.1](#61-one-binary-several-processes)). No other file sets it.
+The services that run Core's code (`migrate`, `core`, those of the profile `split`, `staff`, `seed`) have `BDROUTER_ENVIRONMENT=development`. Without it they refuse the placeholder secrets of `.env.example` ([section 6.1](#61-one-binary-several-processes)). No other file sets it.
 
-In development one `core` service runs every listener and all background jobs through `bdrouter serve`. The separate containers `core-edge`, `core-api`, `core-admin` and `core-worker` are the names used when the processes are run apart, from staging onwards.
+In development one `core` service runs every listener and all background jobs through `bdrouter serve`. The separate containers `core-edge`, `core-api`, `core-admin` and `core-worker` are the names used when the processes are run apart, from staging onwards. The development file has them too, in the profile `split`, so that `make dev-check` can test the separation; `make dev-up` does not start them.
 
 ### 12.2 Networks
 
 | Network | Members | Purpose |
 |---|---|---|
-| `app-net` | Core, `web`, `admin`, `mailpit` | Frontends and development tools reach Core |
+| `app-net` | `core`; `core-edge`, `core-api` and `core-admin` when the processes run apart; `web`, `admin`, `mailpit` | Frontends and development tools reach Core, and Core reaches the mail catcher |
 | `gw-net` | `core` in development; `core-edge` and `core-worker` when the processes run apart; `bifrost`, `mock-upstream` | The only network on which Core reaches Bifrost |
-| `db-net` | Core, `postgres`, `postgres-init`, `migrate`, `seed` (development only) | Database access of Core |
+| `db-net` | Every process of Core, `postgres`, `postgres-init`, `migrate`, `staff`, `seed` (development only) | Database access of Core |
 | `gw-db-net` | `bifrost`, `postgres` | Database access of Bifrost. It is separate because Bifrost listens on all interfaces: on `db-net` every member could open its port. |
-| `cache-net` | Core, `valkey` | Valkey access |
+| `cache-net` | `core`; `core-edge`, `core-api` and `core-admin` when the processes run apart; `valkey` | Valkey access. `core-worker` is not a member, because it does not use Valkey |
 
 Network intent for every environment:
 
@@ -1352,7 +1468,7 @@ Network intent for every environment:
 
 **How development isolates the networks.** `gw-net`, `db-net`, `gw-db-net` and `cache-net` are Docker networks with `internal: true`, so their members have no route to the internet, and with the bridge option `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host has no address on them. The second setting is needed because a Linux host otherwise reaches a container by its IP address even when no port is published, and Bifrost would then be reachable from the host. It requires Docker Engine 28 or newer. Only `app-net` has a route to the host and the internet. Core is attached to it, so Core's own egress is not restricted in development.
 
-A service that is only on `db-net` has no route to Bifrost; `make dev-check` tests this. `core-api` and `core-admin` can therefore join `db-net` once they exist. This layout is tested in the development file only, where all of Core is one service; no file runs the processes apart yet.
+A service that is only on `db-net` has no route to Bifrost. `make dev-check` tests this, and starts the processes apart to test their networks: `core-api` and `core-admin` reach PostgreSQL and not Bifrost, and `core-worker` does not reach Valkey. This is tested in the development file only; no file for a deployment exists.
 
 ### 12.3 Process separation and credentials
 
@@ -1361,11 +1477,11 @@ When the processes are separated, each receives only the secrets it needs. The c
 | Process | Needs the gateway network | Bifrost admin credential | Profile virtual key |
 |---|---|---|---|
 | `core-edge` | Yes | No: it does not start with it | Yes: inference requests and the canary behind its readiness check |
-| `core-worker` | Yes | **Yes, and it is the only holder** | Not today. It will need it for probes (including those requested through the Admin API, which are queued for it) and drift checks |
+| `core-worker` | Yes | **Yes, and it is the only holder** | No: it does not start with it today. It will need it for probes (including those requested through the Admin API, which will be queued for it) and drift checks |
 | `core-api` | No | No | No |
-| `core-admin` | No | No | No: it queues probe requests for the worker |
+| `core-admin` | No | No | No: it will queue probe requests for the worker |
 
-`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. In development `bdrouter serve` holds both credentials in one process with the public API. Separating them is the reason to run `edge` and `worker` apart wherever customers can reach Core.
+`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. The other secrets are split in the same way ([section 6.1](#61-one-binary-several-processes)). One is not: all four use the same database role (ADR-19, known gap). In development `bdrouter serve` holds both credentials in one process with the public API. Separating them is the reason to run the processes apart wherever customers can reach Core, and `serve` refuses to start outside development.
 
 ### 12.4 Production topology
 
@@ -1379,6 +1495,9 @@ Whatever target is chosen must preserve these invariants:
 | The link between Core and Bifrost stays inside a private network segment | Bifrost serves plain HTTP (BF-50 [Verified (main; identifier present at tag)]), and the link carries the profile virtual key and, later, customer provider keys. How this is achieved is decided with the hosting target. |
 | TLS terminates at a reverse proxy in front of `core-edge` and `core-api` | No product is chosen for the proxy |
 | The admin listener is not routed by the public proxy by default | ADR-30, ADR-31 |
+| `TRUSTED_PROXIES` names the networks of the proxy, and the proxy writes `X-Forwarded-For` | Otherwise all callers share the address of the proxy and its limits |
+| `bdrouter migrate` has finished before a process of the same release starts | Readiness does not check the version of the schema |
+| The exported heads of the audit chain are kept where the operators of the database cannot change them | ADR-31; the place is open (OD-11) |
 | Bifrost's egress is limited to provider hosts and, if one is used, the datasheet mirror | Section 7.3 |
 | The Bifrost image comes from a registry BDRouter controls, by digest | ADR-26 |
 | PostgreSQL holds two databases with separate roles and encrypted backups | ADR-19 |
@@ -1401,7 +1520,7 @@ Every Core process exposes `GET /metrics` on an internal address, with these met
 
 | Metric | Labels | Processes |
 |---|---|---|
-| `bdrouter_http_requests_total` | `surface`, `route`, `method`, `status` | `edge`, `serve`. The internal endpoints are not counted |
+| `bdrouter_http_requests_total` | `surface`, `route`, `method`, `status` | `edge`, `api`, `admin`, `serve`. The internal endpoints are not counted |
 | `bdrouter_http_request_duration_seconds` | `surface`, `route` | The same |
 | `bdrouter_http_requests_in_flight` | `surface` | The same |
 | `bdrouter_inference_alerts_total` | `event` | `edge`, `serve` |
@@ -1411,6 +1530,19 @@ Every Core process exposes `GET /metrics` on an internal address, with these met
 | `bdrouter_reconciliation_alerts_total` | `event` | The same |
 | `bdrouter_reconciliation_open_items` | `severity` | The same |
 | `bdrouter_outbox_pending`, `bdrouter_outbox_oldest_seconds` | — | The same |
+| `bdrouter_apikeys_cache_total` | `result`: `hit`, `miss`, `rejected`, `unavailable` | `edge`, `serve` |
+| `bdrouter_apikeys_alerts_total` | `event` | The same |
+| `bdrouter_apikeys_invalidation_alerts_total` | `event` | `api`, `serve` |
+| `bdrouter_ratelimit_refused_total` | `limit`: `address`, `requests`, `tokens`, `concurrency` | `edge`, `serve` |
+| `bdrouter_ratelimit_degraded` | None. The value is 1 while the limits are kept in the process | The same |
+| `bdrouter_ratelimit_alerts_total` | `event` | The same |
+| `bdrouter_throttle_alerts_total` | `surface` (`customer`, `staff`), `event` | `api`, `admin`, `serve` |
+| `bdrouter_security_events_total` | `kind`, `actor_type`. Events stored inside the transaction of a change are not counted | `edge`, `api`, `admin`, `serve` |
+| `bdrouter_security_alerts_total` | `event` | The same |
+| `bdrouter_staff_alerts_total` | `event` | `admin`, `serve` |
+| `bdrouter_notify_alerts_total` | `event` | `api`, `serve` |
+| `bdrouter_audit_alerts_total` | `event` | `worker`, `serve` |
+| `bdrouter_retention_rows_total`, `bdrouter_retention_alerts_total` | `step`; `event` | The same |
 
 The families below are the proposal for v1. What the table above does not contain is not built.
 
@@ -1440,7 +1572,7 @@ Core creates a trace for each request and generates the `traceparent` header it 
 | Endpoint | Meaning |
 |---|---|
 | `GET /healthz` | The process is alive |
-| `GET /readyz` | The process can do its job. For the inference path this includes PostgreSQL, gateway liveness and a passing authenticated canary for every gateway profile, because Bifrost can boot healthy while a misdeclared virtual key makes every request fail (BF-30 [Verified (tag)]). The canary is repeated by the polls themselves (section 7.2). Core is also not ready while Bifrost reports a store as away, although chat still works then (BF-75). This is the check of `edge` and `serve`; `worker` checks PostgreSQL only, because its work can wait for the gateway. A process that is stopping answers 503. |
+| `GET /readyz` | The process can do its job. For the inference path this includes PostgreSQL, gateway liveness and a passing authenticated canary for every gateway profile, because Bifrost can boot healthy while a misdeclared virtual key makes every request fail (BF-30 [Verified (tag)]). The canary is repeated by the polls themselves (section 7.2). Core is also not ready while Bifrost reports a store as away, although chat still works then (BF-75). This is the check of `edge` and `serve`; `worker` checks PostgreSQL only, because its work can wait for the gateway, and so do `api` and `admin`, which have no way to it. Valkey is part of no check. A process that is stopping answers 503. |
 | `GET /metrics` | Metrics in a scrape format |
 
 None of these is routed publicly. The admin API will additionally expose a "gateway health" view: canaries, drift-check results and the dropped-log counter.
@@ -1462,7 +1594,7 @@ Bifrost's logs are written asynchronously in batches and can be dropped (BF-45 [
 
 ### 13.7 Conditions that raise an alert
 
-Today an alert is one structured error line, `inference alert`, `settlement alert` or `reconciliation alert`, with the name of the event, ids, counts and amounts, and an increment of the counter with the label `event`. Nothing evaluates or delivers it yet. The third column names the event; "Not built" means that no code raises it.
+Today an alert is one structured error line, such as `inference alert` or `audit alert`, with the name of the event, ids, counts and amounts, and an increment of the counter with the label `event`. Nothing evaluates or delivers it yet. The third column names the event; "Not built" means that no code raises it.
 
 | Condition | Source | Event today |
 |---|---|---|
@@ -1481,7 +1613,15 @@ Today an alert is one structured error line, `inference alert`, `settlement aler
 | Rows land in a `DEFAULT` partition | Section 9.1 | Not built |
 | A wallet balance goes negative | Section 8.5, row 16 | `overage` when a charge causes it; no check of its own |
 | A reservation stays held past its expiry without a live lease | Invariant I5 | `item_opened` for the item `hold_overdue` |
-| Verification of the audit chain against an exported head fails | Section 9.1; [Security](./SECURITY.md) | Not built |
+| Verification of the audit chain, or its comparison with the exported heads, fails | Section 9.1; [Security](./SECURITY.md) | `chain_broken`, `chain_gap`, `head_mismatch`; `verify_failed` when it could not run |
+| The heads of the audit chain are not exported in time, or the copy lacks one | The same | `export_stale`, `head_store_incomplete`, `export_failed` |
+| Valkey is away, or an entry of the authentication cache was not written by Core | Section 9.2 | `valkey_unavailable` from the limiter and the throttles, `cache_unavailable`, `cache_forged` |
+| A changed key could not be removed from the authentication cache | Section 8.2, step 2 | `not_invalidated` |
+| A staff account was made, enabled, disabled or given another role in the Admin API | ADR-31 | `access_changed`. The operator command writes an audit row and raises no alert |
+| Wrong second factors of a staff user | [Security](./SECURITY.md) | `staff_mfa_failures`, `codes_failed`, `codes_locked` |
+| A security event could not be stored | [Security](./SECURITY.md) | `event_not_stored` |
+| An email could not be sent, or the queue is full | ADR-32 | `send_failed`, `queue_full` |
+| A step of the clean-up failed | Section 6.1 | `step_failed` |
 | Reported output is above the cap | Section 8.5, row 9a | `output_above_cap`; `usage_above_cap` from the worker |
 | Core ended a call itself | Section 8.5, rows 12 and 12a | `backstop_timeout`, `core_idle_timeout`, `core_shutdown` |
 | The gateway cannot be reached, or fails by itself | Section 8.5, row 2 | `gateway_unreachable`, `gateway_fault` |
@@ -1510,9 +1650,11 @@ How alerts are delivered (channel, on-call arrangement) depends on the hosting a
 | Bifrost (crash) | In-flight requests break; evidence for them may never be written | The affected requests follow the failure branches of section 8.5, mostly row 2a: a gateway fault is never charged from an estimate, so where no usage was reported the hold is released or expires and a reconciliation item records any absorbed cost. CT-13 measured the loss: every in-flight request, and the log rows since the last batch, up to about 5 s, which no counter shows. The configuration persists. Docker restarts the process in development. The one crash that a provider is known to cause (BF-77) is prevented by the template. |
 | AI provider | The models routed to it fail | Provider errors release the hold. With one route per model in v1 (ADR-14) the model is unavailable until the provider recovers or staff change the route. |
 | PostgreSQL | No hold can be placed | Core fails closed: no reservation means no dispatch. A request already dispatched completes; its settlement is retried in process and then recovered by the worker from gateway evidence. Bifrost itself goes on answering inference without its database, but its log rows are lost and its `/health` turns to 503, at once when PostgreSQL is stopped and after about 10 s when it hangs. It recovers without a restart (BF-75). |
-| Valkey | Nothing today, because Core does not use it yet. Later, rate limiting and the authentication cache degrade | Core authenticates from PostgreSQL and uses a conservative in-process limiter. No money is at risk (ADR-18). |
+| Valkey | Limits, throttles and the authentication cache degrade | Core authenticates from PostgreSQL and counts in each process, with half of each limit ([section 9.2](#92-valkey)). No money is at risk (ADR-18). `TestWithoutValkey` in `tests/e2e` stops and pauses it. |
 | `core-edge` (crash) | Requests it was serving break | Their holds stay held until the lease lapses; the worker then settles them from evidence, or the sweeper expires them (section 8.5, row 13). `TestFaults` in `tests/e2e` kills Core at each step of a request. |
-| `core-worker` (down) | Deferred settlements, lapsed-lease recovery, late captures, sweeps, rollups, notices, probes, drift checks and reconciliation pause | Inline settlement continues, so normal requests are unaffected. Holds awaiting deferred settlement stay held, which temporarily lowers those customers' available balance. Work resumes when the worker returns; nothing is lost because the queue is in PostgreSQL. |
+| `core-api` or `core-admin` (down) | Customers cannot manage accounts and keys, or staff cannot work | Inference goes on. Emails that waited in `core-api` are lost, and customers ask for new ones. |
+| Mail server | No verification, reset or notice arrives | A message is tried 3 times and then dropped with the alert `send_failed`. The requests that caused it succeed. |
+| `core-worker` (down) | Deferred settlements, lapsed-lease recovery, late captures, sweeps, rollups, notices, probes, drift checks, reconciliation, the export and verification of the audit chain and the clean-up pause | Inline settlement continues, so normal requests are unaffected. Holds awaiting deferred settlement stay held, which temporarily lowers those customers' available balance. Work resumes when the worker returns; nothing is lost because the queue is in PostgreSQL. |
 | Reverse proxy | Everything public is unreachable | Depends on the hosting target (OD-11); not designed |
 | Vendor datasheet host | None in steady state, if the datasheets are pinned to BDRouter-held copies | Without pinned copies, a first boot with an empty database fails when either datasheet is unreachable (BF-72 [Verified (main; identifier present at tag)]; confirmed by CT-01). A later start with both unreachable is healthy. |
 | Bifrost log pipeline (rows dropped) | Evidence is missing for some requests | The dropped-log counter rises, the reconciliation run is marked `evidence_incomplete`, and missing evidence is never taken for missing usage |
@@ -1538,7 +1680,7 @@ The vendor-documented multi-node mode that uses file-only configuration is not a
 
 | Tier | v1 | Path when load grows |
 |---|---|---|
-| `core-edge`, `core-api` | Processes hold no durable state, so more than one can run behind the proxy | Add instances. Limits and concurrency leases will be shared through Valkey. |
+| `core-edge`, `core-api` | Processes hold no durable state, so more than one can run behind the proxy | Add instances. Limits, concurrency leases and login throttles are shared through Valkey. The limit of wrong keys for each address and that of changes for each user count in each process, so more instances allow more. |
 | `core-worker` | Jobs claim rows with `FOR UPDATE SKIP LOCKED` | Add workers; they do not collide |
 | PostgreSQL | One server | High-volume tables are already partitioned by month. Replication and failover depend on the hosting target and are not designed. |
 | Valkey | One instance | Not a store of record, so it can be replaced or resized without data migration |
@@ -1582,7 +1724,10 @@ Financial risks and security risks have their own registers in [Billing design](
 | 23 | Fragments of customer content reach Bifrost's log table: upstream error texts and function names (CT-22) | ADR-25 cannot be claimed without a limit | Proposed: exceptions named in the privacy statement, short retention, access to database `bifrost` restricted |
 | 24 | Bifrost changes parameters without a report: a cap below 16, and the sampling parameters of OpenAI reasoning models (BF-63) | A hold could be too small; a customer's setting would be ignored silently | Minimum cap of 16 in Core (working default, awaiting the owner); proposed: the catalog marks such models and Core refuses these parameters with 400 `unsupported_parameter` |
 | 25 | More than one key per provider breaks the timeout hierarchy (section 8.4) | Core's backstop would fire before Bifrost has finished | One key per provider in the template (working default, awaiting the owner); rule 8 of the lint refuses a file that breaks the formula |
-| 26 | The limits of Phase 2 (90 s idle, 30 s and 4 MiB for a slow customer, 1,000 requests and 1,000 waiting per provider) are working values | Under real load they can refuse, disconnect or queue too early or too late. No limit on parallel requests of one customer exists before Phase 3. | Load test (CT-15) at the target scale (OD-15); limits of step 3 |
+| 26 | The limits of Phase 2 (90 s idle, 30 s and 4 MiB for a slow customer, 1,000 requests and 1,000 waiting per provider) and those of Phase 3 (step 3 of section 8.2, section 6.1) are working values | Under real load they can refuse, disconnect or queue too early or too late | Load test (CT-15) at the target scale (OD-15); the limits of one organization can be changed through an approval |
+| 27 | Customer and staff processes share the database role `bdrouter_app` | A flaw in the customer surface that gives access to SQL reaches the staff tables | Known gap (ADR-19). Recommended: a separate role before the first real staff account |
+| 28 | The exported heads of the audit chain are a file next to Core | Whoever runs Core and owns the database can rewrite both | Development only; the place of a real copy is part of OD-11 |
+| 29 | One slow command to Valkey (more than 100 ms) makes a process count for itself for about a second, with half of each limit | Short refusals of a customer near the limit | Gauge and alert; the numbers are working defaults |
 
 ---
 
@@ -1602,12 +1747,12 @@ The full list of owner decisions, OD-01 to OD-17, is in the [PRD](./PRD.md). Non
 | OD-08 | Whether to offer BYOK, and the fee model | ADR-23; the second Bifrost instance | None; designed as a later phase |
 | OD-09 | What "marketplace" means beyond a public model catalog | Scope of `apps/web` and the catalog | v1 assumes a public catalog operated by BDRouter only |
 | OD-10 | Licence for this public repository, and whether the code stays public | Section 11.2; secrets and CI rules for a public repository | No specific licence. Decide before or during Phase 1: the repository is already public, and code published without a licence is "all rights reserved" by default. Does not block Phase 1 work |
-| OD-11 | Hosting target, region and deployment model | Section 12.4; backups, high availability, alert delivery | None; a single-host Compose staging environment is the first milestone that needs it |
-| OD-12 | Transactional email provider and sender domain | ADR-32 | None; development uses a local mail catcher |
+| OD-11 | Hosting target, region and deployment model | Section 12.4; backups, high availability, alert delivery, the place of the exported audit heads, the web server of the consoles | None; a single-host Compose staging environment is the first milestone that needs it |
+| OD-12 | Transactional email provider and sender domain | ADR-32. The adapter has no TLS and no login until a provider is chosen | None; development uses a local mail catcher |
 | OD-13 | Provider procurement: how provider accounts are funded in US dollars from Bangladesh and by which legal entity; each provider's terms on resale and supported regions | Without provider accounts no model can be verified (CT-17) or listed | None; to be confirmed with the bank and legal advisers |
-| OD-15 | Target scale: requests per second and number of tenants | Sizing and the load test CT-15 | None |
+| OD-15 | Target scale: requests per second and number of tenants | Sizing, the load test CT-15 and the default limits of step 3 | None. Phase 3 built working defaults |
 | OD-16 | Use of the Bifrost name in marketing | The Apache-2.0 licence grants no trademark rights (BF-02 [Verified (main; identifier present at tag)]) | None; not legal advice |
-| OD-17 | Staffing for maker-checker | ADR-31; single-operator mode is a temporary exception | At least two staff members for financial approvals |
+| OD-17 | Staffing for maker-checker | ADR-31; single-operator mode is a temporary exception. Phase 3 built it with working defaults: a cap of 0 and 7 days for changed accounts | At least two staff members for financial approvals |
 
 ### 16.2 Technical questions still open
 
@@ -1620,13 +1765,15 @@ These are design points this document leaves open. They are settled by the detai
 5. **Dispositions that await the owner.** Ten gate tests fail. Appendix B.4 lists the consequence of each; those marked "proposed" are the owner's to decide. Where the code or the template already follows one, it is a working default that can be reversed. CT-15, CT-16 and CT-17 are dispositioned in the phase that runs them.
 6. **Labels for unregistered configuration keys.** Several settings in section 7.3 are marked "profile key": their existence was read at the tag, but their behaviour has no entry in the fact register. The contract tests observed the behaviour of some of them (`disable_content_logging`, the two per-request overrides, `disable_store`, `vk_rotation_cooldown`); for the others, `log_retention_days` among them, only the existence is known.
 7. **The pinned image digest: recorded.** It is in `deploy/bifrost/VERSION` and under BF-04. What remains open is the mirror: the owner confirms its location, then the image is copied with its digest unchanged.
-8. **The route from `db-net` to Bifrost: closed in Phase 2.** Bifrost has its own database network, `gw-db-net` (section 12.2). Open is the same layout for a deployment in which the processes run apart; no file for one exists.
+8. **The route from `db-net` to Bifrost: closed in Phase 2.** Bifrost has its own database network, `gw-db-net` (section 12.2). The Compose profile `split` tests the same layout with the processes apart (Phase 3). Open is a file for a deployment.
 9. **The full datasheets.** The pinned copies are a five-model sample (section 7.3). The full files must be obtained, reviewed and pinned before a real model is configured.
 10. **Bifrost's model-list refresh.** Whether `framework.pricing.live_models_sync_interval` keeps its default or is set to `0` is decided before the first built-in provider is declared (section 7.3). The fetch at start stays in either case.
-11. **How the consoles reach their APIs in development.** The consoles run on ports 5173 and 5174 and the APIs on 8081 and 8082, which are different origins, and Core sends no cross-origin headers. In `.env.example`, `ADMIN_BASE_URL` names the console's port, where no admin API answers, although the staff console uses that setting as its API address. To be settled before a console makes its first API call; ADR-30 recommends one origin per console and its API.
+11. **How the consoles reach their APIs in development: settled for the staff console in Phase 3.** The Vite server passes `/admin/v1` on, so the page and the API have one origin (section 10). Open is the customer console: its placeholder calls nothing, and `MANAGEMENT_API_BASE_URL` names another port than the page. Proposed: the same proxy, before the console makes its first API call.
 12. **Settings of Bifrost that the contract tests raised.** The template switches the telemetry plugin off (BF-77) and `drop_excess_requests` on, with 1,000 concurrent and 1,000 waiting requests per provider (BF-74). Both are working defaults, awaiting the owner, and each is reversed in `config.json` and in the lint. The numbers need a load test.
 13. **A customer cap below 16.** Raise it to 16, as Core does (working default, awaiting the owner), or refuse it with HTTP 400 (ADR-08).
 14. **How a profile key is changed.** In both processes together under drain mode, or with a second variable and an overlap (section 7.4). For the owner to decide.
+15. **A database role for the staff surface.** All processes share `bdrouter_app` (ADR-19). Recommended before the first real staff account; for the owner to decide when.
+16. **The numbers of Phase 3.** Limits, lifetimes, waits and the 7 days of ADR-31 are working defaults, awaiting the owner. None comes from a load test, because the target scale is open (OD-15).
 
 ---
 

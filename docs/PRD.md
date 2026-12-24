@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | Phases 1 and 2 are built and await the owner's review |
-| **Date** | 2026-12-20; notes on Phases 1 and 2 added 2026-12-24 |
+| **Phase** | Phases 1 to 3 are built and await the owner's review |
+| **Date** | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24 |
 | **Related** | [ARCHITECTURE.md](./ARCHITECTURE.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [API_SPECIFICATION.md](./API_SPECIFICATION.md) · [BILLING_DESIGN.md](./BILLING_DESIGN.md) · [SECURITY.md](./SECURITY.md) · [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,12 +16,13 @@ list of owner decisions (OD-01 to OD-17) that every other document refers to. It
 system is built: the design lives in the six sibling documents linked above, and this document summarises
 and links to them instead of repeating them.
 
-BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 and 2 are built: the repository
-holds a development environment, continuous-integration workflows, contract tests of the gateway, placeholder web
-applications and a backend that bills chat requests, with and without streaming, against a mock provider, and settles them
-after crashes and outages too. The rules on who pays in which case are working defaults (OD-02, OD-03). Nothing can be
-used by a customer, and the owner has not reviewed the two phases yet; the state is in
-[PHASE2_REPORT.md](./PHASE2_REPORT.md). There is no licence file, no production server, no domain, no
+BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 to 3 are built: the repository
+holds a development environment, continuous-integration workflows, contract tests of the gateway and a backend that bills
+chat requests, with and without streaming, against a mock provider, and settles them after crashes and outages too. Since
+Phase 3 it has customer accounts, API keys, limits, staff accounts with approvals and an audit log, and a first staff
+console. The customer console is still a placeholder. The rules on who pays in which case (OD-02, OD-03) and every number
+of Phase 3 are working defaults. Nothing is deployed, so no customer can use it, and the owner has not reviewed the
+three phases yet; the state is in [PHASE3_REPORT.md](./PHASE3_REPORT.md). There is no licence file, no production server, no domain, no
 hosting environment, no payment gateway, no merchant account, no AI provider account and no email provider.
 Nothing in this document assumes that any of them exists.
 
@@ -256,8 +257,8 @@ The detailed parameter lists, error codes and endpoint tables are in
 
 ### 5.3 Roadmap phases referenced by the requirements
 
-Phases are ordered by risk and dependency. There are no dates. Phases 1 and 2 are built and await the owner's review;
-their state is in sections 4 and 5.1 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
+Phases are ordered by risk and dependency. There are no dates. Phases 1 to 3 are built and await the owner's review;
+their state is in sections 4, 5.1 and 5.2 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Phase | Name | What it delivers, in product terms |
 |---|---|---|
@@ -305,7 +306,7 @@ product has three API surfaces with different contracts). Security detail is in
 | FR-AUTH-08 | A user must be able to view their own profile and view and edit their organization's profile (name, billing email, country) and notification settings. | v1 | 3 |
 | FR-AUTH-09 | v1 must support personal organizations only. The membership model exists in the data model, but creating further organizations, managing members and sending invitations are not available. | v1 | 3 |
 | FR-AUTH-10 | An organization has a status (active, suspended or closed) and a user has a status (active, suspended or deleted). A suspended organization's inference requests must be refused with HTTP 403 `account_suspended`. | v1 | 3 |
-| FR-AUTH-11 | All customer email (verification, password reset, low-balance notice) must go through a mail port with a development adapter. No email provider or sender domain is chosen (OD-12). | v1 | 3 |
+| FR-AUTH-11 | All customer email (verification, password reset, low-balance notice) must go through a mail port with a development adapter. No email provider or sender domain is chosen (OD-12). | v1 | 3, 5 (low-balance notice) |
 | FR-AUTH-12 | Team organizations: creating organizations, members with the roles admin, developer, billing and viewer, and invitations. | Later | Later, unscheduled |
 | FR-AUTH-13 | Sign-up or verification by SMS or phone number. Not in v1 unless the owner decides so (OD-12). | Later | Later, unscheduled |
 | FR-AUTH-14 | v1 has no self-service endpoint for changing the email address or for deleting an account. Account deletion is a staff-run procedure, described in [SECURITY.md](./SECURITY.md) (section 12.6): pseudonymise the user, close the organization once its wallet is settled according to the refund policy (OD-06), and keep the financial records. The procedure must be available from Phase 5, before any private beta. Whether it is sufficient is part of the legal review (OD-14). | v1 | 5 |
@@ -334,7 +335,7 @@ the pattern.
 | FR-KEY-05 | On every inference request the system must check the key's checksum, status, expiry, scope and IP allow-list and the organization's status, comparing secrets in constant time. A failure returns HTTP 401 `invalid_api_key` or HTTP 403. An organization with an active wallet whose available balance is zero or negative is refused by this same check with HTTP 402 `insufficient_balance`; the balance flag it uses is cached and can only refuse early, never admit (the atomic hold of FR-RES-02 stays the authority). | v1 | 3 |
 | FR-KEY-06 | Revoking a key must take effect quickly: the authentication cache is invalidated on revocation and no cache entry lives longer than 30 seconds. | v1 | 3 |
 | FR-KEY-07 | Rate and concurrency limits must be enforced per key (requests per minute), per organization (requests per minute, concurrent requests) and on estimated tokens per minute. A refusal returns HTTP 429 with `retry-after`; responses carry rate-limit headers. | v1 | 3 |
-| FR-KEY-08 | Responses that contain a secret (API key creation, API key rotation, TOTP enrolment, recovery-code generation, and later BYOK credential creation) must never be stored for idempotent replay: a repeated call with the same `Idempotency-Key` returns HTTP 409 `idempotency_replay` with the identifier of the resource and without the secret. | v1 | 3 |
+| FR-KEY-08 | Responses that contain a secret (API key creation, API key rotation, TOTP enrolment, recovery-code generation, creation of a staff user, and later BYOK credential creation) must never be stored for idempotent replay: a repeated call with the same `Idempotency-Key` returns HTTP 409 `idempotency_replay` with the identifier of the resource and without the secret. | v1 | 3 |
 | FR-KEY-09 | A BDRouter key must never begin with `sk-bf-`, the prefix of the gateway's own virtual keys *(Verified (tag))*, so that it can never be mistaken for a gateway credential. | v1 | 3 |
 | FR-KEY-10 | Per-key spend limits. | Later | Later, unscheduled |
 
@@ -606,7 +607,7 @@ write is audited.
 | FR-ADM-02 | Every staff user must use TOTP; a staff session without a completed second factor has no access. | v1 | 3 |
 | FR-ADM-03 | The first staff user must be created with an operator command (`bdrouter staff create`), not through a public sign-up. Only the owner role can manage staff users and their roles afterwards. | v1 | 3 |
 | FR-ADM-04 | Staff roles are fixed: owner, finance, support, catalog and readonly, with a fixed permission matrix. | v1 | 3 |
-| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change and organization limit change. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 |
+| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change and organization limit change. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 (the mechanism and organization limit changes), 4 (prices, exchange rates), 5 (manual top-up), 6 (the others) |
 | FR-ADM-06 | Single-operator mode: while exactly one active staff user exists, that user may approve their own request, under a per-day amount cap, and every such approval appears in a daily review list. This is a temporary exception (OD-17). It never applies to a price or exchange-rate change beyond the configured percentage (FR-PRICE-07). | v1 | 3 |
 | FR-ADM-07 | Every staff write and every security-relevant customer action must be recorded in an append-only, hash-chained audit log with actor, action, target, and the redacted state before and after. The chain head is exported periodically outside the database. A scheduled job verifies the chain against the exported heads and raises an alert on a mismatch. Export and verification are delivered in Phase 3, with the audit log. | v1 | 3 |
 | FR-ADM-08 | Staff must be able to view organizations and users, suspend an organization, disable a user and change an organization's limits, according to their role. | v1 | 3 |
@@ -949,7 +950,7 @@ basis for one yet; targets are set after the private beta produces a baseline an
 ### 10.1 What does not exist today
 
 Nothing in the following list exists. No requirement in this document may be read as assuming otherwise, and
-Phases 1 and 2 were built without it.
+Phases 1 to 3 were built without it.
 
 | Does not exist | Consequence for the plan | Decision |
 |---|---|---|
@@ -965,8 +966,8 @@ Phases 1 and 2 were built without it.
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
 
 Phase 1 took one entry off this list: the first application code with its configuration, `.gitignore` and README. It is not
-a usable service, also after Phase 2. The continuous-integration workflows exist too and have passed on GitHub for
-the pull request with Phases 1 and 2; `ci.yml` has not run on `main` yet.
+a usable service, also after Phase 3. The continuous-integration workflows exist too and have passed on GitHub for
+the pull request with Phases 1 and 2; they have not run for Phase 3, and `ci.yml` has not run on `main` yet.
 
 ### 10.2 Fixed constraints
 
@@ -1201,4 +1202,4 @@ marked "Settled" has been decided by the design; it is kept so that the question
 | Q6 | Are hypotheses H1 to H8 in section 2 true? None has been validated. | Owner; before and during the private beta |
 | Q7 | Which target values apply to the proposed success metrics in section 9? | After the private beta produces a baseline; OD-15 |
 | Q8 | Settled: v1 has no self-service endpoint for email change or account deletion. Account deletion is a staff-run procedure (SECURITY.md section 12.6) available from Phase 5, before any private beta; the self-service versions are Later (FR-AUTH-14, FR-AUTH-15). | Only the sufficiency of the procedure remains, under OD-14 |
-| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09)? Some are built as working defaults. Customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. All open questions together are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md) |
+| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09) and the working defaults of Phase 3 (P3-01 to P3-17)? All choices of Phase 3 and some of the proposals of Phase 1 are built as working defaults. Of the proposals, customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. The open questions are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md) and in sections 7 and 8 of [PHASE3_REPORT.md](./PHASE3_REPORT.md) |

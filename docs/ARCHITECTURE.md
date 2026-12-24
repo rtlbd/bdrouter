@@ -3,13 +3,13 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning) |
-| **Date** | 2026-12-20 |
+| **Phase** | 0 (architecture planning); Phase 1 is in progress |
+| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
 
-This document describes the system architecture of BDRouter, a unified AI model gateway and marketplace built by Route Technologies and aimed first at customers in Bangladesh who pay in Bangladeshi taka (BDT). It records what exists in the repository today, the architecture decisions taken in Phase 0, how the components fit together, how one customer request travels through the system, and how BDRouter integrates the open-source Bifrost gateway. It is a design document: nothing described here has been built, no server, domain, hosting environment or payment gateway exists, and every statement about Bifrost is labelled with how it was verified.
+This document describes the system architecture of BDRouter, a unified AI model gateway and marketplace built by Route Technologies and aimed first at customers in Bangladesh who pay in Bangladeshi taka (BDT). It records what exists in the repository today, the architecture decisions taken in Phase 0, how the components fit together, how one customer request travels through the system, and how BDRouter integrates the open-source Bifrost gateway. It is a design document: apart from the Phase 1 foundation listed in [section 11.1](#111-proposed-layout), nothing described here has been built, no server, domain, hosting environment or payment gateway exists, and every statement about Bifrost is labelled with how it was verified.
 
 This document is the home of the repository analysis, the architecture decision records, the component design, the request lifecycle, the Bifrost integration and deployment profile, the Bifrost capability verification matrix and the Bifrost contract tests. Topics that belong to a sibling document are summarised in two or three sentences and linked.
 
@@ -42,7 +42,9 @@ This document is the home of the repository analysis, the architecture decision 
 
 ### 1.1 Status
 
-BDRouter is at a clean start. Phase 0 produces seven documents and nothing else: no application code, no configuration, no dependency, no deployment. The architecture below is a proposal for the owner to review. Implementation at scale starts only after that review.
+Phase 0 found BDRouter at a clean start and produced seven documents and nothing else: no application code, no configuration, no dependency, no deployment. The architecture below is a proposal for the owner to review. Implementation at scale starts only after that review.
+
+Phase 1 has begun since then. Its foundation (commit `de56e7e`, 2026-12-24) adds the first code, configuration and development environment; [section 11.1](#111-proposed-layout) shows what exists. There is still no deployment. Where the foundation settled or contradicted something in this document, the section concerned says so.
 
 The technology stack was fixed by the owner: a Go backend, Vue 3 with TypeScript for the frontends, PostgreSQL, Valkey (an open-source in-memory data store compatible with the Redis protocol), Bifrost OSS (the open-source edition of the Bifrost gateway) as the AI gateway, and Docker.
 
@@ -77,11 +79,15 @@ No part of Bifrost was built or run during Phase 0. Every statement about Bifros
 
 Where the label for a fact was established only for part of the fact (for example the route exists at the tag, but the content of its response was read on `main`), this document gives the label per part. Where no label had been established for a part, this document uses the weaker label **Verified (main)** rather than a stronger one.
 
+Since Phase 1 the pinned image can be run. A fact that execution confirms or contradicts keeps its Phase 0 label, which describes how it was read, and gains a note that starts with **Observed**. Every such note in this document refers to `maximhq/bifrost` v2.9.2 with the image digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, shortened to `sha256:1d0a243b…` after this point, and to 2026-12-24 unless another date is given. An observation made while the foundation was built is not a contract-test result and does not replace one.
+
 ---
 
 ## 2. Repository analysis
 
 ### 2.1 State of the repository today
+
+**This section 2 describes the repository and the research at Phase 0, and is kept as that record.** "Today" in it means 2026-12-20, before any document was written. The repository as it is since Phase 1 is described in [section 11.1](#111-proposed-layout).
 
 The repository was inspected before any document was written. No documentation directory existed, so the seven Phase 0 documents are new files, not updates.
 
@@ -121,7 +127,7 @@ These limits shape the whole design and are the reason the contract tests exist.
 1. **The `main` branch is not the release.** `git diff transports/v2.9.2 HEAD` reports 1,977 changed files. The `main` branch is a pre-release tree for an unreleased v3.0.0, although its version files are identical to those at the tag. Most code was read on `main` and then spot-checked by identifier at the tag. A behaviour read on `main` may differ in the released image.
 2. **Reading is not running.** Every "Verified" label means that the code was read. Configuration defaults, error paths and timing were not observed in a running process.
 3. **Providers that do not speak the OpenAI wire format were not read line by line.** How the Anthropic, Gemini, Bedrock and similar converters report usage and honour output caps is **Unverified**. Only a smoke test against the real provider (CT-17) can establish it, and that needs provider accounts the owner has not yet opened.
-4. **The published artefact was not inspected.** The contents of the container registry, the image digest and whether the v2.9.2 image is signed are **Unverified**.
+4. **The published artefact was not inspected.** The contents of the container registry, the image digest and whether the v2.9.2 image is signed are **Unverified**. Phase 1 has since recorded the digest and looked for a signature; see BF-04 in [Appendix C](#c1-release-and-licence).
 5. **Vendor performance figures were not reproduced** and are **Unverified** (BF-62).
 
 The consequence is a rule that runs through this document: every Bifrost-dependent assumption is listed as a contract test in [Appendix B](#appendix-b-bifrost-contract-tests), and the test must pass against the pinned image before implementation relies on the assumption.
@@ -224,7 +230,7 @@ Three properties of this picture are deliberate and are explained by the decisio
 | Core | PostgreSQL database `bdrouter` | PostgreSQL protocol | Core's own database. |
 | Core | Valkey | Valkey protocol | Rate-limit counters, a sealed authentication cache, concurrency leases and wake-up hints. Never money. |
 | Bifrost | PostgreSQL database `bifrost` | PostgreSQL protocol | Bifrost's own configuration and log store. |
-| Bifrost | AI providers | HTTPS | Egress restricted to provider hosts (and the datasheet mirror described in section 7.3). |
+| Bifrost | AI providers | HTTPS | Egress restricted to provider hosts (and a datasheet mirror, if one is used; today the datasheets are mounted files, see section 7.3). |
 | `bdrouter api` | Payment gateway | HTTPS egress | Later. No gateway is chosen or assumed (OD-04). |
 | Payment gateway | `bdrouter api` at `/webhooks/payments/{provider}` | HTTPS | Later. Needs a public HTTPS origin, which does not exist today. |
 | Core | Mail provider | To be decided | Later. No provider or sender domain is chosen (OD-12). Development uses a local mail catcher. |
@@ -302,7 +308,7 @@ Each record gives the decision, the rationale, the consequences and, where alter
 
 - **Decision.** All knowledge of Bifrost lives in one package, `internal/aigateway/bifrost`, behind the port `internal/aigateway`. No other package may import the adapter or mention Bifrost header names, virtual keys or the `extra_fields` response block. The adapter decodes gateway responses into typed structures and Core re-encodes its own output. **Gateway bytes are never forwarded to customers**: not headers, not bodies, not server-sent-event frames, not error messages.
 - **Rationale.** The owner requires Core to stay independent of Bifrost internals. Bifrost releases quickly and breaks interfaces (BF-05 [cadence Docs-only; upcoming changes Verified (main)]). Re-encoding is also a security control: nothing the gateway or a provider adds to a response can leak to a customer unless Core's own schema has a field for it.
-- **Consequences.** Replacing Bifrost means writing another adapter, not rewriting Core. Each response is decoded and encoded once more than strictly necessary. The import rule can be enforced mechanically; a check in continuous integration is proposed.
+- **Consequences.** Replacing Bifrost means writing another adapter, not rewriting Core. Each response is decoded and encoded once more than strictly necessary. The import rule is enforced mechanically: `make arch-check` (package `internal/archcheck`) runs in continuous integration. Its rules are in [section 6.2](#62-packages), including the one wiring file that may import the adapter.
 
 ### ADR-05 — Core is the only financial source of truth
 
@@ -445,8 +451,9 @@ RETURNING *;
 
 ### ADR-26 — Bifrost is pinned by version and image digest
 
-- **Decision.** Bifrost is pinned by version and by image digest. The first pin is v2.9.2. The digest is recorded in `deploy/bifrost/VERSION` during Phase 1, when the image is first pulled and mirrored to a registry BDRouter controls; until then documents show `<to be recorded>` and never an invented value. Upgrades are deliberate and gated by the contract tests.
-- **Rationale.** Bifrost releases often, and a patch release has contained breaking changes (BF-05 [Docs-only]). The registry was not queried and the signing status of the v2.9.2 artefacts is Unverified (BF-04 [image properties Verified (main); registry contents, digest and signing Unverified]).
+- **Decision.** Bifrost is pinned by version and by image digest. The first pin is v2.9.2. The digest is recorded in `deploy/bifrost/VERSION` during Phase 1, when the image is first pulled, and the image is mirrored to a registry BDRouter controls. Upgrades are deliberate and gated by the contract tests.
+- **Recorded in Phase 1.** The digest of v2.9.2, pulled on 2026-12-24, is `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`; it identifies the index for `linux/amd64` and `linux/arm64`. The development Compose file refers to the image by it. The mirror does not exist yet: its location is for the owner to confirm, and `deploy/bifrost/README.md` holds a proposal.
+- **Rationale.** Bifrost releases often, and a patch release has contained breaking changes (BF-05 [Docs-only]). No signature was found for the v2.9.2 image (BF-04 [image properties Verified (main); registry contents, digest and signing Unverified at Phase 0; see the note there]), so trust rests on the digest alone.
 - **Consequences.** An upgrade is a reviewed change that must pass the contract suite. Security fixes that land only in newer releases require that process to be quick.
 
 ### ADR-27 — Three API surfaces with different contracts
@@ -502,6 +509,9 @@ Core is a modular monolith (ADR-21): one Go module that builds one binary, `bdro
 | `bdrouter migrate` | Applies forward-only SQL migrations to database `bdrouter`, then exits | None | Runs as a one-shot job |
 | `bdrouter staff` | Operator command line, for example `bdrouter staff create` to create the first staff user | None | Run by an operator |
 | `bdrouter serve` | All listeners and the worker in one process, for development and early staging | All of the above | `core` in the development Compose file |
+| `bdrouter healthcheck` | Helper for container health checks, added in Phase 1: requests `GET /readyz` of the process in the same container, on the port of `INTERNAL_LISTEN_ADDR`, and exits non-zero unless the answer is 200. The runtime image has no shell and no HTTP client, so the binary brings its own. | None | Run inside the container of a serving process |
+
+At the foundation commit `serve`, `migrate` and `healthcheck` run. `edge`, `worker`, `api`, `admin` and `staff` are recognised and exit with a message that names the phase that delivers them (Phase 2 for `edge` and `worker`, Phase 3 for the others).
 
 Every process exposes the internal endpoints `GET /healthz` (liveness), `GET /readyz` (readiness) and `GET /metrics`, none of which is routed publicly.
 
@@ -532,6 +542,14 @@ All packages live under `apps/core/internal/`. The table gives each package and 
 | `notify` | The `notify.Mailer` port and its adapters |
 | `aigateway` | The port: Core's own vocabulary for talking to an AI gateway |
 | `aigateway/bifrost` | The Bifrost adapter: the only package that may know Bifrost routes, headers, virtual keys or response extensions |
+
+The architecture check (`make arch-check`, package `internal/archcheck`) enforces the last two rows on the whole Core module, tests included:
+
+- **Text.** In `.go`, `.sql`, `.yaml`, `.yml` and `.json` files outside the adapter, these may not appear, comments included and in any letter case: `x-bf-`, `x-bifrost`, `sk-bf-`, `extra_fields` (also `ExtraFields`) and "virtual key". The word "bifrost" alone is allowed.
+- **Import of the adapter.** Allowed in the port package, in the adapter itself and in one wiring file, `cmd/bdrouter/gateway.go`. The wiring file is an exception to the wording of ADR-04: the adapter imports the port, so Go would refuse an import in the other direction as a cycle, and some file has to connect the two. The text rule still applies to that file.
+- **Import of Bifrost.** No file may import a module under `github.com/maximhq/`, not even the adapter (ADR-03).
+
+A deliberately wrong tree under `testdata/` proves in the same test that the check fails when it should.
 
 ### 6.3 The AI gateway port
 
@@ -565,7 +583,7 @@ These names are used identically in all seven documents.
 | Kind | Names |
 |---|---|
 | Binary | `bdrouter` |
-| Subcommands | `edge`, `api`, `admin`, `worker`, `migrate`, `staff`, `serve` |
+| Subcommands | `edge`, `api`, `admin`, `worker`, `migrate`, `staff`, `serve`, and the helper `healthcheck` |
 | Containers | `core-edge`, `core-api`, `core-admin`, `core-worker`, `web`, `admin`, `bifrost`, `postgres`, `valkey`, `mock-upstream`, `mailpit` (development only) |
 | Applications | `apps/core`, `apps/web`, `apps/admin` |
 | Databases | `bdrouter`, `bifrost` |
@@ -651,18 +669,18 @@ Reading the label column: settings that correspond to an entry in the fact regis
 
 | Setting | Value | Reason | Fact and label |
 |---|---|---|---|
-| Image | Pinned to v2.9.2 by digest, mirrored to a registry BDRouter controls. Digest: `<to be recorded>` in Phase 1. | Upgrades must be deliberate; the upstream registry was not inspected and signing is unknown | ADR-26; BF-04 [registry contents, digest and signing Unverified] |
+| Image | Pinned to v2.9.2 by digest, mirrored to a registry BDRouter controls. Digest: `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, recorded in `deploy/bifrost/VERSION`. The mirror does not exist yet; its location is for the owner to confirm. | Upgrades must be deliberate; no signature was found for the image, so the digest is the only integrity check | ADR-26; BF-04 [registry contents, digest and signing Unverified at Phase 0; see the note there] |
 | Replicas | One | No cross-process synchronisation exists in the open-source gateway | BF-20 [Verified (main); multi-node statement Docs-only] |
-| Port | Not published. Only `core-edge` and `core-worker` can reach it. | One listener serves inference, the admin API and the dashboard, without TLS | BF-50 [Verified (main; identifier present at tag)] |
+| Port | Not published. Only `core-edge` and `core-worker` can reach it. The networks of section 12.2 do not guarantee the second part yet once the processes run apart; see the gap described there. | One listener serves inference, the admin API and the dashboard, without TLS | BF-50 [Verified (main; identifier present at tag)] |
 | Path-filtering proxy in front of Bifrost | Optional: allows only the routes Core uses. Becomes mandatory if CT-14 fails. | Defence in depth against the unused surface | BF-50 [Verified (main; identifier present at tag)]; BF-71 [Verified (tag)] |
-| Egress | Restricted to provider hosts and the datasheet mirror | Limits what a compromised or misbehaving gateway can reach; blocks the vendor-hosted default calls | BF-60, BF-72 [Verified (main; identifier present at tag)] |
+| Egress | Restricted to provider hosts and, if one is used, a datasheet mirror. In development Bifrost has no route to the internet at all (section 12.2). | Limits what a compromised or misbehaving gateway can reach; blocks the vendor-hosted default calls | BF-60, BF-72 [Verified (main; identifier present at tag)] |
 
 **Top level and stores**
 
 | Setting | Value | Reason | Fact and label |
 |---|---|---|---|
 | `version` | `2`, set explicitly | Selects the allow-list semantics the profile relies on (it is not a schema version): with `2` an empty `allowed_models`, `key_ids` or key `models` list denies everything and `["*"]` allows everything; `1` restores the older meaning in which an empty list allows everything. Deny-by-default (BF-33) depends on this value, so it is set explicitly and the configuration lint fails on any other value. | Profile key [Verified (tag), read in the configuration schema and loader]; CT-03 |
-| Unknown top-level keys | None may be present | The v2.9.2 configuration schema rejects unknown keys at the top level, so a misplaced key (for example `log_retention_days` or `pricing_url` at the top level instead of under `client` or `framework.pricing`) is an invalid file, not an ignored setting | Profile key [Verified (tag), read in the configuration schema] |
+| Unknown top-level keys | None may be present | The v2.9.2 configuration schema rejects unknown keys at the top level, so a misplaced key (for example `log_retention_days` or `pricing_url` at the top level instead of under `client` or `framework.pricing`) is an invalid file by that schema. **Bifrost does not apply the schema when it starts**: at the tag the validation function has no caller outside tests, and an unknown key, at the top level or in the `client` block, is ignored without a warning. The configuration lint is the only guard, so it must pass before every start with a changed file. | Profile key [Verified (tag), read in the configuration schema and in `transports/bifrost-http/lib/validator.go`]. Observed on `sha256:1d0a243b…`: a file with an unknown top-level key, `log_retention_days` at the top level and an unknown `client` key started healthy without a warning. |
 | `source_of_truth` | `"config.json"` | Makes every section present in the file authoritative at each start: out-of-band edits are reverted and removed entries pruned. The default `split` would keep them. | BF-64 [Verified (tag)] |
 | Sections present in the file | `client`, `providers`, `governance.virtual_keys`, `governance.auth_config`, `feature_flags`, `framework.pricing` | A section missing from the file is not authoritative | BF-64 [Verified (tag)] |
 | `config_store` and `logs_store` | PostgreSQL, database `bifrost`, role `bifrost` | Bifrost needs its own database; it has no schema option | BF-54 [store shape Verified (tag); remainder Verified (main)] |
@@ -675,7 +693,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | `governance.auth_config` | `{admin_username: "env.…", admin_password: "env.…", is_enabled: true}` | The top-level `auth_config` is deprecated; without `is_enabled: true` authentication is treated as disabled | BF-69 [Verified (tag)] |
 | `setup_token` | From an environment reference | Locks `/api` in the window before admin authentication is active | BF-53 [Verified (tag)] |
 | Holder of the admin credential | `core-worker` only | The credential equals full control of the data plane and of all platform provider keys | BF-53 [Verified (tag)] |
-| `BIFROST_ENCRYPTION_KEY` | Set before the first start; treated as non-rotatable; backed up separately | Without it, secrets are stored in plaintext; the key cannot be rotated without wiping the database | BF-54 [Verified (main)]; CT-28 |
+| `BIFROST_ENCRYPTION_KEY` | Set before the first start; treated as non-rotatable; backed up separately. The deployment itself must refuse to start Bifrost without it; the development Compose file does so with `${BIFROST_ENCRYPTION_KEY:?}`. | Without it, secrets are stored in plaintext, and Bifrost starts healthy and logs no warning; the key cannot be rotated without wiping the database | BF-54 [Verified (main); see the note there]; CT-28 |
 
 **Client settings (`client` block)**
 
@@ -687,7 +705,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | `disable_content_logging` | `true` | No prompt or response content is persisted (ADR-25) | Profile key [Verified (tag), existence only]; CT-22 |
 | `allow_per_request_content_storage_override` | `false` | A request header must not be able to switch content storage back on | Profile key [Verified (tag), existence only] |
 | `allow_per_request_raw_override` | `false` | A request header must not be able to make the gateway return raw provider payloads | Profile key [Verified (tag), existence only] |
-| `allowed_origins` | An explicit list without a wildcard | The dashboard and admin API are not for browsers on arbitrary origins | Profile key [Verified (tag), existence only] |
+| `allowed_origins` | An explicit list without a wildcard; the template uses the empty list | The dashboard and admin API are not for browsers on arbitrary origins. The key must be present: when it is absent, the default is `["*"]`. The list cannot exclude browser pages served from the local machine: origins on `localhost`, a loopback address or an unspecified address are always accepted, whatever the list says. The setting is therefore defence in depth; the control is that the port is not reachable. | Profile key [Verified (tag), default and matching read in the source] |
 | `max_request_body_size_mb` | Equal to Core's own body limit | A request Core accepts must not be refused for size by the gateway, and vice versa | Profile key [Verified (tag), existence only] |
 | `vk_rotation_cooldown` | Set, for example `"1h"` | Changing a virtual-key value is a rotation; with the default of 0 the old value stops working at once. A cooldown lets a profile key be rotated by restart without a hard cut-over. | BF-30 [Verified (tag)] |
 | `usage_estimation_tokenizers` | Decided explicitly | The estimate for cancelled streams uses OpenAI tokenizers unless this is configured | BF-46 [Verified (tag)] |
@@ -702,8 +720,9 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | Semantic cache, MCP (Model Context Protocol) gateway, asynchronous jobs, relays | Not configured | Not used in v1 (ADR-24, ADR-06) | BF-11 [Verified (main; identifier present at tag)] |
 | `feature_flags.flags.warp.enabled` | `false` | Unused feature switched off | BF-70 [Verified (tag)] |
 | `framework.pricing.mcp_library_sync_interval` | `0` | Disables an outbound synchronisation BDRouter does not need | BF-72 [Verified (main; identifier present at tag)] |
+| `framework.pricing.live_models_sync_interval` | Not set in the template, so the default of 3600 seconds applies. To be decided before the first built-in provider is declared. | For every declared provider Bifrost fetches the model list with each enabled provider key, at start and then at this interval. `0` stops the periodic refresh, not the fetch at start. The calls go to the provider's own host, so the egress restriction does not stop them. A custom provider whose `allowed_requests` leaves out `list_models` is skipped, which is why the mock provider gets no such call. | BF-60 [see the note there]; BF-72 [Verified (main; identifier present at tag)] |
 | Announcements feed | No `config.json` switch exists in v2.9.2 [Not supported]. Mitigation: the dashboard is not used (the feed is fetched only when the dashboard asks for it) and the egress allow-list blocks the feed host. Optionally, one `PUT /api/rss/settings {"enabled": false}` during provisioning. | Avoids an outbound call to a vendor host. The optional call is the only write BDRouter's operators ever make to `/api`. | BF-70 [Verified (tag)] |
-| Datasheets | `framework.pricing.pricing_url` and `framework.pricing.model_parameters_url` pinned to versioned copies held by BDRouter. Updating them is a reviewed change gated by the contract tests. Pending CT-01. | Both datasheets must be reachable on first boot with an empty database, and their content drives compatibility handling and cancel-billing behaviour, so a vendor-side change could alter what Bifrost sends upstream | BF-72 [Verified (main; identifier present at tag)] |
+| Datasheets | `framework.pricing.pricing_url` and `framework.pricing.model_parameters_url` pinned to versioned copies held by BDRouter. The copies are in `deploy/bifrost/datasheets/`, mounted read-only at `/app/datasheets` and read with `file:///` URLs, so no HTTP server and no internet access is needed. **They are the vendor's sample of five models from the release tag, not the full datasheets**, which must be obtained, reviewed and pinned before a real model is configured. Updating them is a reviewed change gated by the contract tests. An update only adds and changes rows: a model removed from a file keeps its rows in database `bifrost`. Pending CT-01. | Both datasheets must be reachable on first boot with an empty database, and their content drives compatibility handling and cancel-billing behaviour, so a vendor-side change could alter what Bifrost sends upstream | BF-72 [Verified (main; identifier present at tag)]; support for `file://` read at the tag. Observed on `sha256:1d0a243b…`: a first start with these files on a network without internet access became healthy. |
 
 **Providers and keys**
 
@@ -724,7 +743,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 |---|---|---|---|
 | Virtual keys | Static profiles declared in `governance.virtual_keys`, each with a stable `id` and `name` and a value from an environment reference of the form `sk-bf-<uuid>` | Only `config.json` can declare a chosen value | BF-30 [Verified (tag)] |
 | Provider configurations on each virtual key | List exactly the allowed providers, models and key ids | Provider configurations are deny-by-default: an empty list allows nothing (with top-level `version: 2`, set above) | BF-33 [Verified (main; identifier present at tag)] |
-| Canary per profile | Core's readiness for the data plane requires an authenticated canary per profile after every Bifrost start | A value without the `sk-bf-` prefix is silently replaced by a generated one and an unresolved environment reference silently skips the key; Bifrost still boots healthy | BF-30 [Verified (tag)]; CT-03, CT-21 |
+| Canary per profile | Core's readiness for the data plane requires an authenticated canary per profile after every Bifrost start | A value without the `sk-bf-` prefix is replaced by a generated one and Bifrost boots healthy, with only a warning in its log. An unresolved environment reference does the same on an existing database: the key is skipped, Bifrost is healthy and Core gets 401. On an empty database it makes Bifrost exit instead. | BF-30 [Verified (tag); see the note there]; CT-03, CT-21 |
 | Bifrost budgets and rate limits | Not used for tenants. Provider-level budgets are optional. | They are ineffective for custom providers and approximate otherwise. The primary blast-radius guard is on Core's side: a per-provider spend-rate alarm computed from total provider cost in Core's usage records (`provider_cost_usd + coalesce(absorbed_cost_usd, 0)`) plus the cost of platform-initiated calls (probe, canary, drift check), priced from their evidence rows marked `x-bf-lh-purpose`. | BF-32, BF-48 [Verified (main; identifier present at tag)] |
 
 **Later: BYOK instance**
@@ -733,7 +752,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 |---|---|---|---|
 | Second instance `bifrost-byok` | Its own database, zero platform keys, `allow_direct_keys: true`, no Bifrost budgets | A direct key alone satisfies inference authentication, so that instance must hold nothing of the platform's | BF-56, BF-68 [Verified (tag)]; ADR-23 |
 
-The fragment below shows the shape of a few of these settings. It is **illustrative only**: it is incomplete, it has not been validated against the Bifrost schema, the environment variable names are placeholders, and the `providers` section is omitted.
+The template that implements this profile for development is `deploy/bifrost/config.json`; `deploy/bifrost/README.md` lists the variables it needs and what happens when one is missing. The fragment below dates from Phase 0 and shows the shape of a few of these settings. It is **illustrative only**: it is incomplete, it has not been validated against the Bifrost schema, the environment variable names are placeholders, and the `providers` section is omitted.
 
 ```json
 {
@@ -776,11 +795,11 @@ ADR-29 makes `deploy/bifrost/config.json` the single declaration of what the dat
 |---|---|
 | Probe before activation | A route cannot become `active` until `Probe(route)` has succeeded through the gateway. The result is stored on the route (`last_probe_at`, `last_probe_status`, `last_probe_error`). The admin API exposes `POST /routes/{id}/probe`, which queues the probe; `core-worker` executes it and writes the result. |
 | Drift check | A worker job periodically verifies that every active route is still routable, and reports the result under "gateway health" in the admin API together with the canaries and the dropped-log counter. |
-| Configuration lint | A check in continuous integration validates the configuration template, for example that every built-in provider carries the empty passthrough block, that top-level `version` is `2`, that no unknown top-level key is present, that `log_retention_days` and `usage_estimation_tokenizers` sit under `client` and `pricing_url`, `model_parameters_url` and `mcp_library_sync_interval` under `framework.pricing`, and that no literal secret is present. |
+| Configuration lint | A check in continuous integration validates the configuration template, for example that every built-in provider carries the empty passthrough block, that top-level `version` is `2`, that no unknown top-level key is present, that `log_retention_days` and `usage_estimation_tokenizers` sit under `client` and `pricing_url`, `model_parameters_url` and `mcp_library_sync_interval` under `framework.pricing`, and that no literal secret is present. It is `make bifrost-lint`, with its rules in `tests/bifrostlint/`. It also refuses a file that repeats a key, in any mix of upper and lower case, because Bifrost ignores case and merges repeated keys. Bifrost does not validate the file itself (section 7.3), so nothing else catches a misplaced key. The lint has known gaps, among them a single optional key in another letter case; they are listed in work package 1.5 of [Development roadmap](./DEVELOPMENT_ROADMAP.md). |
 
 Changing a virtual-key value in the environment is a rotation (BF-30 [Verified (tag)]): the new value becomes active at restart and the old one stays valid only for `client.vk_rotation_cooldown`. Core and Bifrost therefore receive the new value in the same change, and the cooldown covers the overlap.
 
-`core-edge` and `core-worker` hold the gateway profile key and can reach the gateway network. `core-worker` performs probes and drift checks; a probe requested through the Admin API is queued and executed by `core-worker`. `core-api` and `core-admin` hold no gateway credential and have no route to the gateway network.
+`core-edge` and `core-worker` hold the gateway profile key and can reach the gateway network. `core-worker` performs probes and drift checks; a probe requested through the Admin API is queued and executed by `core-worker`. `core-api` and `core-admin` hold no gateway credential and have no route to the gateway network. They would still reach Bifrost over the database network; see the gap in [section 12.2](#122-networks).
 
 ### 7.5 Restart and drain runbook
 
@@ -1066,7 +1085,7 @@ The eviction policy is `volatile-lru` and every key has a time to live. Each pro
 | Generated client | `packages/api-client` is a TypeScript client generated from Core's OpenAPI 3.1 documents (`management.yaml`, `admin.yaml`), so the frontends cannot drift from the API contract. A shared user-interface package is added only when both applications need the same components. |
 | Session model | Server-side sessions. The browser holds an opaque session cookie (`HttpOnly`, `Secure`, `SameSite`); the token is stored hashed on the server. State-changing requests carry a CSRF token header. No credential is kept in browser storage. |
 | Staff sessions | A separate cookie name, a separate listener, short sessions and mandatory TOTP (ADR-31) |
-| Origins | Configuration, not code (ADR-30). Recommended default: console and management API on one origin, routed by path, so no cross-origin resource sharing is needed; admin application and admin API together on a separate listener. Placeholders: `{CONSOLE_BASE_URL}`, `{MANAGEMENT_API_BASE_URL}`, `{ADMIN_BASE_URL}`, `{INFERENCE_BASE_URL}`. |
+| Origins | Configuration, not code (ADR-30). Recommended default: console and management API on one origin, routed by path, so no cross-origin resource sharing is needed; admin application and admin API together on a separate listener. Placeholders: `{CONSOLE_BASE_URL}`, `{MANAGEMENT_API_BASE_URL}`, `{ADMIN_BASE_URL}`, `{INFERENCE_BASE_URL}`. The development environment does not follow this default yet: the consoles and their APIs are on different ports, and Core sends no cross-origin headers. The placeholder pages call no API; see [section 16.2](#162-technical-questions-still-open). |
 | Public catalog | The catalog pages read unauthenticated, cacheable endpoints of the management API (`/catalog/models`, `/catalog/providers`) |
 | Secrets in the user interface | An API key is displayed once, at creation, and can never be retrieved again |
 | Scope of "marketplace" | v1 assumes a public catalog of models with prices, operated by BDRouter only. Anything beyond that is owner decision OD-09. |
@@ -1077,20 +1096,24 @@ The eviction policy is `volatile-lru` and every key has a time to live. Each pro
 
 ### 11.1 Proposed layout
 
-Nothing in this tree exists yet except `CLAUDE.md` and `README.md`. Phase 0 creates only `docs/`. Everything else is created from Phase 1 onwards.
+Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit.
 
 ```text
 bdrouter/
 ├── CLAUDE.md                 project instructions
-├── README.md                 to be replaced by a real README
+├── README.md  CONTRIBUTING.md  SECURITY.md
 ├── LICENSE                   owner to choose (OD-10)
-├── .gitignore  .editorconfig  .env.example  Makefile
+├── .gitignore  .gitattributes  .editorconfig  .dockerignore  .env.example  Makefile
+├── .golangci.yml  .gitleaks.toml
+├── package.json  pnpm-workspace.yaml  pnpm-lock.yaml  eslint.config.js  tsconfig.base.json
 ├── docs/                     PRD, ARCHITECTURE, DATABASE_SCHEMA, API_SPECIFICATION,
 │                             BILLING_DESIGN, SECURITY, DEVELOPMENT_ROADMAP
 ├── apps/
 │   ├── core/                 Go module
 │   │   ├── cmd/bdrouter/     main: edge | api | admin | worker | migrate | staff | serve
-│   │   ├── internal/         the packages of section 6.2
+│   │   │                     | healthcheck
+│   │   ├── cmd/devseed/      development seed, deliberately not part of bdrouter
+│   │   ├── internal/         the packages of section 6.2, archcheck and devseed
 │   │   ├── migrations/       forward-only SQL migrations for database bdrouter
 │   │   └── api/openapi/      OpenAPI 3.1: inference.yaml, management.yaml, admin.yaml
 │   ├── web/                  Vue 3 + TypeScript + Vite: customer console and public catalog
@@ -1099,30 +1122,35 @@ bdrouter/
 │   └── api-client/           TypeScript client generated from the OpenAPI documents
 ├── deploy/
 │   ├── docker/               Dockerfiles (core, web, admin)
-│   ├── compose/              docker-compose.dev.yml
+│   ├── compose/              docker-compose.dev.yml, devseed.Dockerfile, postgres/ (init.sql,
+│   │                         pg_hba.conf)
 │   └── bifrost/              VERSION (tag and digest), config.json template (environment
 │                             references only), pinned copies of the pricing and
-│                             model-parameters datasheets, configuration lint
-├── tests/
+│                             model-parameters datasheets
+├── tests/                    a second Go module
+│   ├── bifrostlint/          configuration lint: rules, fixtures and tests
+│   ├── cmd/bifrost-lint/     its command
 │   ├── contract/             Bifrost contract tests (pinned image + mock upstream)
 │   ├── mock-upstream/        scriptable OpenAI-compatible mock provider
 │   ├── e2e/                  end-to-end tests
 │   └── load/                 load tests
-├── scripts/
-└── .github/workflows/        continuous integration
+├── scripts/                  checks called by the Makefile, Git hooks
+└── .github/                  CODEOWNERS, workflows/ (ci.yml, secret-scan.yml)
 ```
 
 Notes on the layout:
 
-- **Go toolchain.** The current stable Go release is pinned when the module is scaffolded. Core does not import Bifrost, so Bifrost's own toolchain requirement does not apply to Core.
+- **Packages.** At the foundation commit `apps/core/internal/` holds `platform` (`config`, `database`, `health`, `httpserver`, `ids`, `logging`, `migrate`), `apikeys`, `archcheck` and `devseed`. The other packages of section 6.2 are created by the work package or phase that needs them.
+- **Go toolchain.** Go 1.27.5 is pinned in the `go.mod` of `apps/core` and of `tests`. Core does not import Bifrost, so Bifrost's own toolchain requirement does not apply to Core.
 - **Frontend workspace.** A pnpm workspace covers `apps/web`, `apps/admin` and `packages/api-client`.
 - **No dependency is installed in Phase 0.**
-- **`deploy/bifrost/VERSION`** records the pinned tag and the image digest. The digest is `<to be recorded>` until the image is first pulled and mirrored in Phase 1.
-- **`.env.example`** holds only placeholder values that are visibly for development (prefixed `dev-only-`). No real secret is ever committed; the repository is public.
+- **`deploy/bifrost/VERSION`** records the pinned tag, the image repository and the image digest (`sha256:1d0a243b…`; in full under BF-04). The Compose file repeats the reference, and a unit test in `tests/bifrostlint/` fails when the two differ.
+- **Frontend images.** `web.Dockerfile` and `admin.Dockerfile` build the Vite development servers of section 12.1. An image that serves the static build of section 10 does not exist yet; its web server is chosen with the hosting target (OD-11).
+- **`.env.example`** holds only placeholder values that are visibly for development (prefixed `dev-only-`; the gateway profile key is `sk-bf-dev-only-…`, because Bifrost replaces a value without the `sk-bf-` prefix). No real secret is ever committed; the repository is public.
 
 ### 11.2 Missing foundational files
 
-These files do not exist today. They are identified here and created in Phase 1, except the `LICENSE` file, which follows the owner's decision; none is created in Phase 0.
+These files did not exist at Phase 0. They were identified here and created by the Phase 1 foundation, except the `LICENSE` file, which is still missing and follows the owner's decision.
 
 | File or item | Why it is needed |
 |---|---|
@@ -1135,7 +1163,7 @@ These files do not exist today. They are identified here and created in Phase 1,
 | `CODEOWNERS` | Review ownership, used with branch protection |
 | `SECURITY.md` at the repository root | A vulnerability-reporting policy for a public repository. This is a different file from [docs/SECURITY.md](./SECURITY.md), which is the security design. |
 | `CONTRIBUTING` | Contribution rules |
-| A real `README.md` | The current one is a single heading |
+| A real `README.md` | The one at Phase 0 was a single heading |
 | `go.mod` | The Go module for `apps/core` |
 | `package.json` and `pnpm-workspace.yaml` | The frontend workspace |
 | Dockerfiles | Images for `core`, `web` and `admin` |
@@ -1151,15 +1179,18 @@ The development environment runs everything on one machine and needs nothing fro
 
 | Service | Image or build | Starts after | Health check | Volumes | Networks | Published (development only) |
 |---|---|---|---|---|---|---|
-| `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net` | Optional local port |
+| `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net` | None; `docker compose exec` reaches it |
 | `postgres-init` | One-shot script that creates the databases `bdrouter` and `bifrost` and the four roles | `postgres` | Exits 0 | — | `db-net` | — |
 | `valkey` | Valkey, pinned | — | `PING` | `valkey-data` | `cache-net` | — |
 | `migrate` | Core image running `bdrouter migrate` | `postgres-init` | Exits 0 | — | `db-net` | — |
 | `mock-upstream` | Built from `tests/mock-upstream` | — | HTTP | — | `gw-net` | — |
-| `bifrost` | `maximhq/bifrost` v2.9.2, by digest | `postgres-init` | `/health` | `/app/data`; `config.json` mounted read-only | `gw-net`, `db-net` | **None** |
+| `bifrost` | `maximhq/bifrost` v2.9.2, by digest | `postgres-init` | `/health` | `/app/data`; `config.json` and the datasheets mounted read-only | `gw-net`, `db-net` | **None** |
 | `mailpit` | Mailpit, pinned | — | HTTP | — | `app-net` | Its web interface port |
-| `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz` | — | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
-| `web` and `admin` | Vite development servers | `core` | — | Source mounts | `app-net` | Development ports |
+| `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz`, through `bdrouter healthcheck` | — | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
+| `web` and `admin` | Vite development servers | `core` started, not necessarily ready | HTTP | Source mounts, read-only | `app-net` | Development ports |
+| `seed` | One-shot, only through `make seed`: creates a development organization and prints its API key | `migrate` | — | — | `db-net` | — |
+
+The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles.
 
 Start order follows from the "starts after" column: PostgreSQL, then the initialisation script, then migrations and Bifrost, then Core, then the frontends.
 
@@ -1170,15 +1201,19 @@ In development one `core` service runs every listener through `bdrouter serve`. 
 | Network | Members | Purpose |
 |---|---|---|
 | `app-net` | Core, `web`, `admin`, `mailpit` | Frontends and development tools reach Core |
-| `gw-net` | `core` in development; `core-edge` and `core-worker` when the processes run apart; `bifrost`, `mock-upstream` | The only network on which Bifrost can be reached |
-| `db-net` | Core, `bifrost`, `postgres`, `postgres-init`, `migrate` | Database access |
+| `gw-net` | `core` in development; `core-edge` and `core-worker` when the processes run apart; `bifrost`, `mock-upstream` | The network on which Core reaches Bifrost; meant to be the only one, see the known gap below |
+| `db-net` | Core, `bifrost`, `postgres`, `postgres-init`, `migrate`, `seed` (development only) | Database access |
 | `cache-net` | Core, `valkey` | Valkey access |
 
-Network intent, which holds in every environment:
+Network intent for every environment (the known gap below describes where the first rule is not met yet):
 
 - Bifrost is reachable only on `gw-net`, and only from `core-edge` and `core-worker` (`core-api` and `core-admin` have no route to it); in development the single `core` service takes their place. Nothing publishes Bifrost's port. Bifrost reaches PostgreSQL on `db-net`.
 - `web` and `admin` never reach `db-net`, `cache-net` or `gw-net`.
-- In production, Bifrost's egress is restricted to provider hosts and the datasheet mirror.
+- In production, Bifrost's egress is restricted to provider hosts and, if one is used, the datasheet mirror.
+
+**How development isolates the networks.** `gw-net`, `db-net` and `cache-net` are Docker networks with `internal: true`, so their members have no route to the internet, and with the bridge option `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host has no address on them. The second setting is needed because a Linux host otherwise reaches a container by its IP address even when no port is published, and Bifrost would then be reachable from the host. It requires Docker Engine 28 or newer. Only `app-net` has a route to the host and the internet. Core is attached to it, so Core's own egress is not restricted in development.
+
+**Known gap: `db-net` also leads to Bifrost.** Bifrost listens on all interfaces and is a member of `db-net`, so every other member of that network can open its port. In development this gives the single `core` service nothing it does not already have, and the only other members are the database and one-shot jobs. When the processes run apart, `core-api` and `core-admin` need `db-net` for PostgreSQL and would therefore have a route to Bifrost, against the first rule above and against section 12.3. They would still hold no credential for it. The networks must be changed before the processes run apart, that is before the Phase 2 staging deployment. A separate network for Bifrost and PostgreSQL is one way; the solution is not chosen yet (section 16.2).
 
 ### 12.3 Process separation and credentials
 
@@ -1191,7 +1226,7 @@ When the processes are separated, each receives only the secrets it needs. The c
 | `core-api` | No | No | No |
 | `core-admin` | No | No | No: it queues probe requests for the worker |
 
-`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`.
+`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. For the path over `db-net` this is a requirement that the network layout does not meet yet; see the known gap in [section 12.2](#122-networks).
 
 ### 12.4 Production topology
 
@@ -1205,7 +1240,7 @@ Whatever target is chosen must preserve these invariants:
 | The link between Core and Bifrost stays inside a private network segment | Bifrost serves plain HTTP (BF-50 [Verified (main; identifier present at tag)]), and the link carries the profile virtual key and, later, customer provider keys. How this is achieved is decided with the hosting target. |
 | TLS terminates at a reverse proxy in front of `core-edge` and `core-api` | No product is chosen for the proxy |
 | The admin listener is not routed by the public proxy by default | ADR-30, ADR-31 |
-| Bifrost's egress is limited to provider hosts and the datasheet mirror | Section 7.3 |
+| Bifrost's egress is limited to provider hosts and, if one is used, the datasheet mirror | Section 7.3 |
 | The Bifrost image comes from a registry BDRouter controls, by digest | ADR-26 |
 | PostgreSQL holds two databases with separate roles and encrypted backups | ADR-19 |
 | A public HTTPS origin exists before any payment gateway webhook is enabled | Later phase; nothing exists today |
@@ -1367,7 +1402,7 @@ Financial risks and security risks have their own registers in [Billing design](
 | 12 | Provider price changes and unsupported price dimensions | Margin can turn negative unnoticed | Versioned provider costs; margin reconciliation (R6); models with unsupported dimensions are not listed |
 | 13 | Exchange-rate management | A stale or wrong rate misprices every request | Versioned rates with approval, maximum age, fail closed |
 | 14 | The Bifrost encryption key cannot be rotated | A leaked key cannot be replaced without wiping Bifrost's database | Set before first start, backed up separately, tightly held; CT-28 |
-| 15 | Unknown signing status of the v2.9.2 image | Supply-chain integrity cannot be checked against a signature | Mirror the image and pin by digest; scan it |
+| 15 | No signature was found for the v2.9.2 image (BF-04) | Supply-chain integrity cannot be checked against a signature | Pinned by digest since Phase 1; the mirror and a scan of the image are still to be done |
 | 16 | Vendor performance numbers are unverified | Sizing could be wrong | Own load test (CT-15) at the target scale (OD-15) |
 | 17 | Payment gateway capabilities are unknown | The payment port may not fit a real gateway | Port with a `Capabilities` operation; manual top-up first; OD-04 |
 | 18 | Legal and regulatory review is outstanding | Data protection, e-commerce, payment and tax rules may impose requirements | Nothing is asserted; review is needed before launch (OD-05, OD-13, OD-14) |
@@ -1408,7 +1443,11 @@ These are design points this document leaves open. They are not owner decisions;
 4. **Whether Bifrost's metrics or trace export are used at all.** Section 13.6 treats both as optional. Any use must first be checked for authentication and for content capture.
 5. **Contract tests without a listed disposition.** Appendix B lists what changes when certain tests fail. Phase 1 gate tests without an entry are dispositioned case by case in the Phase 1 report; CT-15, CT-16 and CT-17 in the phase that runs them.
 6. **Labels for unregistered configuration keys.** Several settings in section 7.3 are marked "profile key": their existence was read at the tag, but their behaviour has no entry in the fact register. Their behaviour is to be confirmed in Phase 1 before the configuration template is accepted.
-7. **The pinned image digest.** `<to be recorded>` in `deploy/bifrost/VERSION` when the image is first pulled and mirrored in Phase 1.
+7. **The pinned image digest: recorded.** It is in `deploy/bifrost/VERSION` and under BF-04. What remains open is the mirror: the owner confirms its location, then the image is copied with its digest unchanged.
+8. **The route from `db-net` to Bifrost.** `core-api` and `core-admin` would reach Bifrost over the database network once the processes run apart (section 12.2). To be solved before the Phase 2 staging deployment.
+9. **The full datasheets.** The pinned copies are a five-model sample (section 7.3). The full files must be obtained, reviewed and pinned before a real model is configured.
+10. **Bifrost's model-list refresh.** Whether `framework.pricing.live_models_sync_interval` keeps its default or is set to `0` is decided before the first built-in provider is declared (section 7.3). The fetch at start stays in either case.
+11. **How the consoles reach their APIs in development.** The consoles run on ports 5173 and 5174 and the APIs on 8081 and 8082, which are different origins, and Core sends no cross-origin headers. In `.env.example`, `ADMIN_BASE_URL` names the console's port, where no admin API answers, although the staff console uses that setting as its API address. To be settled before a console makes its first API call; ADR-30 recommends one origin per console and its API.
 
 ---
 
@@ -1426,7 +1465,7 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 | Open-source versus Enterprise boundary | Enterprise is a closed module layered on at run time; there are no build tags. | Verified (main; identifier present at tag) | BDRouter uses only the open-source gateway | BF-03 |
 | Enterprise-only features | Clustering, high availability and cross-node synchronisation; adaptive load balancing; circuit breaker; guardrails; role-based access control; admin API keys; SSO, OIDC and SCIM; audit logs; alerting; vault secret backends; access profiles; projects; business units; users and user-level governance; data access control; prompt deployments; branding; connectors for Datadog, BigQuery, Kafka, Pub/Sub and Splunk; Edge. | Enterprise-only | **None is used or assumed.** Where BDRouter needs the function (audit log, roles, alerting, staff authentication), Core implements it. | BF-10 |
 | Open-source feature set | Virtual keys; teams and customers (simple shape); budgets and rate limits; weighted key selection; request-level fallbacks; retries with key rotation; semantic cache plugin; logging plugin and log store; Prometheus telemetry; OpenTelemetry plugin; custom providers; model catalogue and pricing overrides; prompt repository; MCP gateway; relays; asynchronous inference; webhooks for asynchronous-job events only; custom Go plugins. | Verified (main; identifier present at tag) | A small subset; see section 7.6 for what is deliberately unused | BF-11 |
-| Distribution | Images at `docker.io/maximhq/bifrost` and `ghcr.io/maximhq/bifrost`, tagged `v<version>`. The image runs as uid 1000, listens on port 8080, binds all interfaces, declares a volume at `/app/data` and has a health check on `/health`. | Verified (main) for the image properties; Unverified for registry contents, image digest and signing of the v2.9.2 artefacts | Mirrored and pinned by digest; port never published | BF-04 |
+| Distribution | Images at `docker.io/maximhq/bifrost` and `ghcr.io/maximhq/bifrost`, tagged `v<version>`. The image runs as uid 1000, listens on port 8080, binds all interfaces, declares a volume at `/app/data` and has a health check on `/health`. | Verified (main) for the image properties; Unverified at Phase 0 for registry contents, image digest and signing of the v2.9.2 artefacts. Since recorded: the digest `sha256:1d0a243b…`; no signature found | Pinned by digest; to be mirrored; port never published | BF-04 |
 | Vendor performance claims | Roughly 11 to 59 microseconds of overhead at 5,000 requests per second against mocked upstreams | Unverified | Not used for sizing; own load test (CT-15) | BF-62 |
 
 ### A.2 Providers and API surface
@@ -1451,7 +1490,7 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 
 | Capability | Status in Bifrost OSS v2.9.2 | Verification label | How BDRouter uses it | Fact id |
 |---|---|---|---|---|
-| Virtual keys | Format `sk-bf-<uuid>`. Generated by the server when created over REST; only `config.json` can declare a chosen value. Accepted in `x-bf-vk`, or in several standard credential headers when the value starts with `sk-bf-`; on the inference path the last qualifying header wins. Values are stored reversibly and returned in plaintext by the admin API unless redaction is requested. A file value without the prefix is silently replaced, and an unresolved environment reference silently skips the key. | Verified (tag) | One static routing profile, `managed-default`; never a customer identity (ADR-06); canary after every start | BF-30 |
+| Virtual keys | Format `sk-bf-<uuid>`. Generated by the server when created over REST; only `config.json` can declare a chosen value. Accepted in `x-bf-vk`, or in several standard credential headers when the value starts with `sk-bf-`; on the inference path the last qualifying header wins. Values are stored reversibly and returned in plaintext by the admin API unless redaction is requested. A file value without the prefix is replaced, with only a warning in the log. An unresolved environment reference skips the key in the same way on an existing database and makes Bifrost exit on an empty one. | Verified (tag), with the observation noted under BF-30 | One static routing profile, `managed-default`; never a customer identity (ADR-06); canary after every start | BF-30 |
 | Mandatory inference authentication | `client.enforce_auth_on_inference` (code default true on fresh deployments) makes a credential mandatory and answers 401 `virtual_key_required` without one. A direct provider key also satisfies it. | Verified (tag) | Set to true explicitly; CT-02 | BF-31 |
 | Deny-by-default provider access per virtual key | Provider configurations with `allowed_models` and `key_ids`; an empty list allows nothing. A bare model name triggers weighted provider selection and automatically added fallbacks. This holds with top-level `version: 2` (the value the profile sets explicitly; with `1` an empty list allows everything; Verified (tag), see section 7.3). | Verified (main; identifier present at tag) | The profile lists exactly the allowed providers, models and keys; Core always names the provider | BF-33 |
 | Rate limiting | Open source. Counters are in process memory, checked against usage recorded after the response; concurrent requests overshoot; a crash can lose about 10 seconds of counters. | Verified (main; identifier present at tag) | **Not used for tenants.** Core rate-limits with Valkey. | BF-32 |
@@ -1484,7 +1523,7 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 | Caching | A semantic cache plugin exists. It needs a vector store (Redis with a search module, Weaviate, Qdrant, Pinecone, pgvector or chromem); plain Valkey without a search module does not work. The cache is opt-in per request and isolated per virtual key by default. A hit replays the original usage tokens. | Verified (main; identifier present at tag) | **Not used** in v1 (ADR-24) | BF-59 |
 | Observability: logging plugin, Prometheus telemetry, OpenTelemetry plugin | Open source | Verified (main; identifier present at tag) | Logging plugin used for evidence; the other two optional (section 13.6) | BF-11 |
 | Observability: alerting and the Datadog, BigQuery, Kafka, Pub/Sub and Splunk connectors | Not in the open-source gateway | Enterprise-only | Not available; alerts come from Core | BF-10 |
-| Pricing and model-parameter datasheets | Fetched from vendor-hosted URLs (24-hour synchronisation for pricing); no embedded copy. Both must be reachable on first boot with an empty database or the boot fails. Their content also drives compatibility parameter handling and cancel-billing behaviour. Both URLs can be pinned from `config.json`. | Verified (main; identifier present at tag) | Pinned to BDRouter-held copies; CT-01 | BF-60, BF-72 |
+| Pricing and model-parameter datasheets | Fetched from vendor-hosted URLs (24-hour synchronisation for pricing); no embedded copy. Both must be reachable on first boot with an empty database or the boot fails. Their content also drives compatibility parameter handling and cancel-billing behaviour. Both URLs can be pinned from `config.json`, also to `file://` paths. | Verified (main; identifier present at tag); `file://` support read at the tag | Pinned to BDRouter-held files, today the vendor's five-model sample; CT-01 | BF-60, BF-72 |
 
 ### A.5 Administration, configuration and extension
 
@@ -1494,7 +1533,7 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 | Admin API keys, role-based access control, single sign-on | Not in the open-source gateway | Enterprise-only | Not available; the single admin credential is treated as full control | BF-10 |
 | Configuration and stores | `config.json` and/or a database configuration store (SQLite by default, or PostgreSQL). Log store: SQLite, PostgreSQL (16 or newer enforced) or ClickHouse. Bifrost runs its own migrations into un-prefixed tables with no schema option. Secrets can be given as `env.VAR` references. | Verified (tag) for the store configuration shape and environment references; Verified (main) for the remainder | PostgreSQL for both stores, in a separate database `bifrost` (ADR-19) | BF-54 |
 | Configuration authority | `source_of_truth`: `split` (default) merges file sections into the database store and keeps database-only rows and dashboard or API edits; `config.json` makes every section present in the file authoritative at each start | Verified (tag) | `config.json` mode (ADR-29); CT-21 | BF-64 |
-| Encryption at rest | AES-256-GCM, opt-in through `BIFROST_ENCRYPTION_KEY`. Without it secrets are stored in plaintext. The key cannot be rotated without wiping the database. | Verified (main) | Set before first start; CT-28 | BF-54 |
+| Encryption at rest | AES-256-GCM, opt-in through `BIFROST_ENCRYPTION_KEY`. Without it secrets are stored in plaintext, and the start is healthy and without a warning. The key cannot be rotated without wiping the database. | Verified (main), with the observation noted under BF-54 | Set before first start; the deployment refuses to start without it; CT-28 | BF-54 |
 | Feature switches | `feature_flags.flags.warp.enabled: false` exists | Verified (tag) | Switched off | BF-70 |
 | Configuration switch for the announcements feed | None in `config.json` at v2.9.2; only `PUT /api/rss/settings`, stored in the configuration store. The feed is fetched only when the dashboard requests it. | Not supported (file switch); Verified (tag) | Egress blocked; optional one-time provisioning call | BF-70 |
 | Direct keys | Per-request provider keys: `client.allow_direct_keys` (default false) plus the header `x-bf-direct-key: true` plus the raw key in a credential header. Only for providers with a single-string API key; applies to the first provider only; a direct key alone satisfies inference authentication with no virtual-key restrictions. A value starting with `sk-bf-` is never treated as a direct key. A request served by a direct key reports the key id `header-provided`. | Verified (tag) | Off on the managed instance. Later, the mechanism for BYOK on a separate instance (ADR-23); CT-16 | BF-56, BF-68 |
@@ -1573,7 +1612,7 @@ Phase 1 gate tests that have no row here (CT-02, CT-04, CT-06, CT-12, CT-13, CT-
 
 ## Appendix C. Bifrost fact register
 
-These are the only statements about Bifrost that the BDRouter documents may assert. The numbering has gaps by design; there are 45 facts. Every label means "read", never "run".
+These are the only statements about Bifrost that the BDRouter documents may assert. The numbering has gaps by design; there are 45 facts. Every label means "read", never "run". What was seen when the pinned image ran is added to a fact as a note that starts with **Observed** ([section 1.3](#13-verification-labels-for-bifrost-statements)); the label itself does not change.
 
 ### C.1 Release and licence
 
@@ -1582,7 +1621,7 @@ These are the only statements about Bifrost that the BDRouter documents may asse
 | BF-01 | The latest stable release is gateway (transports) v2.9.2, dated 2026-12-18. It pins core v1.21.0, framework v1.18.0, governance plugin v1.12.8 and logging plugin v1.13.4. Modules are versioned independently; the Docker and NPX version is the transports version. | Verified (tag) |
 | BF-02 | The whole repository is Apache-2.0: a single root `LICENSE` ("Copyright 2025 H3 Labs Inc."), no `NOTICE` file, no commercially licensed directory. A third-party notices file lists MPL-2.0 Go dependencies and OFL fonts. Section 6 of the licence grants no trademark rights. Forking, modifying, embedding and commercial hosting are permitted. Not legal advice. | Verified (main; identifier present at tag) |
 | BF-03 | Enterprise is a closed module (`github.com/maximhq/bifrost-enterprise`) layered on at run time; there are no build tags. | Verified (main; identifier present at tag) |
-| BF-04 | Images are distributed at `docker.io/maximhq/bifrost` and `ghcr.io/maximhq/bifrost` with tags `v<version>`. The image runs as uid 1000, uses port 8080, binds `0.0.0.0`, declares `VOLUME /app/data` and has a health check on `/health`. The registry was not queried. Cosign signing exists only in the pipeline on `main`; whether the v2.9.2 artefacts are signed is not known. | Verified (main) for image properties; Unverified for registry contents, digest and signing |
+| BF-04 | Images are distributed at `docker.io/maximhq/bifrost` and `ghcr.io/maximhq/bifrost` with tags `v<version>`. The image runs as uid 1000, uses port 8080, binds `0.0.0.0`, declares `VOLUME /app/data` and has a health check on `/health`. At Phase 0 the registry was not queried. Cosign signing exists only in the pipeline on `main`. **Observed** on 2026-12-24: `docker.io` and `ghcr.io` both serve v2.9.2 with the index digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, for `linux/amd64` and `linux/arm64`. No signature was found: no cosign tag, no OCI referrer and no attestation in the image index, and the release workflows at the tag contain no image-signing step. Nothing was verified cryptographically. The checks are listed in `deploy/bifrost/README.md`. | Verified (main) for image properties; Unverified at Phase 0 for registry contents, digest and signing |
 | BF-05 | The release cadence is fast: eight releases between 2026-11-06 and 2026-12-18, and a patch release contained breaking changes. The "supported versions" table in Bifrost's security policy is stale; only the latest minor version gets fixes. The unreleased v3.0.0 on `main` removes routing rules, changes SDK interfaces (the `Account` interface grows from 3 to 10 methods), plugin initialisation signatures and passthrough defaults. | Docs-only for the cadence; Verified (main) for the remainder |
 
 ### C.2 Open-source and Enterprise boundary
@@ -1602,7 +1641,7 @@ These are the only statements about Bifrost that the BDRouter documents may asse
 
 | Id | Fact | Label |
 |---|---|---|
-| BF-30 | A virtual key has the form `sk-bf-<uuid>`. Over REST it is generated by the server and the caller cannot choose the value; only `config.json` can declare a value. A `config.json` value without the `sk-bf-` prefix is silently replaced by a generated one, and an unresolved environment reference silently skips the key: warnings only, and Bifrost still boots healthy. Changing the environment value is a rotation; the old value stays valid only for `client.vk_rotation_cooldown` (default 0). A virtual key is accepted in `x-bf-vk` (any value) or, when the value starts with `sk-bf-`, in `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`, `api-key`, `xi-api-key` or `ocp-apim-subscription-key`. There is no fixed header precedence on the inference path: the last qualifying header wins. Values are stored reversibly and returned in plaintext by the admin API unless `?redact_values=true`. | Verified (tag) |
+| BF-30 | A virtual key has the form `sk-bf-<uuid>`. Over REST it is generated by the server and the caller cannot choose the value; only `config.json` can declare a value. A `config.json` value without the `sk-bf-` prefix is silently replaced by a generated one, and an unresolved environment reference silently skips the key: warnings only, and Bifrost still boots healthy. Changing the environment value is a rotation; the old value stays valid only for `client.vk_rotation_cooldown` (default 0). A virtual key is accepted in `x-bf-vk` (any value) or, when the value starts with `sk-bf-`, in `Authorization: Bearer`, `x-api-key`, `x-goog-api-key`, `api-key`, `xi-api-key` or `ocp-apim-subscription-key`. There is no fixed header precedence on the inference path: the last qualifying header wins. Values are stored reversibly and returned in plaintext by the admin API unless `?redact_values=true`. **Observed** on `sha256:1d0a243b…` with `source_of_truth: "config.json"`: a value without the prefix behaves as read. An unresolved reference behaves as read only on an existing database: a warning, a healthy start, and 401 for Core. On an **empty** database it **contradicts** the reading: Bifrost exits with code 1 on a foreign-key error, because it skips the key but still tries to store the key's provider configurations. | Verified (tag) |
 | BF-31 | `client.enforce_auth_on_inference` (code default true on fresh deployments, although one documentation page says otherwise) makes a credential mandatory and answers 401 `virtual_key_required`. A direct provider key also satisfies it. | Verified (tag) |
 | BF-32 | Budgets are US-dollar `float64` caps with no currency field and no BDT. Enforcement is a pre-check of `usage >= limit` on already-recorded usage; usage is added after the response in an asynchronous goroutine and flushed to the database every 10 seconds. There is no reservation or hold and no estimate of the incoming request, so concurrent requests overshoot. The idempotency of Bifrost's own accounting is in memory with a 5-minute lifetime. Rate limits behave the same way. A crash can lose about 10 seconds of counters. | Verified (main; identifier present at tag) |
 | BF-33 | Provider configurations on a virtual key are deny-by-default (`allowed_models`, `key_ids`; empty means none). A virtual key used with a bare model name triggers weighted provider selection and automatically populated fallbacks. The empty-list meaning is selected by the top-level `version` key (section 7.3). | Verified (main; identifier present at tag) |
@@ -1630,13 +1669,13 @@ These are the only statements about Bifrost that the BDRouter documents may asse
 | BF-51 | Native inference routes: `POST /v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/images/generations` (and edits and variations), `GET /v1/models`; plus batches, files, containers, videos, and realtime over WebSocket; also `/v1/decisions` and `/v1/ocr`. There is no `/v1/moderations`. Per-provider support varies; the documentation's capability matrix is stale in places. | Verified (main; identifier present at tag) |
 | BF-52 | 42 built-in provider identifiers on `main` (among them openai, azure, anthropic, bedrock, vertex, gemini, mistral, groq, cohere, deepseek, xai, openrouter, ollama, vllm, perplexity, cerebras, fireworks, huggingface). Not compared with the tag. A custom provider is a named instance over a base type (openai, anthropic, gemini, bedrock, cohere, huggingface, replicate, typesafe) with its own base URL; it can be created at run time through `POST /api/providers`, with keys added in a second call. Models are addressed as `provider/model`. | Verified (main) |
 | BF-53 | Open-source admin authentication is one admin username and password (Basic, Bearer with base64 of `user:pass`, or a session cookie). With a configuration store but no auth configuration, a setup token locks `/api`. With **no** configuration store there is no admin authentication at all. | Verified (tag) |
-| BF-54 | Configuration: `config.json` and/or a database configuration store (SQLite by default, or PostgreSQL). Log store: SQLite, PostgreSQL (16 or newer enforced) or ClickHouse. Bifrost runs its own migrations into un-prefixed tables with no schema option, so it needs its own database. Secrets are given as `env.VAR` references. At-rest encryption (AES-256-GCM) is opt-in through `BIFROST_ENCRYPTION_KEY`; without it secrets are stored in plaintext; the key cannot be rotated without wiping the database. | Verified (tag) for the store configuration shape and environment references; Verified (main) for the remainder |
+| BF-54 | Configuration: `config.json` and/or a database configuration store (SQLite by default, or PostgreSQL). Log store: SQLite, PostgreSQL (16 or newer enforced) or ClickHouse. Bifrost runs its own migrations into un-prefixed tables with no schema option, so it needs its own database. Secrets are given as `env.VAR` references. At-rest encryption (AES-256-GCM) is opt-in through `BIFROST_ENCRYPTION_KEY`; without it secrets are stored in plaintext; the key cannot be rotated without wiping the database. `config.json` is not validated against the published schema at start (read at the tag). **Observed** on `sha256:1d0a243b…`: without `BIFROST_ENCRYPTION_KEY` Bifrost starts healthy, stores the virtual key with the status `plain_text` and logs no warning; the source has a warning for an empty key, but the start-up code does not reach it. A file with unknown or misplaced keys also starts healthy without a warning. | Verified (tag) for the store configuration shape and environment references; Verified (main) for the remainder |
 | BF-55 | Caller-controlled headers change behaviour: `x-bf-vk`, `x-bf-direct-key`, `x-bf-api-key(-id)`, `x-bf-eh-*`, `x-bf-dim-*`, `x-bf-lh-*`, `x-bf-cache-*`, `x-bf-session-*`, `x-bf-send-back-raw-*`, `x-bf-disable-content-logging`, `x-bf-async-*`, `x-request-id`, `traceparent` and `baggage`, and session headers of coding tools; plus the body field `fallbacks`. | Verified (main; identifier present at tag) |
 | BF-56 | Direct keys (a provider key supplied per request): `client.allow_direct_keys` (default false) plus the header `x-bf-direct-key: true` plus the raw key in `Authorization`, `x-api-key` or `x-goog-api-key`. Only for providers with a single-string API key. It applies to the first provider only; fallbacks run on stored gateway keys. A direct key alone satisfies inference authentication with no virtual-key restrictions; with a virtual key, governance still applies and charges catalogue cost. The stored-key alternative is `provider_configs[].key_ids` on a virtual key. | Verified (tag) |
 | BF-57 | Plugins have a rich hook interface: a transport pre-hook and a pre-request hook can reject; a post-request hook sees final usage and can calculate cost. The open-source gateway loads only Go `.so` plugins. The stock image is statically linked, so custom plugins need a self-built dynamic binary with the identical Go toolchain (1.27.4). There is no WebAssembly runtime. An undocumented compile-in route exists. | Verified (main; identifier present at tag) |
 | BF-58 | Embedding the Go SDK (`github.com/maximhq/bifrost/core`, Go 1.27.4) is possible but loses all HTTP transport features, and its interfaces are changing between v2.9.2 and `main`. | Verified (main; identifier present at tag) |
 | BF-59 | The semantic cache needs a vector store (Redis with search, Weaviate, Qdrant, Pinecone, pgvector or chromem). Plain Valkey without a search module does **not** work. The cache is opt-in per request and isolated per virtual key by default. A hit replays the original usage tokens. | Verified (main; identifier present at tag) |
-| BF-60 | The pricing datasheet is fetched from the vendor-hosted URL `https://getbifrost.ai/datasheet` with a 24-hour synchronisation. There is no embedded copy. Other default outbound calls: model parameters, the MCP library, the announcements feed. See BF-72 for the boot requirement. | Verified (main; identifier present at tag) |
+| BF-60 | The pricing datasheet is fetched from the vendor-hosted URL `https://getbifrost.ai/datasheet` with a 24-hour synchronisation. There is no embedded copy. Other default outbound calls: model parameters, the MCP library, the announcements feed. See BF-72 for the boot requirement. **Observed** on `sha256:1d0a243b…`, and read at the tag: this list is incomplete. For a declared built-in provider Bifrost requests the provider's model list (`GET /v1/models`) with the platform key at start, and announces a periodic refresh, by default every hour (`framework.pricing.live_models_sync_interval`, 3600 seconds; `0` turns off the refresh, not the request at start). A custom provider whose `allowed_requests` leaves out `list_models` is skipped. | Verified (main; identifier present at tag) |
 | BF-61 | Outbound webhooks exist only for asynchronous-job events; there is no per-request usage webhook. | Verified (main; identifier present at tag) |
 | BF-62 | Vendor performance claims (about 11 to 59 microseconds of overhead at 5,000 requests per second against mocked upstreams). | Unverified |
 | BF-63 | The compatibility plugin is open source and on by default when its flags are omitted. It may convert chat requests to the Responses API, drop parameters that the vendor model-parameters datasheet marks unsupported (including `max_completion_tokens`) and rewrite parameter values. Drops are reported in `extra_fields.dropped_compat_plugin_params` and conversions in `extra_fields.converted_request_type`. | Verified (tag), by reading; behaviour not executed |
@@ -1655,6 +1694,6 @@ These are the only statements about Bifrost that the BDRouter documents may asse
 For clarity, these items carry no stronger label than **Unverified** anywhere in the BDRouter documents:
 
 - the vendor's performance figures (BF-62);
-- the contents of the container registry, the image digest, and whether the v2.9.2 artefacts are signed (BF-04);
+- the origin of the v2.9.2 image in the cryptographic sense: its digest is recorded, but no signature was found that could be checked (BF-04);
 - all behaviour of converters for providers that do not use the OpenAI wire format (Anthropic, Gemini, Bedrock and others), for both usage reporting and output-cap handling;
 - whether Bifrost's cancel estimate still appears when content logging is disabled (BF-46; CT-22).

@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning) |
-| Date | 2026-12-20 |
+| Phase | 0 (architecture planning); Phase 1 is in progress |
+| Date | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) |
 
 ## Purpose and scope
@@ -15,11 +15,11 @@ starts, and gives a detailed plan for Phase 1. It also records which owner decis
 which tests of the AI gateway gate which piece of work.
 
 The roadmap contains no schedule dates and no duration estimates. The only dates in it are the date of this
-document and the dates of the Bifrost commits and releases that were examined. Phases are ordered by risk and
-by dependency, not by calendar. The repository is at a clean start: it holds a README and a project
-instruction file, and no code. No production domain, server, hosting environment, payment gateway, AI provider
-account or email provider exists, and nothing in this plan assumes one before the point where the plan says
-so explicitly.
+document, the dates of the Bifrost commits and releases that were examined, and the dates of Phase 1
+observations. Phases are ordered by risk and by dependency, not by calendar. **Phase 1 is in progress**; its
+state is in [section 4](#4-phase-1-in-detail). No production domain, server, hosting environment, payment
+gateway, AI provider account or email provider exists, and nothing in this plan assumes one before the point
+where the plan says so explicitly.
 
 This document owns the phase plan, the Phase 1 work packages, the mapping of contract tests to phases and the
 mapping of owner decisions to phases. The architecture, the data model, the API, the billing rules and the
@@ -100,6 +100,11 @@ how the statement was established during Phase 0.
 nothing was run. Where a label is attached to only part of a fact in the home document, this roadmap names the
 part, and treats the remainder as Verified (main). Turning a reading into a tested fact is the job of the
 contract tests in Phase 1.
+
+Notes marked **Observed in Phase 1** record what the running gateway did while the foundation was built, on
+2026-12-24, with the image `maximhq/bifrost:v2.9.2` at the digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. They do not change a label, and they
+are not contract-test results.
 
 ### 1.4 Principles
 
@@ -228,7 +233,7 @@ the first principle in [section 1.4](#14-principles).
 |---|---|
 | Nothing was built or run. Every Bifrost fact is a reading of source code, not an observed behaviour. | The contract tests of Phase 1 exist to observe each behaviour on the pinned image. |
 | The `main` branch is not the release. The two trees differ in 1,977 files, and `main` is a pre-release tree of an unreleased version 3.0.0 that contains breaking changes (BF-05, Verified (main)). Most code was read on `main` and spot-checked by identifier at the tag. | A fact labelled Verified (main; identifier present at tag) may behave differently in the release. Phase 1 tests the release, not `main`. |
-| The container registries were not queried. The image digest of v2.9.2 is unknown, and whether the v2.9.2 artefacts are signed is Unverified (BF-04). | Work package 1.5 records the digest when the image is first pulled. Until then every document shows `<to be recorded>`. |
+| The container registries were not queried. The image digest of v2.9.2 is unknown, and whether the v2.9.2 artefacts are signed is Unverified (BF-04). | Work package 1.5 records the digest when the image is first pulled. Until then every document shows `<to be recorded>`. This has since been done; see the Phase 1 record in work package 1.5. |
 | The public documentation site was not reachable; the documentation source in the repository was read in its place. | Possible small differences between the published site and the source read. |
 | Only OpenAI-wire behaviour was read in detail. The converters for other provider protocols (Anthropic, Gemini, Bedrock and others) are Unverified for usage reporting and for output-cap handling. | Covered only by CT-17, a real-provider test per launch model, which needs provider accounts that do not exist yet. |
 | The list of built-in providers was read on `main` and not compared with the tag (BF-52, Verified (main)). | A launch provider must be confirmed against the pinned release before it is planned on. |
@@ -252,6 +257,26 @@ No implementation starts before this review.
 
 Phase 1 is named "Foundation, verification and a walking skeleton". It is the only phase planned in detail,
 because its results can change the plan for every later phase.
+
+**Status on 2026-12-24: in progress.** No exit criterion of [section 4.7](#47-phase-1-exit-criteria) is claimed
+here, and the owner has not reviewed the phase. "In the repository" means that the deliverables are committed,
+with the exceptions named. Choices that this plan left open and that Phase 1 has made are written under the work
+packages as "Phase 1 record".
+
+| Work package | State |
+|---|---|
+| 1.1 Repository foundations | In the repository. Outstanding: the licence (OD-10) and the owner's repository settings (see 1.11) |
+| 1.2 Go module and binary skeleton | In the repository. `/readyz` reports the gateway as unavailable until 1.9 is wired in |
+| 1.3 Frontend workspace skeleton | In the repository |
+| 1.4 Development Compose and roles | In the repository. The environment as a whole becomes healthy only when 1.9 makes `core` ready |
+| 1.5 Bifrost pin, template and lint | In the repository, **except the image mirror**, whose location awaits the owner's confirmation |
+| 1.6 Mock upstream | In the repository |
+| 1.7 Contract tests | In progress |
+| 1.8 Migration runner and minimal schema | In the repository, with the development seed |
+| 1.9 Gateway port and adapter | In progress |
+| 1.10 Walking skeleton | In progress |
+| 1.11 CI pipeline | Workflows in the repository. Only the secret scan has run on GitHub so far |
+| 1.12 Phase 1 report | Not started |
 
 ### 4.1 Objectives
 
@@ -300,14 +325,14 @@ email provider.** Everything runs on a developer machine and in CI.
 | Server or hosting account | No | Docker Compose on a developer machine; CI runners |
 | Payment gateway or merchant account | No | Not needed: the skeleton's wallet is funded by a development seed |
 | Email provider and sender domain | No | Not needed in Phase 1; from Phase 3 the development mail catcher `mailpit` |
-| Secrets | No real secret | Development placeholders prefixed `dev-only-`; a seeded API key generated locally and never committed |
+| Secrets | No real secret | Development placeholders prefixed `dev-only-` (one exception, see 1.1); a seeded API key generated locally and never committed |
 
 Phase 1 does download public artefacts once: the Bifrost container image, the other pinned base images, and
 the two Bifrost datasheets described in work package 1.5. None of these needs an account.
 
 Two items are open and are raised again in [section 12](#12-open-questions-and-owner-decisions): the
-repository has no licence (OD-10), and no location has been chosen for the mirror of the Bifrost image. Neither
-blocks Phase 1.
+repository has no licence (OD-10), and the location for the mirror of the Bifrost image is proposed (work
+package 1.5) but not confirmed by the owner. Neither blocks Phase 1.
 
 ### 4.4 Work packages
 
@@ -369,6 +394,23 @@ added to CI when it exists.
 - The README explains how to start the development environment and how to run the tests, and says plainly
   that no production environment exists.
 
+*Phase 1 record*
+
+- **Variable names** are fixed by `.env.example`; the names of the secrets are listed in section 10.4 of
+  [SECURITY.md](./SECURITY.md). One placeholder does not start with `dev-only-`: the profile credential is
+  `sk-bf-dev-only-managed-default`, because Bifrost replaces a value without the `sk-bf-` prefix.
+- **Make targets** are the one entry point for local work and CI:
+
+  | Purpose | Targets |
+  |---|---|
+  | Setup | `help`, `tools` (pinned tools into `.bin/`), `hooks` (enables the pre-commit secret scan in this clone) |
+  | Checks without containers | `lint`, `test`, `build`, `arch-check`, `bifrost-lint`, `web-check`, `api-client`, `api-client-check`, `vuln-check`, `secret-scan`, `secret-scan-staged` |
+  | Development environment | `dev-up`, `dev-down` (keeps the data), `dev-reset` (deletes the data), `seed`, `dev-check` |
+  | Images and suites that need Docker | `images`, `test-integration`, `test-contract`, `test-e2e` |
+
+- The directories `tests/contract` and `tests/e2e` arrive with 1.7 and 1.10. `tests/load` is not created before
+  Phase 9 needs it.
+
 #### 1.2 Go module and `bdrouter` binary skeleton
 
 *Depends on:* 1.1.
@@ -397,6 +439,17 @@ added to CI when it exists.
   in log output.
 - The architecture check fails when a deliberately wrong import is introduced, and passes on the real tree.
 - Lint and unit tests pass.
+
+*Phase 1 record*
+
+- The binary has an eighth subcommand, `healthcheck`, which asks the local process for `/readyz`. The minimal
+  base image has no shell or HTTP client that a container health check could use.
+- The adapter imports its port, so the port cannot import the adapter in Go. The architecture check therefore
+  also allows one wiring file, `cmd/bdrouter/gateway.go`, to import it. That file may still not mention gateway
+  headers, virtual keys or `extra_fields`.
+- `bdrouter serve` refuses to start when it is given `MIGRATE_DATABASE_URL`, the credential of the owner role.
+- The refusal of `dev-only-` secrets outside development is **not** built. It must exist before the staging
+  milestone of [Phase 2](#51-phase-2-money-core-hardening).
 
 #### 1.3 Frontend workspace skeleton
 
@@ -445,6 +498,16 @@ added to CI when it exists.
   the environment.
 
 The production topology is not designed here. It is decided together with the hosting target (OD-11).
+
+*Phase 1 record*
+
+- `gw-net`, `db-net` and `cache-net` use Docker's isolated mode, because on Linux a host otherwise reaches a
+  container by its address although no port is published. This needs Docker Engine 28 or newer.
+- Published ports are bound to `127.0.0.1`. PostgreSQL publishes none.
+- `make dev-check` tests the isolation, the roles, the restart and the reset on a throwaway stack. No CI job runs
+  it yet.
+- Bifrost is reachable by every member of `db-net`. This is harmless while one `core` service runs everything,
+  and must be solved before the staging milestone (section 8.1 of [SECURITY.md](./SECURITY.md)).
 
 #### 1.5 Bifrost pin, mirror, configuration template and configuration lint
 
@@ -509,6 +572,11 @@ is silently replaced by a generated one, and an unresolved environment reference
 Bifrost still starts and reports healthy (BF-30, Verified (tag)). A healthy Bifrost is therefore not proof of a
 working profile, and the lint cannot catch this case. Only an authenticated request can.
 
+**Observed in Phase 1:** the unresolved reference behaves this way only with an existing database. On a first
+start with an empty database, Bifrost exits with an error instead. Three other missing values do give a healthy
+gateway without any warning: the encryption key (secrets are then stored in plaintext), the setup token and the
+provider key. The Compose file therefore refuses to start the gateway while one of its variables is empty.
+
 *Configuration lint rules.* The first rule is required by the deployment profile in
 [ARCHITECTURE.md](./ARCHITECTURE.md). The others are proposed here, derived from the same profile, and are
 confirmed when this work package starts.
@@ -531,6 +599,44 @@ confirmed when this work package starts.
    or `pricing_url`, `model_parameters_url` or `mcp_library_sync_interval` outside `framework.pricing`; if
    `framework.pricing.pricing_url` or `framework.pricing.model_parameters_url` is absent; or if
    `framework.pricing.mcp_library_sync_interval` is not `0`.
+7. *(Added when the lint was built.)* Fail if a file property of the profile that rules 1 to 6 do not name is
+   missing or wrong: both stores enabled on PostgreSQL; the setup token, the encryption key and the admin
+   credential present; `extra_fields_placement`, the logging plugin, content logging off and both per-request
+   overrides off; the `warp` flag off; both datasheet URLs of the form `file:///`; `max_retries` of 1, explicit
+   timeouts for every provider, and `on_client_disconnect` at `cancel` where it is set; `openai_config` declared where the
+   provider type honours it; every virtual key with an exact list of providers, models and keys; no route exempt
+   from authentication; and none of the unused sections configured. Without this rule, a file with content logging
+   switched on would pass.
+
+*Phase 1 record*
+
+- **Digest.** `deploy/bifrost/VERSION` holds v2.9.2 and the digest given in
+  [section 1.3](#13-verification-labels-for-statements-about-bifrost), recorded when the image was pulled.
+- **Signature.** None was found on `docker.io` or `ghcr.io` on 2026-12-24. The label Unverified of BF-04 stays;
+  trust rests on the digest.
+- **Mirror: proposed, awaiting the owner's confirmation.** The proposed location is
+  `ghcr.io/<repository owner>/bdrouter-bifrost`, as a private package of the account that owns this repository. It
+  needs no new account. Nothing has been pushed, so this deliverable is open.
+- **Datasheets are served as files.** The directory `deploy/bifrost/datasheets/` is mounted read-only and the
+  template uses `file:///` URLs. This replaces the suggestion to serve them from the `mock-upstream` container.
+  The copies are the vendor's sample of five models from the release tag; the full datasheets must be pinned
+  before any real model is configured.
+- **The lint is the only check of the file.** Rule 6 relies on what the schema says. Observed in Phase 1: the
+  gateway itself never checks the file against the schema, and a file with a misplaced or unknown key started
+  healthy without a warning. The lint also refuses a repeated key, in any mix of upper and lower case, and
+  applies rule 1 to custom providers too.
+- **Known gaps of the lint.** Each was reproduced; the committed template is not affected. The lint accepts a file
+  in which:
+  - an optional key has another letter case, for example `Allow_All_Providers` on a virtual key. Bifrost obeys
+    such a key, so the checks that only forbid a value do not see it;
+  - a credential is a literal inside an object, `{"value": "…"}`, which Bifrost reads as plain text, or a literal
+    under a name that rule 2 does not know, such as `credentials_json` or `connection_string`;
+  - a plugin other than the semantic cache is configured (an exporter such as `otel` does not follow
+    `client.disable_content_logging`), or content is kept in object storage
+    (`client.retain_content_in_object_storage`);
+  - an optional key below the top level is unknown or misspelled. Bifrost ignores such a key.
+- **No built-in provider is declared,** because the schema requires at least one key for each and no provider
+  account exists.
 
 *Acceptance criteria*
 
@@ -652,6 +758,20 @@ login, roles and the approval workflow itself stay in Phase 3.
 - The seed prints the generated API key once on the local console, in the format
   `bdr_live_<key_prefix>_<secret><checksum>`. The key is stored only as a keyed hash and appears in no file.
 
+*Phase 1 record*
+
+- The migrations create the subset above. The remaining choices they made are recorded in
+  [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md).
+- **The seed command is `make seed`,** after `make dev-up`. It runs the Compose service `seed`, that is, the
+  separate program `apps/core/cmd/devseed` with the flag `-dev`, in an image of its own; the `bdrouter` binary and
+  the Core image do not contain it. It connects as `bdrouter_app` and refuses an `API_KEY_PEPPER` without the
+  `dev-only-` prefix.
+- Standard output holds only the key; the notice goes to standard error. Each run issues one more key, while the
+  organization, the prices and the balance are created once.
+- The starting balance of 500 BDT (ILLUSTRATIVE) is posted as a goodwill credit, because a top-up would need a
+  payment intent. The seed therefore creates a third approved request, of kind `goodwill_credit`.
+- The key encoding that the seed uses is described in section 4.3 of [SECURITY.md](./SECURITY.md).
+
 #### 1.9 The `aigateway` port and the Bifrost adapter (non-streaming chat)
 
 *Depends on:* 1.2; the relevant contract results from 1.7 (CT-02, CT-03, CT-04, CT-06, CT-20, CT-23, CT-24).
@@ -772,6 +892,21 @@ Further cases:
 
 Branch protection and the enforcement of `CODEOWNERS` are repository settings. They need an action by the
 repository owner and are listed in the Phase 1 report if they are not yet in place.
+
+*Phase 1 record*
+
+- There are two workflows. `ci.yml` runs on pull requests and on the default branch, with the jobs Go checks,
+  frontend, Core integration tests, dependency scan, image builds, contract tests and end-to-end test.
+  `secret-scan.yml` runs on every push to any branch and on every pull request, over the full history. Its
+  scope and limits are in section 15.2 of [SECURITY.md](./SECURITY.md).
+- On 2026-12-24 the secret scan had run on GitHub and passed; `ci.yml` had not run yet. The proof with a planted
+  credential was done in a temporary clone; the proof in CI is outstanding.
+- The dependency scan covers the Go modules and the frontend packages. A cool-down of 7 days applies to newly
+  resolved frontend packages only. Automated update pull requests are not configured and belong to no phase
+  yet (section 15.4 of [SECURITY.md](./SECURITY.md)).
+- **Settings that need the owner on GitHub,** none of them in place on 2026-12-24: private vulnerability
+  reporting; secret scanning and push protection; protection of `main` with pull requests, passing checks and
+  code-owner review.
 
 #### 1.12 Phase 1 report
 
@@ -961,7 +1096,10 @@ Bifrost. The phase works on the walking skeleton with seeded data; real customer
 - A first measurement of contention on a single busy wallet row.
 - **Milestone: first staging deployment**, on a single host with Docker Compose. It needs the hosting decision
   OD-11. It can run entirely against the mock upstream, so it needs no provider account, and it does not need
-  to be reachable from the internet.
+  to be reachable from the internet. Two controls that Phase 1 does not have must exist first: the refusal of
+  `dev-only-` secrets in a non-development start (section 10.4 of [SECURITY.md](./SECURITY.md)), and, if Core runs
+  as separate processes, a network layout in which `db-net` gives `core-api` and `core-admin` no route to
+  Bifrost (section 8.1 there).
 
 No architecture decision assigns the `cancel` disconnect policy to a phase; this roadmap places it here, as
 conditional work: it is built only if CT-08, CT-19 and CT-22 showed that cancel evidence exists, and it stays
@@ -1643,7 +1781,7 @@ each group of controls is built, so that no phase ships a surface before its con
 | Phase | Security work |
 |---|---|
 | 1 | Secret scanning in CI and before commit; actions pinned by commit SHA; no secret available to pull requests from forks; `.env.example` with `dev-only-` placeholders; Bifrost image pinned by digest and mirrored; configuration lint; network separation in Compose; database roles; the hygiene and privacy contract tests (CT-11, CT-14, CT-22, CT-23, CT-28); the architecture check for the anti-corruption layer |
-| 2 | No content in logs on the streaming path; re-encoding of every streamed chunk; the output cap and timeouts as bounds on cost amplification; per-process secrets on staging; container scanning and a software bill of materials from the staging milestone |
+| 2 | No content in logs on the streaming path; re-encoding of every streamed chunk; the output cap and timeouts as bounds on cost amplification; per-process secrets on staging; before staging, the refusal of `dev-only-` secrets outside development; container scanning and a software bill of materials from the staging milestone |
 | 3 | Password hashing, hashed session tokens, cookie and CSRF protection, session rotation, throttling, uniform answers against account enumeration; API-key hashing with a versioned pepper; the sealed authentication cache; a Valkey access-control user per process; staff separation with mandatory TOTP; the hash-chained audit log; security events; tenant-isolation tests; export of the audit chain head outside the database and the chain verification job (the head is exported to a development location until OD-11 fixes the real target) |
 | 4 | An approved request behind every price and exchange-rate version, and a second, different staff user for a change beyond the guard-rail percentage; the rule that content URLs must be `data:` URIs, which closes the server-side fetch path of the gateway (BF-66, Verified (main; identifier present at tag)); probe and drift check |
 | 5 | Limits on top-up claims; sign-up verification and no free credit; before a beta, the acceptable-use policy, the abuse-response procedure and the disclosure that providers receive customer prompts; the staff-run account-deletion procedure |
@@ -1727,8 +1865,8 @@ This section lists risks to the *order and feasibility of the work*. Risks to th
 | Payment gateway capabilities are unknown | The scope of Phase 7 cannot be estimated | Manual top-up is the launch path; Phase 7 is planned only after OD-04 |
 | Legal, tax and regulatory review is outstanding | A late change to top-up postings, invoices, retention or sign-up | The ledger already has a tax account; decisions OD-05 and OD-14 are raised now |
 | Bifrost release churn, and breaking changes in the unreleased version 3.0.0 | The pinned version ages; an upgrade is real work | Pin by digest; upgrade procedure in [section 7.4](#74-gateway-upgrades); the adapter is the only code that changes |
-| The signing status of the v2.9.2 image is Unverified | Supply-chain assurance rests on the digest alone | Record the digest, mirror the image, record the signing status in 1.5 |
-| No registry has been chosen for the image mirror | Work package 1.5 cannot complete its mirror step | 1.5 proposes a location; the pin by digest does not depend on it |
+| The signing status of the v2.9.2 image is Unverified | Supply-chain assurance rests on the digest alone | Record the digest, mirror the image, record the signing status in 1.5. Phase 1 recorded the digest and found no signature |
+| No registry has been confirmed for the image mirror | Work package 1.5 cannot complete its mirror step | 1.5 proposes a location, which awaits the owner's confirmation; the pin by digest does not depend on it |
 | Gateway evidence is lossy | More absorbed cost; reconciliation gaps | Measured by CT-07 and CT-13 in Phase 1, before Phase 2 depends on it |
 | A single-replica gateway that needs a restart for every configuration change | Staging and beta operations are interrupted by catalog changes | Drain mode in Phase 4; changes are batched; high availability is on the later backlog |
 | Contention on a busy wallet row is discovered late | A design change in Phase 9 | First measurement in Phase 2; the scale path is documented |
@@ -1741,6 +1879,9 @@ This section lists risks to the *order and feasibility of the work*. Risks to th
 ---
 
 ## 11. Recommended next task
+
+*This section is the recommendation made at the end of Phase 0 and is kept as it was written. Phase 1 has started
+since; its current state is in [section 4](#4-phase-1-in-detail).*
 
 **Implementation waits for the owner's review of these seven documents.** Nothing below starts before that
 review, and the review may change it.
@@ -1798,9 +1939,9 @@ sense of the OD list, but each needs an answer at a review gate.
 
 | Question | Proposed answer | Needed by |
 |---|---|---|
-| Where is the pinned Bifrost image mirrored? | Proposed in work package 1.5; it must need no new external account in Phase 1 | Phase 1 |
-| How are the pinned datasheet copies served to Bifrost in Compose and CI? | From the `mock-upstream` container, unless CT-01 shows another need | Phase 1 |
-| Which tables form the minimal schema of the walking skeleton? | The subset in work package 1.8 | Phase 1 |
+| Where is the pinned Bifrost image mirrored? | Proposed: `ghcr.io/<repository owner>/bdrouter-bifrost`, private (work package 1.5). It needs no new external account. Awaits the owner's confirmation | Phase 1 |
+| How are the pinned datasheet copies served to Bifrost in Compose and CI? | Answered in Phase 1: as files on a read-only mount, with `file:///` URLs. The original proposal was the `mock-upstream` container | Phase 1 |
+| Which tables form the minimal schema of the walking skeleton? | Answered in Phase 1: the subset in work package 1.8, which the migrations create | Phase 1 |
 | Where does the Phase 1 report live, and what is it called? | A document under `docs/` | Phase 1 review |
 | What happens when a contract test without a predefined disposition fails? | Stop and review ([section 7.3](#73-tests-without-a-predefined-disposition)) | Phase 1 |
 | In which phase is the `cancel` disconnect policy built? | Phase 2, and only if CT-08, CT-19 and CT-22 pass and OD-02 allows it | Phase 2 |

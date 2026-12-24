@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning) |
-| Date | 2026-12-20 |
+| Phase | 0 (architecture planning); Phase 1 is in progress |
+| Date | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -15,8 +15,9 @@ console, the **Admin API** used by staff, the inbound payment webhooks (a later 
 operational endpoints. It is the home of all endpoint contracts: paths, parameters, response shapes, error
 formats, headers, idempotency rules and compatibility notes.
 
-It is a design, not an implementation. Nothing described here has been built. The machine-readable OpenAPI 3.1
-files are written in Phase 1 and then become the source of truth (section 8). No production domain, server,
+It is a design, not an implementation. Phase 1 wrote the machine-readable OpenAPI 3.1 files, which are the
+source of truth (section 8). Their first version fixes shared conventions and error formats and describes no
+endpoint; each endpoint is added to them together with its handler. No production domain, server,
 hosting environment or payment gateway exists, so every base URL is a placeholder such as
 `{INFERENCE_BASE_URL}`. All JSON examples are minimal and illustrative; every price, exchange rate and volume in
 an example is ILLUSTRATIVE and is not a real BDRouter price or rate.
@@ -232,7 +233,7 @@ List endpoints on the Management and Admin APIs use cursor pagination.
 | Response | `{"data": [...], "next_cursor": "<opaque>" }`; `next_cursor` is `null` on the last page |
 | Order | Newest first unless an endpoint states otherwise; the order is stable because ids are UUIDv7 |
 | Cursor | Opaque to clients; valid only with the same filters; clients must not construct or parse it |
-| Page size | Default and maximum are fixed in the OpenAPI files in Phase 1 (proposal: default 50, maximum 200) |
+| Page size | Default 50, maximum 200 (the `limit` parameter in `management.yaml` and `admin.yaml`) |
 | Totals | No total count is returned |
 
 The Inference API does not paginate: `GET /v1/models` returns the complete list.
@@ -323,14 +324,21 @@ authorization: Bearer bdr_live_<key_prefix>_<secret><checksum>
 | Part | Description |
 |---|---|
 | `bdr_live_` | Fixed prefix. There is no `test` environment in the first release. |
-| `<key_prefix>` | 12 characters; the public lookup id of the key. |
-| `<secret>` | 256 bits of randomness, encoded as text. |
-| `<checksum>` | 6 characters. A malformed key is rejected before any lookup, and secret scanners can match the pattern. |
+| `<key_prefix>` | 12 random characters from `A`–`Z` and `2`–`7`; the public lookup id of the key. |
+| `<secret>` | 256 bits of randomness (32 random bytes), encoded as 43 characters in base 62. |
+| `<checksum>` | 6 characters: the CRC-32 (IEEE) of everything before it, `bdr_live_` included, in base 62. A malformed key is rejected before any lookup, and secret scanners can match the pattern. It is not a security measure. |
+
+This encoding was chosen in Phase 1 (`apps/core/internal/apikeys`). Base 62 uses the digits `0`–`9`, `a`–`z`,
+`A`–`Z` in that order, padded on the left with `0` to the fixed length. A key is therefore always 71 characters
+long, and no part after `bdr_live_` contains an underscore. Clients should treat a key as an opaque string. No
+customer key exists yet, so Phase 3 confirms or changes the encoding ([SECURITY.md](./SECURITY.md) section 20.2,
+item 13).
 
 Rules:
 
 - The full key is shown exactly once, when it is created or rotated in the Management API (section 4.6). Core
-  stores only a keyed hash of the secret, together with the key prefix and the last four characters.
+  stores only a keyed hash of the secret, together with the key prefix and the last four characters, which are
+  part of the checksum and not of the secret.
 - A BDRouter key never starts with `sk-bf-`. That prefix belongs to the gateway's own virtual keys (BF-30,
   Verified (tag)), which are internal routing profiles and are never issued to customers (ADR-06).
 - Scopes: `inference` is required for `POST /v1/chat/completions` and `POST /v1/embeddings`; `models.read` is
@@ -683,7 +691,7 @@ open and fixed in the OpenAPI file (API-Q25).
 | 401 | `authentication_error` | `invalid_api_key` | No |
 | 402 | `insufficient_balance` | `insufficient_balance` | No (top up first) |
 | 403 | `permission_error` | `permission_denied`, `account_suspended`, `model_not_allowed`, `wallet_inactive` | No |
-| 404 | `not_found_error` | `model_not_found` | No |
+| 404 | `not_found_error` | `model_not_found`, `not_found` | No |
 | 413 | `invalid_request_error` | `request_too_large` | No |
 | 429 | `rate_limit_error` | `rate_limit_exceeded`, `concurrency_limit_exceeded` | Yes, after `retry-after` |
 | 500 | `api_error` | `internal_error` | Yes |
@@ -705,6 +713,7 @@ not loop on a condition that only a top-up can fix.
 | Organization suspended | 403 `account_suspended` | No |
 | Model is not in the key's `allowed_models` | 403 `model_not_allowed` | No |
 | Model slug unknown | 404 `model_not_found` | No |
+| The path, or the method on that path, is not an endpoint of this API; answered without authentication | 404 `not_found` | No |
 | Model exists but cannot be served now (no active route) | 503 `model_unavailable` | No |
 | Body is not valid JSON, a required field is missing, or a value is out of range | 400 `invalid_request` | No |
 | A rejected or unknown parameter, or a capability the model lacks | 400 `unsupported_parameter` | No |
@@ -773,7 +782,7 @@ target scale is an owner decision (OD-15).
 
 | Limit | Where it is set | When exceeded |
 |---|---|---|
-| Request body size | Core configuration; the gateway's own body limit is set to match | 413 `request_too_large` |
+| Request body size | Core configuration (`MAX_REQUEST_BODY_BYTES`; default 10 MiB, that is 10,485,760 bytes; one value for all three surfaces); the gateway's own body limit is set to match | 413 `request_too_large` |
 | Pre-authentication rate per client IP | Core configuration | 429 `rate_limit_exceeded` |
 | Requests per minute and tokens per minute, per key | The key's `rpm_limit` and `tpm_limit` (optional) | 429 `rate_limit_exceeded` |
 | Requests per minute and tokens per minute, per organization | Organization limits, set by staff | 429 `rate_limit_exceeded` |
@@ -899,16 +908,18 @@ Illustrative example:
 }
 ```
 
-The `type` value identifies the problem class and is not a link that clients should fetch. Its URI scheme is
-fixed in Phase 1; because no domain is assumed, it will not be a web address on a BDRouter domain unless the
-owner later decides so.
+The `type` value identifies the problem class and is not a link that clients should fetch. It is the URN
+`urn:bdrouter:problem:<code>`, chosen in Phase 1 because no domain is assumed; it is not a web address on a
+BDRouter domain unless the owner later decides so. The OpenAPI files declare the members `type`, `title`,
+`status`, `code` and `request_id`; `detail` and `errors` are added with the first endpoint that returns them.
 
 One problem code, `idempotency_replay` (section 2.7), is fixed: it is also used by
-[BILLING_DESIGN.md](./BILLING_DESIGN.md) (idempotency map), SECURITY.md and DATABASE_SCHEMA.md. The other codes
-below are proposed here as the vocabulary for the OpenAPI files (API-Q21) and are used in the endpoint tables of
-this section and of section 5.
+[BILLING_DESIGN.md](./BILLING_DESIGN.md) (idempotency map), SECURITY.md and DATABASE_SCHEMA.md. The codes marked
+"Phase 1" are the ones the shared request handling of Core already returns. The other codes below are proposed
+here as the vocabulary for the OpenAPI files (API-Q21) and are used in the endpoint tables of this section and
+of section 5.
 
-| HTTP | `code` (proposed unless marked fixed) | Meaning |
+| HTTP | `code` (proposed unless marked) | Meaning |
 |---|---|---|
 | 400 | `malformed_request` | The body is not valid JSON or a parameter cannot be parsed |
 | 401 | `unauthenticated` | No valid session |
@@ -917,12 +928,13 @@ this section and of section 5.
 | 403 | `csrf_failed` | CSRF token missing or wrong |
 | 403 | `forbidden` | The principal may not perform this action |
 | 403 | `email_not_verified` | The action needs a verified email address |
-| 404 | `not_found` | The resource does not exist or is not visible to the caller |
+| 404 | `not_found` (Phase 1) | The endpoint or the resource does not exist, or the resource is not visible to the caller |
 | 409 | `conflict` | The request conflicts with the current state (specific codes are named in the tables) |
 | 409 | `idempotency_replay` (fixed) | Replay of a completed secret-bearing request; carries `resource_type` and `resource_id` |
+| 413 | `request_too_large` (Phase 1) | The request body is larger than the limit (section 3.11) |
 | 422 | `validation_failed` | A field failed validation; see `errors` |
 | 429 | `rate_limited` | Throttled; see `retry-after` |
-| 500 | `internal_error` | Unexpected failure |
+| 500 | `internal_error` (Phase 1) | Unexpected failure |
 | 503 | `service_unavailable` | A dependency is unavailable |
 
 ### 4.3 Authorization model
@@ -1121,7 +1133,7 @@ Request object:
 
 | Field group | Fields |
 |---|---|
-| Identity | `id` (the `request_id`), `api_key_id`, `model` (slug), `endpoint`, `stream`, `billing_mode` (`managed`; `byok` Later) |
+| Identity | `id` (the `request_id`), `api_key_id`, `model` (slug), `endpoint` (`chat_completions`, `embeddings`), `stream`, `billing_mode` (`managed`; `byok` Later) |
 | State | `status` (`reserved`, `in_flight`, `settling`, `settled`, `released`), `outcome` (`success`, `upstream_error`, `gateway_error`, `platform_error`, `client_cancelled`, `timeout`, `content_filtered`, `abandoned`, or `null` while running), `http_status`, `error_type`, `error_code` |
 | Timing | `started_at`, `first_byte_at`, `completed_at`, `duration_ms`, `ttfb_ms` |
 | Usage | `input_tokens`, `output_tokens`, `cached_read_tokens`, `cached_write_tokens`, `reasoning_tokens`, `total_tokens`, `usage_source` (`provider_reported`, `gateway_reported`, `gateway_estimated`, `core_estimate`, `none`), `estimated` (boolean) |
@@ -1204,9 +1216,9 @@ The Admin API's resource groups, the operations in each group, the roles, and th
 second person are shared with [SECURITY.md](./SECURITY.md), [BILLING_DESIGN.md](./BILLING_DESIGN.md) and
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md). One literal path, `POST /routes/{id}/probe`, is also named in
 [ARCHITECTURE.md](./ARCHITECTURE.md). The other paths below are this document's proposed mapping of those groups
-onto REST resources and become final when the Admin OpenAPI file is written in Phase 1. Operations that those
-documents require but that have no endpoint yet are listed in section 9 (API-Q15) instead of being invented
-here.
+onto REST resources and become final when the phase that implements a group adds it to `admin.yaml`; the Phase 1
+version of that file has no path. Operations that those documents require but that have no endpoint yet are
+listed in section 9 (API-Q15) instead of being invented here.
 
 ### 5.1 Listener, staff session and TOTP
 
@@ -1682,8 +1694,8 @@ are not affected by drain mode.
 
 | Response part | Content |
 |---|---|
-| `gateway` | `instance`, `pinned_version` (the release tag from the deployment's version file; the image digest is recorded there in Phase 1 and is shown as recorded), `live` (the gateway's health endpoint answered), `checked_at` |
-| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). |
+| `gateway` | `instance`, `pinned_version` (the release tag from the deployment's version file, `deploy/bifrost/VERSION`; the image digest is recorded there too and is shown as recorded), `live` (the gateway's health endpoint answered), `checked_at` |
+| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). Observed in Phase 1 on the image `maximhq/bifrost:v2.9.2`, digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`: this holds for a value without the `sk-bf-` prefix, and for a missing value when the gateway already has its database; on a first start with an empty database a missing value makes the gateway exit instead. |
 | `drift` | Result of the last drift check: `checked_at`, number of active routes checked, and the routes that are no longer routable |
 | `evidence` | `dropped_logs`: the gateway's counter of log rows it dropped (BF-67; the route is Verified (tag), the field contents were read on main), with `checked_at`. A rising counter means usage evidence for that window is incomplete. |
 
@@ -1737,12 +1749,13 @@ customers; no outbound webhook is designed.
 |---|---|---|
 | `GET /healthz` | Liveness: the process is running and can answer | No dependency checks; used by the container runtime |
 | `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
-| `GET /metrics` | Operational metrics for scraping | The exposition format is fixed in Phase 1 |
+| `GET /metrics` | Operational metrics for scraping | Prometheus exposition format |
 
 Rules:
 
-- These endpoints are internal only. They are not routed by the public reverse proxy and are not part of any
-  versioned API.
+- These endpoints are internal only. Core serves them on a listener of their own (`INTERNAL_LISTEN_ADDR`),
+  apart from the listeners of the three APIs. They are not routed by the public reverse proxy and are not part
+  of any versioned API.
 - They need no customer or staff credential and therefore must never return secrets, customer data or
   configuration values. Their network exposure is a deployment control ([SECURITY.md](./SECURITY.md)).
 - Readiness is about Core's own dependencies. A Valkey outage degrades rate limiting to a conservative
@@ -1760,13 +1773,15 @@ Rules:
 
 | Stage | Source of truth |
 |---|---|
-| Phase 0 (now) | This document. It is a design; nothing is implemented. |
+| Phase 0 | This document. It is a design. |
 | From Phase 1 | Three OpenAPI 3.1 files in the repository: `apps/core/api/openapi/inference.yaml`, `management.yaml` and `admin.yaml`. Phase 1 creates their skeletons; each later phase fills in the groups it implements. |
 | After Phase 1 | Where this document and an OpenAPI file disagree, the OpenAPI file wins and this document is corrected. Changes to an API are made in the OpenAPI file first. |
 
-The TypeScript client used by both frontends (`packages/api-client`) is generated from the OpenAPI files, so the
-consoles cannot drift from the contract. Items marked "proposal" or "fixed in the OpenAPI file" in this document
-(page sizes, problem codes, header names, value formats) are decided when those files are written.
+The TypeScript client for both frontends (`packages/api-client`) is generated from `management.yaml` and
+`admin.yaml`, so the consoles cannot drift from the contract. The Phase 1 skeletons fixed the page sizes, the
+problem `type` and the codes `not_found`, `request_too_large` and `internal_error`. Other items marked "proposal"
+or "fixed in the OpenAPI file" in this document (problem codes, header names, value formats) are decided when the
+endpoint concerned is added to its file.
 
 ### 8.2 Versioning
 
@@ -1861,7 +1876,7 @@ records a decision that is already part of this design; its id is kept so that r
 | API-Q18 | Settled: a claim whose verified amount differs is rejected and the customer files a corrected claim; the reference uniqueness applies only to intents that are not `rejected`, `cancelled` or `expired` (partial unique index) (sections 4.8 and 5.15). | — | — |
 | API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503 | OpenAPI |
 | API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached, 502 when it answers with a fault | OpenAPI |
-| API-Q21 | Conventions proposed in this document only: RFC 3339 timestamps, page sizes, the problem code vocabulary, the problem `type` URI scheme, the CSRF header name, idempotency conflict codes and key retention, CSRF on the Admin API | As proposed in sections 2, 4.2 and 5.1 | OpenAPI |
+| API-Q21 | Conventions proposed in this document only: the problem codes that section 4.2 does not mark, the CSRF header name, idempotency conflict codes and key retention. Settled in the Phase 1 OpenAPI files: RFC 3339 timestamps in UTC, page sizes (section 2.6), the problem `type` as `urn:bdrouter:problem:<code>` (section 4.2), a CSRF header on the Admin API too (section 5.1) | As proposed in sections 2 and 4.2 | OpenAPI |
 | API-Q22 | Programmatic access to the Management API (for example reading usage from a script) | Not in the first release; consider a read-only management scope for API keys later | Owner |
 | API-Q23 | Notice period for deprecating endpoints, fields and models | None assumed | Owner |
 | API-Q24 | Settled: a frozen or closed wallet answers 403, type `permission_error`, code `wallet_inactive`, not retryable; wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance answers 403, not 402; only within the cache bound of at most 30 seconds after a freeze may the early refusal at authentication still be 402 (sections 3.1, 3.9.2 and 3.9.3). | — | — |

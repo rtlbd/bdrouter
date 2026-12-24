@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning) |
-| **Date** | 2026-12-20 |
+| **Phase** | 0 (architecture planning); Phase 1 is in progress |
+| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -12,9 +12,11 @@
 This document is the home of every money rule in BDRouter: how prices and exchange rates are stored, how a
 request is priced, how a wallet balance is reserved before a request is sent to an AI provider, how the final
 charge is settled exactly once, how the ledger records it, how customers add money, and how the platform
-proves afterwards that its books agree with what actually happened. It is a design document. Nothing described
-here has been implemented, no payment gateway has been chosen, no provider account exists, and every price,
-exchange rate and amount shown is marked ILLUSTRATIVE.
+proves afterwards that its books agree with what actually happened. It is a design document. Phase 1 created the
+database tables that pricing, holds, the ledger and usage need, with their constraints
+([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), and a development seed. No customer money exists, no
+payment gateway has been chosen, no provider account exists, and every price, exchange rate and amount shown is
+marked ILLUSTRATIVE.
 
 Topics that belong to other documents are summarised in two or three sentences and linked: the component
 design and the full request lifecycle are in [ARCHITECTURE.md](./ARCHITECTURE.md), table definitions are in
@@ -292,7 +294,7 @@ change never rewrites the recorded cost of past requests (section 15).
 | `pricing_mode` | How the list price of a request is obtained | Columns used |
 |---|---|---|
 | `fixed` | From the version's own five price columns, with the same formula as the provider cost. | The five price columns of the version. `markup_bps` is null. |
-| `cost_plus` | The provider cost of the request multiplied by `(1 + markup_bps / 10000)`. The mark-up applies to the whole provider cost, including a per-request fee. | `markup_bps`. The list price follows the pinned provider price version. |
+| `cost_plus` | The provider cost of the request multiplied by `(1 + markup_bps / 10000)`. The mark-up applies to the whole provider cost, including a per-request fee. | `markup_bps`. The version's own five price columns must be null. The list price follows the pinned provider price version. |
 
 With `cost_plus`, the public per-token prices shown in the catalog are the provider prices of the pinned
 provider version multiplied by the same factor; a new provider price version therefore changes the customer
@@ -343,7 +345,7 @@ Planned later, not in v1: `price_tiers` (long-context and volume tiers), `org_pr
 | `base_currency`, `quote_currency` | USD and BDT in v1. |
 | `mid_rate` | The reference market rate: BDT per 1 USD, without any margin. |
 | `spread_bps` | BDRouter's FX margin in basis points. |
-| `rate` | `mid_rate × (1 + spread_bps / 10000)`. **This is the rate customers are charged at.** It is stored, not recomputed. The product is rounded half up to ten decimal places once, when the version is created; settlement and holds use the stored value, so this is not a per-request rounding. The schema repeats the same rule as a check constraint, `rate = round(mid_rate * (1 + spread_bps * 0.0001), 10)`, which [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) (table `fx_rates`) lists as a proposed constraint. |
+| `rate` | `mid_rate × (1 + spread_bps / 10000)`. **This is the rate customers are charged at.** It is stored, not recomputed. The product is rounded half up to ten decimal places once, when the version is created; settlement and holds use the stored value, so this is not a per-request rounding. The schema repeats the same rule as a check constraint, `rate = round(mid_rate * (1 + spread_bps * 0.0001), 10)`, described in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) (table `fx_rates`) and created by migration `0003_pricing.sql`. |
 | `source` | Where the mid rate came from (recorded as text; no rate provider is assumed). |
 | `effective_from`, `effective_to`, `approval_request_id`, `created_by` | As for prices. |
 
@@ -370,8 +372,9 @@ agrees with the wrong price. The controls are therefore placed on the change its
    reason. The staff roles that may request and approve are fixed (owner and finance may do both; catalog may
    only request). The approver must be a different person from the requester, except in single-operator mode
    (section 11.2). Every version row carries its approved request (`approval_request_id` is NOT NULL on
-   `provider_price_versions`, `model_price_versions` and `fx_rates`). Development seed data complies by
-   seeding a staff user and an approved request.
+   `provider_price_versions`, `model_price_versions` and `fx_rates`), and a trigger refuses a version whose
+   request is not approved or is of another kind. Development seed data complies by seeding a staff user and
+   approved requests, marked `single_operator` because the seed has one staff user.
 2. **Guard rails.** A change that moves a price or the FX rate by more than the configured percentage (a
    `system_settings` value) relative to the version it replaces can never be approved under the
    single-operator exception; it needs a second, different staff user. The residual risk that remains while
@@ -487,6 +490,10 @@ request has an estimated input upper bound of 1,200 tokens, and the effective ou
 
 After settlement the wallet's `balance_micros` is 937,500 lower than before the request and its
 `reserved_micros` is back to what it was before the request.
+
+The development seed uses this list price and this rate (mid rate 125, spread 0). This example has no provider
+price, so the seed adds one of its own, also ILLUSTRATIVE: input 2.00 USD and output 8.00 USD per 1,000,000
+tokens.
 
 ### 4.4 Further worked examples
 
@@ -1402,7 +1409,8 @@ is frozen.
 
 **`goodwill_credit`** — staff grant 50 BDT of goodwill. In the same transaction
 `wallets.non_refundable_micros` is increased by the same amount, unless the approval payload explicitly marks
-the credit refundable. v1 has no automatic sign-up or promotional credit (OD-06).
+the credit refundable. v1 has no automatic sign-up or promotional credit (OD-06). The starting balance of the
+development seed (500 BDT) is a posting of this type, because a `topup` would need a payment intent (I6).
 
 | Account | Debit | Credit |
 |---|---|---|
@@ -1470,7 +1478,8 @@ from a gateway dispute, are authorised.
 ### 9.4 Immutability and corrections
 
 - The runtime database role (`bdrouter_app`) has no `UPDATE` or `DELETE` privilege on `ledger_transactions`
-  and `ledger_entries`, and a trigger blocks such statements as a second barrier.
+  and `ledger_entries`, and a trigger blocks such statements as a second barrier. The trigger also blocks
+  `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`).
 - `ledger_transactions.idempotency_key` is unique, so replaying an operation cannot post twice.
 - A mistake is never edited away. It is corrected by a new `reversal` or `adjustment` transaction that
   references what it corrects, so the history of what was believed at each moment stays intact.
@@ -1675,7 +1684,7 @@ rule.
 | Aspect | Design |
 |---|---|
 | Kinds | `manual_topup`, `wallet_adjustment`, `goodwill_credit`, `refund`, `price_change`, `fx_change`, `org_limit_change`. `manual_topup` is the kind of a staff-entered top-up without a customer claim. `wallet_adjustment` also carries staff-initiated `writeoff`, `reversal` and `chargeback` postings, with the ledger type named in the payload; the kind list is unchanged. |
-| Content | The exact change as a payload, the amount where there is one, and a mandatory reason |
+| Content | The exact change as a payload, the amount and its currency where there is one (`amount_micros`, `currency`), and a mandatory reason |
 | States | `pending` → `approved`, `rejected`, `cancelled` or `expired` |
 | Two-person rule | The deciding staff member must differ from the requesting one. This is a database constraint, not only application logic. |
 | Who may request and approve | Fixed role matrix: for staff-entered top-ups, adjustments and refunds, owner and finance may request and approve, support may only request; for prices and FX, owner and finance may do both, catalog may only request. The full staff permission matrix is part of the staff model ([SECURITY.md](./SECURITY.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)). |
@@ -2241,7 +2250,7 @@ that references to them stay valid.
 | # | Open point | Recommendation |
 |---|---|---|
 | Q7 | The exact set of values for `termination_cause` | Must distinguish at least customer disconnect, Core backstop timeout, lost gateway connection and Core shutdown, because the charging rule differs. |
-| Q8 | Ledger idempotency key formats other than `usage:<request_id>` and `topup:<intent_id>` | Fix one format per ledger type in the schema document. |
+| Q8 | Ledger idempotency key formats other than `usage:<request_id>` and `topup:<intent_id>` | Fix one format per ledger type in the schema document. Still open: the development seed writes `goodwill_credit:<approval_request_id>`, which does not fix the format. |
 | Q11 | Handling of cached tokens reported for a model that has no cached prices, and of the uncached-input clamp firing | Record as a usage anomaly for R3; review the model's listing. |
 | Q13 | Frequencies of R2 and R3, and tolerances for R3, R4 and R6 | Set when volume data exists; R3 windows must stay within Bifrost's log retention. |
 | Q16 | How a manual refund payout made before a gateway exists (`refund_payout`), and a system-caused `reversal` after a failed payout or a `chargeback` recorded by the system from a gateway dispute, are authorised | `payout` and `refund_payout` are bookkeeping of the gateway phase (R5) and their approval path is decided then. For the time before a gateway exists, recommended: finance staff record the payout against the approved refund with the bank or MFS reference of the outgoing transfer, and it appears in the daily review list. Invariant I9 lists `reversal` and `chargeback`, so such a system posting must either reference an approval or be excluded from I9 explicitly. Fix both before refunds are built. |

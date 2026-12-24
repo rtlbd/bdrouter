@@ -3,19 +3,20 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning) |
-| Date | 2026-12-20 |
+| Phase | 0 (architecture planning); Phase 1 is in progress |
+| Date | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
 
 This document describes how BDRouter is meant to be secured: what has to be protected, where the trust
 boundaries are, which controls are required at each boundary, how secrets are handled, what is logged and
-detected, and which security risks remain open. It is a design document. BDRouter is at a clean start: the
-repository holds no application code, no configuration and no CI, and there is no production server, domain,
-hosting environment, payment gateway, provider account or email provider. Every control below is therefore a
-requirement for a later phase, not a description of something that already runs. Nothing here assumes a
-domain or a server; base URLs are written as placeholders such as `{INFERENCE_BASE_URL}`.
+detected, and which security risks remain open. It is a design document. Phase 1 is in progress:
+the repository holds a development environment, CI workflows, the first migrations and a skeleton of Core, and
+there is still no production server, domain, hosting environment, payment gateway, provider account or email
+provider. A control below is a requirement, not a description of something that runs, unless a note marked
+**Phase 1 status** says that it exists. Nothing here assumes a domain or a server; base URLs are written as
+placeholders such as `{INFERENCE_BASE_URL}`.
 
 This document owns the security architecture, the secrets inventory, the privacy and data-retention
 proposals, the abuse-response procedure and the security risk register. Topics owned by other documents
@@ -52,9 +53,14 @@ Every statement about what Bifrost does carries one of these verification labels
 | Enterprise-only | Exists only in the closed Bifrost Enterprise module; not available to BDRouter |
 | Not supported | Does not exist in Bifrost OSS |
 
-"Verified" always means "read in source code". Nothing was built or executed. The `main` branch is not the
-release (it is a pre-v3.0.0 tree that differs from the tag in many files), so every Bifrost-dependent control
-is backed by a contract test (CT-xx) that turns a reading into a tested fact during Phase 1.
+"Verified" always means "read in source code". Nothing was built or executed in Phase 0. The `main` branch is
+not the release (it is a pre-v3.0.0 tree that differs from the tag in many files), so every Bifrost-dependent
+control is backed by a contract test (CT-xx) that turns a reading into a tested fact during Phase 1.
+
+A fact that running the gateway confirmed or contradicted keeps its Phase 0 label and gains a note marked
+**Observed in Phase 1**. These observations were made on 2026-12-24, while the foundation was built, on the
+image `maximhq/bifrost:v2.9.2` with the digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. They are not contract-test results.
 
 The overview tables in sections 2, 3, 17 and 19 repeat Bifrost facts in short form. The label for each fact
 is given where the fact is explained, mainly in sections 6 and 7.
@@ -483,8 +489,13 @@ bdr_live_<key_prefix>_<secret><checksum>
 
 A BDRouter key must never begin with `sk-bf-`, the prefix Bifrost uses for its own virtual keys (BF-30,
 Verified (tag)). The character set of the prefix, secret and checksum must not contain the underscore that
-separates the parts. The exact encoding is not fixed yet; it is an open point to be closed in Phase 3
-(section 20.2, item 13) and then recorded in [API_SPECIFICATION.md](./API_SPECIFICATION.md).
+separates the parts. The exact encoding was left open for Phase 3 (section 20.2, item 13).
+
+**Phase 1 status.** The development seed issues a key, so Phase 1 had to choose an encoding
+(`apps/core/internal/apikeys`): the prefix is 12 random characters from `A`–`Z` and `2`–`7`; the secret is 32
+random bytes in base 62 (digits `0-9a-zA-Z`), padded to 43 characters; the checksum is the CRC-32 (IEEE) of
+everything before it, 6 characters in base 62. `secret_hash` covers the 43 secret characters. No customer key
+exists, so Phase 3 can still change this.
 
 **Storage.** The database stores `key_prefix`, `secret_hash` (HMAC-SHA-256 of the secret under a server-side
 pepper), `pepper_version` and `last4`. The plaintext secret is never stored: not in the table, not in an
@@ -1005,7 +1016,7 @@ security-relevant settings are:
 | Direct keys | `client.allow_direct_keys: false` | A caller cannot bring a key and bypass the profile |
 | Content | `client.disable_content_logging: true`; `allow_per_request_content_storage_override: false`; `allow_per_request_raw_override: false` | ADR-25: no content at rest |
 | Metadata placement | `client.extra_fields_placement: "body"` | Keeps billed-usage evidence, which the header placement drops (BF-43, Verified (tag)) |
-| Browser access | `client.allowed_origins` without a wildcard | The dashboard and API are not callable from arbitrary web origins |
+| Browser access | `client.allowed_origins` without a wildcard | The dashboard and API are not callable from arbitrary web origins. Bifrost always accepts `localhost` origins too, whatever the list says (Verified (tag)) |
 | Body size | `client.max_request_body_size_mb` equal to Core's limit | 6.7 |
 | Compatibility plugin | `client.compat` block present with every flag false | 7.7 |
 | Passthrough | `"passthrough": {"allowed_routes": []}` on every built-in provider | 7.8 |
@@ -1023,6 +1034,18 @@ security-relevant settings are:
 A configuration lint in CI checks the template against this profile and fails the build when, for example,
 a provider lacks the empty passthrough block. The top level of the file rejects unknown keys (configuration
 schema, Verified (tag)), so the lint also fails on a key placed in the wrong block.
+
+**Observed in Phase 1.** The schema only describes the file; the gateway does not check the file against it. A
+file with an unknown top-level key, or with `log_retention_days` at the top level, started and reported
+healthy without a warning, and the validation function in the source at the tag has no caller outside tests.
+The lint is therefore the only protection against a misplaced or misspelled setting.
+
+**Phase 1 status.** The lint exists (`make bifrost-lint`, also run in CI) and passes on the template. It has
+seven rules, listed in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) work package 1.5. Rule 7 covers the
+file properties of the profile that rules 1 to 6 do not name; without it a file with content logging switched
+on would pass. The lint has known gaps, listed in the same work package. The most important ones: it misses an
+optional key written in another letter case, a literal credential inside an object, and an exporter plugin that
+sends content out. Until they are closed, a change to the template needs a careful review as well.
 
 ### 7.3 The admin credential
 
@@ -1100,6 +1123,11 @@ warning is logged and Bifrost still starts and reports healthy (BF-30, Verified 
 credential is mandatory on inference (BF-31, Verified (tag)), every request from Core would then be refused
 while the health endpoint stays green.
 
+**Observed in Phase 1.** A value without the prefix behaves as read. An unresolved reference depends on the
+database: with an existing database the gateway starts healthy, logs a warning and answers Core with 401; on a
+first start with an empty database it exits with an error. The canary stays necessary because of the other two
+cases. The development Compose file also refuses to start the gateway while any of its variables is empty.
+
 Controls:
 
 - Core's readiness for the data plane requires an **authenticated canary per gateway profile** after every
@@ -1131,6 +1159,15 @@ gateway's outbound access to the vendor host is then unnecessary and is blocked.
 that pinned copies are accepted and what happens when a URL is unreachable on first start; if pinning does
 not work as read, a datasheet mirror becomes mandatory infrastructure.
 
+**Phase 1 status.** The copies are served as files: `deploy/bifrost/datasheets/` is mounted read-only and the
+template uses `file:///app/datasheets/` URLs, which rule 7 of the lint requires. No HTTP server takes part.
+
+- The committed copies are the vendor's sample of five models, taken from the release tag, with checksums. It is
+  enough to start the gateway and to serve the mock upstream. **The full datasheets must be obtained, reviewed
+  and pinned before any real model is configured.**
+- Observed in Phase 1: the gateway started from these files on a network without internet access. A changed file
+  only adds and updates rows; a model removed from a file keeps its rows in database `bifrost`.
+
 ### 7.7 Compatibility plugin off
 
 As described in section 6.3, the compatibility plugin can drop the output cap, convert a chat request to a
@@ -1155,6 +1192,15 @@ Every built-in provider in the profile declares `"passthrough": {"allowed_routes
 configuration lint fails if one does not. Contract test CT-14 verifies the lock-down; if it cannot be
 locked, a path-filtering proxy in front of Bifrost (section 8.2) becomes mandatory.
 
+**Observed in Phase 1.** With a built-in provider whose block was omitted, the gateway forwarded a
+provider-native request with the platform key. A custom provider's `allowed_requests` is not a complete filter
+either: with chat allowed and the Responses API not allowed, `POST /v1/responses` succeeded, because the
+gateway converts it to a chat request. Core's own allow-list stays the control for what customers can call.
+
+**Phase 1 status.** The lint requires the empty block on every provider, custom ones included. The template
+declares no built-in provider, because the schema requires at least one key for each and no provider account
+exists.
+
 ### 7.9 The at-rest encryption key
 
 Bifrost's database holds provider key material and virtual-key values. Encryption of those values
@@ -1164,7 +1210,9 @@ that the relevant columns are not plaintext when the key is set).
 
 Rules:
 
-- The key is set before the first start and is treated as **non-rotatable**.
+- The key is set before the first start and is treated as **non-rotatable**. Observed in Phase 1: without it the
+  gateway starts, reports healthy, stores the values in plaintext and logs no warning. The deployment must
+  therefore refuse to start the gateway when the variable is empty, as the development Compose file does.
 - It is stored in the secret store and backed up separately from the database backups. A backup of database
   `bifrost` together with the key discloses every platform provider key.
 - If CT-28 fails, database `bifrost` is treated as a secret store in its own right: access is restricted
@@ -1197,25 +1245,31 @@ Rules:
 |---|---|
 | The latest stable gateway release is v2.9.2 (BF-01). | Verified (tag) |
 | The image runs as user id 1000, listens on port 8080, binds all interfaces inside the container, declares a data volume at `/app/data` and has a health check (BF-04). | Verified (main) |
-| Registry contents, the image digest and whether the v2.9.2 artefacts are signed. Signing was found only in the `main` branch's release pipeline (BF-04). | Unverified |
+| Registry contents, the image digest and whether the v2.9.2 artefacts are signed. Signing was found only in the `main` branch's release pipeline (BF-04). Phase 1 recorded the digest and found no signature; see the rules below. | Unverified |
 | The release cadence is fast: eight releases between 2026-11-06 and 2026-12-18 (BF-05). | Docs-only |
 | Only the latest minor version receives fixes (BF-05). | Verified (main) |
 | The unreleased v3.0.0 on `main` changes interfaces and defaults, including passthrough defaults (BF-05). | Verified (main) |
 
 Rules (ADR-26):
 
-- The image is pinned by version **and digest**. The digest is recorded in `deploy/bifrost/VERSION` when
-  the image is first pulled in Phase 1; until then documents show `<to be recorded>` and no value is
-  invented.
+- The image is pinned by version **and digest**. The digest was recorded in `deploy/bifrost/VERSION` on
+  2026-12-24, when the image was first pulled:
+  `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. The Compose file refers to the image
+  by this digest, and a unit test compares the two files.
 - The pinned image is mirrored into a registry BDRouter controls, so that a removed or replaced upstream
-  tag cannot change what runs. The mirrored image is scanned for known vulnerabilities.
-- If a signature exists for the pinned release it is verified at mirroring time; today its existence is
-  unverified, so the digest pin is the integrity control.
+  tag cannot change what runs. The mirrored image is scanned for known vulnerabilities. **Phase 1 status: no
+  mirror exists.** The proposed location, `ghcr.io/<repository owner>/bdrouter-bifrost` as a private package,
+  awaits the owner's confirmation; nothing has been pushed, and the image is pulled from `docker.io` by digest.
+- If a signature exists for the pinned release it is verified at mirroring time. The check on 2026-12-24 found
+  none on `docker.io` or `ghcr.io` (what was checked is in `deploy/bifrost/README.md`), so nothing was verified
+  cryptographically and the digest pin is the only integrity control.
 - Because the image binds all interfaces, isolation depends on the network (section 8), not on the bind
   address.
 - Container hardening (no added capabilities, no privilege escalation, resource limits, a read-only root
   file system with only `/app/data` writable) is recommended and is to be tried in Phase 1; whether Bifrost
-  runs correctly under each restriction has not been tested.
+  runs correctly under each restriction has not been tested. Observed in Phase 1: the gateway starts, restarts
+  and serves a chat request with a read-only root, all capabilities dropped, no privilege escalation, and only
+  `/app/data` and `/tmp` writable. The development Compose file uses these settings. Resource limits are untested.
 - Upgrades are deliberate and gated by the full contract suite. A pinned gateway stops receiving fixes as
   soon as a newer minor version exists, so release notes and security advisories of the upstream project
   are watched, and a security-relevant release triggers an upgrade through the contract suite rather than a
@@ -1318,6 +1372,17 @@ Invariants:
    server with Core (ADR-19) and is separated from Core's data by database and role, not by network
    (section 9.1).
 
+**Phase 1 status.** The development Compose file has the four networks. `gw-net`, `db-net` and `cache-net` have no
+internet access and use Docker's isolated mode, because otherwise a Linux host reaches the gateway by its
+container address although no port is published; this needs Docker Engine 28 or newer. `make dev-check` tests
+the isolation on a throwaway stack; no CI job runs it yet.
+
+**Open gap for separate processes.** Bifrost listens on every interface of its container (section 7.11) and is a
+member of `db-net`, so every other member of `db-net` can reach its port there. In development this adds no
+route, because the single `core` service is on `gw-net` anyway. Once Core runs as separate processes, `core-api`
+and `core-admin` would have a route to the gateway, against invariants 1 and 4. The first staging deployment
+needs a separate database network for Bifrost or an equivalent restriction (section 20.2, item 20).
+
 ### 8.2 The Core–Bifrost link
 
 - Bifrost's listener has no TLS (BF-50, Verified (main; identifier present at tag)), so the profile
@@ -1343,7 +1408,7 @@ Outbound access is denied by default and opened per component.
 
 | Component | Allowed outbound destinations | Explicitly not allowed |
 |---|---|---|
-| `bifrost` | The API hosts of the configured AI providers; the internal datasheet mirror; PostgreSQL | The vendor datasheet host, the announcements feed host, and every other destination |
+| `bifrost` | The API hosts of the configured AI providers; the internal datasheet mirror, only if one is ever needed (the datasheets are mounted as files, section 7.6); PostgreSQL | The vendor datasheet host, the announcements feed host, and every other destination |
 | `core-edge` | `bifrost`, PostgreSQL, Valkey | Any internet destination |
 | `core-api` | PostgreSQL, Valkey; later the selected payment gateway's API | `bifrost` |
 | `core-admin` | PostgreSQL, Valkey | `bifrost` (see 8.1), any internet destination |
@@ -1389,6 +1454,10 @@ frontend development servers, the mail catcher's interface and, optionally, a lo
 Bifrost publishes none. Published development ports should bind to the loopback interface so that a
 developer machine on a shared network does not expose them. Development credentials are placeholders
 (section 10.4) and must never be reused elsewhere.
+
+**Phase 1 status.** Every published port is bound to `127.0.0.1`. PostgreSQL, Valkey and the mock upstream publish
+none either; the database is reached with `docker compose exec`. The internal listener with health and metrics
+is not published.
 
 ### 8.7 To be decided with the hosting target
 
@@ -1442,6 +1511,12 @@ GRANT SELECT, INSERT ON ledger_transactions, ledger_entries, audit_logs, securit
 -- no UPDATE, DELETE or TRUNCATE on these four tables, and no DDL, for bdrouter_app
 ```
 
+**Phase 1 status.** `deploy/compose/postgres/init.sql` creates the four roles and both databases, revokes the
+default `CONNECT` right, and by default gives `bdrouter_app` only `SELECT` and `INSERT` on new tables; each
+migration grants more per table where it is needed. The host-based rules (`pg_hba.conf`) list every allowed
+pair of role and database and refuse the rest. `audit_logs` and `security_events` do not exist yet (Phase 3),
+and connections in development are not encrypted.
+
 ### 9.2 Append-only tables and integrity constraints
 
 | Table | Protection |
@@ -1456,6 +1531,13 @@ GRANT SELECT, INSERT ON ledger_transactions, ledger_entries, audit_logs, securit
 
 The financial invariants I1–I9 and the reconciliation jobs that verify them are specified in
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) and [BILLING_DESIGN.md](./BILLING_DESIGN.md).
+
+**Phase 1 status.** The migrations contain the ledger rows of the table (grants, append-only and balance
+triggers) and the version-table row, including a trigger that refuses a version without an approved request.
+That trigger protects against mistakes, not against a compromised Core: `bdrouter_app` can itself write
+`approval_requests`. The approval workflow is Phase 3. The ledger protection has known gaps: entries can still be
+added to a committed transaction, and `ledger_accounts` rows can be changed (section 10.3 of
+[DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 
 ### 9.3 Valkey (ADR-18)
 
@@ -1495,6 +1577,10 @@ What an attacker with full control of Valkey can and cannot do:
 
 If Valkey is unavailable, Core uses a conservative in-process limiter and reads keys from PostgreSQL.
 
+**Phase 1 status.** The development container has a memory limit and the policy `volatile-lru`, and is reachable
+on `cache-net` only. It has no password and no ACL users, and Core does not use it yet. The access-control
+requirements above are Phase 3 work.
+
 ### 9.4 Sensitive data at rest
 
 | Data | Stored as | Never stored |
@@ -1524,7 +1610,8 @@ Rules for JSON and replay columns:
 
 Recommended: `bdrouter_ro` reads tenant and financial data through views or column-level grants that exclude
 `password_hash`, `secret_hash`, `token_hash`, `code_hash`, `secret_encrypted`, `totp_secret_encrypted` and,
-later, BYOK ciphertext and wrapped keys. A read-only support tool has no need for them.
+later, BYOK ciphertext and wrapped keys. A read-only support tool has no need for them. The Phase 1 migrations
+do this with column-level grants on the two tables that hold such columns so far, `staff_users` and `api_keys`.
 
 ---
 
@@ -1536,14 +1623,16 @@ later, BYOK ciphertext and wrapped keys. A read-only support tool has no need fo
    documentation or commit history. The repository is public.
 2. **No secret in an image.** Secrets are injected at run time.
 3. **Each process receives only the secrets it needs** (10.3). Core should refuse to start when it is given
-   a secret that its subcommand has no use for, so that a copied environment file is noticed.
+   a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 1 status:
+   `bdrouter serve` refuses to start when `MIGRATE_DATABASE_URL` is set; no other secret is checked this way yet.
 4. **Gateway secrets are environment references.** The Bifrost configuration file contains `env.VAR`
    references only (BF-54, Verified (tag)); vault secret back ends in Bifrost are Enterprise-only (BF-10).
 5. **Secrets are not logged**, not placed in audit rows, not echoed by the operator command line, and not
    returned by any API after creation.
 6. **Every secret has an owner role, a rotation procedure and a known blast radius** (10.2).
 7. **Production and development secrets are disjoint.** Development values carry the `dev-only-` prefix; a
-   non-development start must refuse any value with that prefix.
+   non-development start must refuse any value with that prefix. This guard is not implemented yet and must exist
+   before the first staging deployment (section 10.4).
 8. The production secret store (a managed secret service, encrypted files with restricted permissions, or
    another mechanism) is not chosen; it depends on OD-11.
 
@@ -1618,20 +1707,48 @@ Notes:
 - `.env.example` is the only environment file in the repository. Real `.env` files are ignored by version
   control from the first commit of Phase 1.
 - It contains only placeholder values with the prefix `dev-only-`. Nothing in it may look like a real key,
-  and no value may be reused outside a developer machine.
+  and no value may be reused outside a developer machine. One value has a different prefix: the profile
+  credential is `sk-bf-dev-only-managed-default`, because the gateway silently replaces a value that does not
+  start with `sk-bf-` (section 7.5).
 - Core and the deployment scripts refuse a non-development start when any secret begins with `dev-only-` or
-  equals a known example value.
+  equals a known example value. **Not implemented; required before the first staging deployment** (the milestone
+  of Phase 2). Today no setting tells a process which environment it runs in, and Phase 1 has no
+  non-development start. A plain prefix test is not enough. The guard must also recognise `sk-bf-dev-only-`, look
+  at the password inside `DATABASE_URL` and `MIGRATE_DATABASE_URL`, and cover the secrets of PostgreSQL and the
+  gateway, which Core never sees and the deployment scripts have to check. Only the opposite guard exists: the
+  development seed refuses an `API_KEY_PEPPER` *without* the prefix, so that it cannot write fake credit into
+  another environment by accident.
 - The rendered Bifrost configuration (with resolved values) is never committed; only the template with
   `env.` references is.
 
-Illustrative fragment (variable names are not final; values are placeholders):
+Fragment of the file (the values are placeholders):
 
 ```text
-# ILLUSTRATIVE — development placeholders only, never valid outside a developer machine
-BDR_APIKEY_PEPPER_V1=dev-only-pepper
-BDR_AUTH_CACHE_MAC_KEY=dev-only-cache-mac
-BIFROST_ENCRYPTION_KEY=dev-only-bifrost-encryption
+# Development placeholders only, never valid outside a developer machine
+API_KEY_PEPPER=dev-only-api-key-pepper
+BIFROST_ENCRYPTION_KEY=dev-only-bifrost-encryption-key
+BIFROST_VK_MANAGED_DEFAULT=sk-bf-dev-only-managed-default
 ```
+
+Phase 1 fixed these variable names for the secrets that exist so far. Compose passes each service only the
+variables listed for it.
+
+| Secret (section 10.2) | Variable | Given to |
+|---|---|---|
+| API-key pepper | `API_KEY_PEPPER` (pepper version 1; Core requires at least 16 bytes) | `core`, `seed` |
+| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core` and `seed` |
+| PostgreSQL password, `bdrouter_owner` | `BDROUTER_OWNER_PASSWORD`, and inside `MIGRATE_DATABASE_URL` | `postgres-init`; the URL to `migrate` only |
+| PostgreSQL password, `bdrouter_ro` | `BDROUTER_RO_PASSWORD` | `postgres-init` |
+| PostgreSQL password, `bifrost` | `BIFROST_DB_PASSWORD` | `postgres-init`, `bifrost` |
+| PostgreSQL superuser password | `POSTGRES_PASSWORD` | `postgres`, `postgres-init` |
+| Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` | `bifrost` |
+| Bifrost setup token | `BIFROST_SETUP_TOKEN` | `bifrost` |
+| Bifrost encryption key | `BIFROST_ENCRYPTION_KEY` | `bifrost` |
+| Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core` |
+| Platform provider key | `MOCK_UPSTREAM_API_KEY`, for the mock upstream only; it accepts any value | `bifrost` |
+
+Names for secrets that do not exist yet (session, CSRF, authentication-cache, TOTP and Valkey secrets, and a
+second pepper version) are chosen when the feature is built.
 
 ### 10.5 Rotation and compromise procedures
 
@@ -1988,6 +2105,12 @@ The monitoring and paging tooling is not chosen; it depends on OD-11.
 - Metrics carry no per-customer labels that would expose one tenant's activity to another reader of a
   shared dashboard.
 
+**Phase 1 status.** Core's logger writes JSON, withholds values stored under sensitive names, masks credential
+shapes in text, limits string length and does not print arbitrary structures. It cannot recognise prompt text
+that is written into a message or under an unlisted name, so handlers must still not log content. Two gaps are
+known. A sensitive name does not protect the members of a log group with that name, and `x-api-key` and compound
+names that end in `api_key` are not on the list.
+
 ---
 
 ## 15. Supply chain and public-repository rules
@@ -2018,6 +2141,34 @@ does not undo the disclosure.
 | Policy file | A vulnerability-reporting policy at the repository root (section 16.3) |
 | Licence | None exists today; choosing one is OD-10 |
 
+**Phase 1 status.** The files of this table exist, except a licence. The repository settings do not; only the
+owner can change them. Their state was read on 2026-12-24.
+
+| Control | Exists | Needs the owner on GitHub |
+|---|---|---|
+| Secret scanning | CI workflow, `make secret-scan`, pre-commit hook | Enable secret scanning and push protection; both are disabled |
+| Branch protection | — | Protect `main`: pull request, passing checks and code-owner review required, no force push. `main` is unprotected |
+| Code owners | `.github/CODEOWNERS` | No effect until branch protection requires code-owner review |
+| Policy file | `SECURITY.md` at the root | Enable private vulnerability reporting; it is disabled, and the policy depends on it |
+
+*Scope of the secret scan.*
+
+- It is a workflow of its own, `.github/workflows/secret-scan.yml`, because it runs on every push to any branch
+  and on every pull request, while the other jobs run on pull requests and `main` only.
+- It runs gitleaks v8.30.1 over the full history of all refs, with the default rules and two rules for BDRouter
+  API keys and gateway virtual keys. Merge commits are compared with their first parent, because by default a
+  secret added while resolving a merge conflict is not seen. The only exception that BDRouter adds is for
+  `sk-bf-dev-only-` placeholders, in the virtual-key rule.
+- It reads file changes. It does not read commit messages, issues or pull-request text, and gitleaks' default
+  rules skip some files, among them lockfiles, `go.sum` and images.
+- It misses two cases. A line that carries the comment `gitleaks:allow` is skipped without a trace in the output,
+  and a password inside a connection URL such as `DATABASE_URL` is not recognised.
+- It detects a secret after the push, when it is already public. The hook runs before a commit, but only in
+  clones where somebody ran `make hooks`. Push protection closes that gap, which is why the owner's action above
+  matters.
+- A generated fake credential, planted in a temporary clone, made the scan fail, also after a later commit
+  removed it. The same proof on a branch in CI (work package 1.11) is outstanding.
+
 ### 15.3 CI rules
 
 - GitHub Actions are pinned by full commit SHA, not by tag.
@@ -2033,6 +2184,10 @@ does not undo the disclosure.
 - The contract tests for Phase 1 need no secret at all: they run against the pinned gateway image and a
   mock upstream.
 
+**Phase 1 status.** Both workflows pin every action by commit SHA, declare a read-only token, do not keep the
+checkout credential and use no secret. On 2026-12-24 the secret scan had run on GitHub and passed; `ci.yml`,
+which runs on pull requests and on `main`, had not run yet.
+
 ### 15.4 Dependencies and images
 
 | Control | Requirement |
@@ -2045,12 +2200,26 @@ does not undo the disclosure.
 | Base images | Pinned by digest; minimal; Core runs as a non-root user |
 | New dependencies | Added only when needed and reviewed; Phase 0 installs none |
 
+**Phase 1 status**
+
+| Control | Exists | Still planned |
+|---|---|---|
+| Lockfiles | `go.sum` and `pnpm-lock.yaml`; the frontend installs with a frozen lockfile | — |
+| Install scripts | pnpm runs none, and the installation fails if a dependency has one (`strictDepBuilds`) | — |
+| Vulnerability scanning | `make vuln-check` in CI: govulncheck for both Go modules, `pnpm audit` from severity high | Container images, from the Phase 2 staging milestone |
+| Cool-down | Frontend packages only: a version younger than 7 days is not resolved (`minimumReleaseAge` in `pnpm-workspace.yaml`). The number is a choice made in Phase 1, open to change | Go modules, actions and images have no automatic cool-down |
+| Update pull requests | — | Not configured, and no phase is assigned (section 20.2, item 22) |
+| Software bill of materials | — | From the Phase 2 staging milestone |
+| Base images | Pinned by digest; the Core image is minimal and runs as a non-root user | — |
+
 ### 15.5 Bifrost pin and upgrade policy
 
-- The gateway image is pinned to v2.9.2 **by digest** (recorded as `<to be recorded>` until Phase 1 pulls
-  it), mirrored into a registry BDRouter controls, and scanned.
+- The gateway image is pinned to v2.9.2 **by digest** (recorded in `deploy/bifrost/VERSION`), mirrored into a
+  registry BDRouter controls, and scanned. The mirror and the scan do not exist yet; the mirror location is a
+  proposal that awaits the owner's confirmation (section 7.11).
 - Whether the v2.9.2 image is signed is **Unverified**; signing was found only in the `main` branch's
-  release pipeline. If a signature is published, it is verified at mirroring time.
+  release pipeline. If a signature is published, it is verified at mirroring time. Phase 1 looked for one and
+  found none (section 7.11).
 - The pinned copies of the pricing and model-parameters datasheets are versioned in `deploy/bifrost/` and
   change only by reviewed pull request (section 7.6).
 - An upgrade is a deliberate change: new digest, contract suite green or each failure dispositioned, and a
@@ -2133,6 +2302,10 @@ No BDRouter domain or mailbox exists (OD-12), so the reporting channel cannot be
 code host's private vulnerability reporting feature is the recommended initial channel because it needs
 neither. Any "safe harbour" wording for researchers needs legal review before publication.
 
+**Phase 1 status.** The file exists and names private vulnerability reporting as the only channel. The feature is
+disabled in the repository settings and needs the owner's action (section 15.2). Until then the file asks
+reporters to open an issue that requests a private channel and leaves out every technical detail.
+
 ---
 
 ## 17. Security risk register
@@ -2153,7 +2326,7 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-08 | **Bifrost exposure.** The gateway's port becomes reachable from outside Core. | Low to Medium (a single deployment mistake is enough) | High | Port never published; dedicated network segment; optional path-filtering proxy; inference authentication enforced on the gateway; deployment review | Gateway log rows without a Core request (R3b); external port scan of the deployment | Operations lead |
 | SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check; dashboard unused; rotation procedure | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
 | SR-10 | **Provider key leak** from the gateway's environment, database or a backup. | Low | High | Keys only in Bifrost's environment and database; at-rest encryption key set and stored apart; encrypted backups; egress allow-list; rotation procedure | Per-provider spend-rate alarm; provider invoice reconciliation (R4); provider notices | Operations lead |
-| SR-11 | **Compromised gateway image or datasheet.** | Low | High | Image pinned by digest, mirrored and scanned; datasheets pinned to reviewed copies; vendor hosts blocked at egress; upgrades gated by contract tests. Image signing status is Unverified | Image scan results; contract suite; drift check; behaviour alerts (dropped cap, conversion) | Engineering lead |
+| SR-11 | **Compromised gateway image or datasheet.** | Low | High | Image pinned by digest, mirrored and scanned; datasheets pinned to reviewed copies; vendor hosts blocked at egress; upgrades gated by contract tests. Image signing status is Unverified; no signature was found in Phase 1, and the mirror and the scan do not exist yet | Image scan results; contract suite; drift check; behaviour alerts (dropped cap, conversion) | Engineering lead |
 | SR-12 | **Valkey poisoning** (forged cache entry, replayed entry, reset counters). | Low | Medium (High without the seal) | Sealed cache with Core-held MAC key and Core-enforced maximum age; no amounts or identity trusted from Valkey; ACL per process; isolated segment | MAC-failure counter; rate-limit anomalies | Engineering lead |
 | SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; changes to the guard-rail percentage and the daily cap audited, alerted and listed in the daily review; append-only ledger; no impersonation | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
 | SR-14 | **Secrets in the public repository.** | Medium | High | Ignore rules; secret scanning in CI and pre-commit; push protection; `dev-only-` placeholders; refusal to start with development values; environment references only in gateway configuration | Scanner alerts; periodic history scan | Engineering lead |
@@ -2206,16 +2379,22 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 
 **Phase 1 — Foundation, verification and a walking skeleton**
 
-- [ ] `.gitignore`, root vulnerability-policy file, `CODEOWNERS`, branch protection
-- [ ] Secret scanning in CI and as a pre-commit hook; push protection enabled
-- [ ] CI: actions pinned by commit SHA; read-only default token; no secrets for fork pull requests
-- [ ] `.env.example` with `dev-only-` placeholders only
+*Phase 1 is in progress.* A ticked line exists in the repository; the owner has not reviewed it yet.
+
+- [ ] `.gitignore`, root vulnerability-policy file, `CODEOWNERS`, branch protection (the files exist; branch
+      protection and private vulnerability reporting need the owner, section 15.2)
+- [ ] Secret scanning in CI and as a pre-commit hook; push protection enabled (the scan and the hook exist;
+      push protection needs the owner)
+- [x] CI: actions pinned by commit SHA; read-only default token; no secrets for fork pull requests
+- [x] `.env.example` with `dev-only-` placeholders only (one value starts with `sk-bf-dev-only-`, section 10.4)
 - [ ] Bifrost image pulled, digest recorded and mirrored; signing status checked and recorded (image
-      scanning starts with the Phase 2 staging milestone)
-- [ ] Gateway configuration template implementing the hardening profile; configuration lint in CI
-- [ ] Pinned datasheet copies in `deploy/bifrost/`
-- [ ] Development Compose with the four network segments; Bifrost port not published
-- [ ] Database provisioning with the four roles, no cross grants, default connect right revoked
+      scanning starts with the Phase 2 staging milestone). All done except the mirror, whose proposed location
+      awaits the owner's confirmation
+- [x] Gateway configuration template implementing the hardening profile; configuration lint in CI (the lint has
+      known gaps, section 7.2)
+- [x] Pinned datasheet copies in `deploy/bifrost/` (the vendor's sample, section 7.6)
+- [x] Development Compose with the four network segments; Bifrost port not published
+- [x] Database provisioning with the four roles, no cross grants, default connect right revoked
 - [ ] Security-relevant contract tests: CT-01, CT-02, CT-03, CT-11, CT-14, CT-20 to CT-25, CT-28
 - [ ] Walking skeleton builds the upstream request from scratch and re-encodes the response
 - [ ] Phase 1 report records every contract-test result that changes a control in this document
@@ -2227,6 +2406,8 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 - [ ] Streaming relay with a strict event parser, Core-authored error events and write deadlines
 - [ ] Timeout hierarchy configured and tested against the gateway
 - [ ] Drain-on-disconnect behaviour verified
+- [ ] **Before the staging deployment:** the guard that refuses development secrets (section 10.4), and a network
+      layout in which `db-net` gives `core-api` and `core-admin` no route to Bifrost (section 8.1)
 - [ ] Staging: TLS at the proxy, trusted-proxy list, admin listener not publicly routed, per-process
       secrets, encrypted link or same-host rule for Core and Bifrost, encrypted backups; container image
       scanning and a software bill of materials from this milestone
@@ -2345,17 +2526,21 @@ A row marked "Settled" records a point that has since been decided and names the
 | 10 | Abuse handling without content: whether to add optional pre-dispatch moderation, or separate provider keys per risk tier. | Evaluate once providers are chosen; any content-based control must be reconciled with ADR-25 | Phase 5 |
 | 11 | The production location of the exported audit chain head (the export and its verification job exist from Phase 3, with a development location). | Write-once storage or an owner-controlled mailbox | With OD-11 |
 | 12 | Secret store, reverse proxy, staff access mechanism, monitoring and paging tools. | Choose with the hosting target | With OD-11 |
-| 13 | Encoding of the API key's prefix, secret and checksum. | An alphabet without the underscore separator | Phase 3, in [API_SPECIFICATION.md](./API_SPECIFICATION.md) |
+| 13 | Encoding of the API key's prefix, secret and checksum. | An alphabet without the underscore separator. Phase 1 uses the encoding described in section 4.3 for development keys | Phase 3, in [API_SPECIFICATION.md](./API_SPECIFICATION.md) |
 | 14 | Whether a rotated API key's old secret has an overlap period. | Short and explicit, or none | Phase 3 |
 | 15 | Phishing-resistant second factor for staff. | Add WebAuthn after v1 | Later |
 | 16 | Splitting the BYOK key-encryption key so the management API can encrypt but not decrypt. | Evaluate asymmetric wrapping or a key-management service | Phase 8 |
-| 17 | Container hardening of the gateway image under each restriction. | Try in Phase 1 and record what works | Phase 1 |
+| 17 | Container hardening of the gateway image under each restriction. | Try in Phase 1 and record what works. The file-system, capability and privilege restrictions work (section 7.11); resource limits are untested | Phase 1 |
 | 18 | Settled: the review of a customer's top-up claim is one staff decision with no approval request, recorded on the payment intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and shown in the daily review list; I9 does not cover it, I6 does. | — | Section 5.5 |
 | 19 | The guard-rail percentage and `single_operator_daily_cap_micros` are system settings the `owner` changes without approval, so a single operator can widen both. In v1 every change is audited, alerted and listed in the daily review (section 5.5); whether a stronger control is added, and which one, is open and tied to OD-17. | Two candidate controls: refuse a change that raises either value while exactly one active staff user exists, or put changes of the two settings under approval themselves. In both cases keep the audit entry, the alert and the daily review entry for every change | Phase 4 |
+| 20 | Bifrost is a member of `db-net`, so with separate Core processes `core-api` and `core-admin` can reach its port there (section 8.1). | A separate database network for Bifrost, or an equivalent restriction of the hosting target | Before the first staging deployment (Phase 2) |
+| 21 | How a process learns that it does not run in development, so that it can refuse `dev-only-` secrets (section 10.4). | An explicit environment setting that is treated as non-development when it is missing | Before the first staging deployment (Phase 2) |
+| 22 | Who proposes dependency updates, and which cool-down applies to Go modules, actions and images (section 15.4). | Automated update pull requests with one cool-down for all ecosystems | Not assigned to a phase; proposed for Phase 2 |
 
 ### 20.3 Assumptions
 
 None of the following exists today, and nothing in this document depends on it existing: a domain, a
 server, a hosting account, a payment gateway or merchant account, AI provider accounts, an email provider,
-a public HTTPS origin, a CI pipeline, a licence. All statements about Bifrost come from reading its source
-code at the stated versions; none comes from running it. No statement in this document is legal advice.
+a public HTTPS origin, a licence. All statements about Bifrost come from reading its source code at the stated
+versions; only the notes marked "Observed in Phase 1" come from running it. No statement in this document is
+legal advice.

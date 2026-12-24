@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning) |
-| **Date** | 2026-12-20 |
+| **Phase** | 0 (architecture planning); Phase 1 is in progress |
+| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
 | **Related** | [ARCHITECTURE.md](./ARCHITECTURE.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [API_SPECIFICATION.md](./API_SPECIFICATION.md) · [BILLING_DESIGN.md](./BILLING_DESIGN.md) · [SECURITY.md](./SECURITY.md) · [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,11 +16,11 @@ list of owner decisions (OD-01 to OD-17) that every other document refers to. It
 system is built: the design lives in the six sibling documents linked above, and this document summarises
 and links to them instead of repeating them.
 
-BDRouter is at a clean start. The repository holds a one-line `README.md` and a project instructions file,
-and nothing else: no application code, no configuration, no continuous integration, no licence file. There is
-no production server, no domain, no hosting environment, no payment gateway, no merchant account, no AI
-provider account and no email provider. Nothing in this document assumes that any of them exists. Phase 0
-produces documentation only.
+BDRouter is at an early stage. Phase 0 produced documentation only. Phase 1 is in progress: the repository
+holds a development environment, continuous-integration workflows and a skeleton of the backend and of both web
+applications, and nothing a customer could use. There is no licence file, no production server, no domain, no
+hosting environment, no payment gateway, no merchant account, no AI provider account and no email provider.
+Nothing in this document assumes that any of them exists.
 
 Conventions used throughout:
 
@@ -253,7 +253,8 @@ The detailed parameter lists, error codes and endpoint tables are in
 
 ### 5.3 Roadmap phases referenced by the requirements
 
-Phases are ordered by risk and dependency. There are no dates.
+Phases are ordered by risk and dependency. There are no dates. Phase 1 is in progress; its state is in section 4
+of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Phase | Name | What it delivers, in product terms |
 |---|---|---|
@@ -637,7 +638,7 @@ The Inference API is OpenAI-compatible, lives under `/v1` at `{INFERENCE_BASE_UR
 
 Numeric targets are deliberately absent where no basis for a number exists yet. The target scale of the
 product (requests per second, number of tenants) is an owner decision (OD-15), the hosting target is another
-(OD-11), and nothing has been built or measured. Where a target is missing, the requirement says what has to
+(OD-11), and no performance has been measured. Where a target is missing, the requirement says what has to
 be set and when it will be measured.
 
 ### 7.1 Billing correctness and reconciliation
@@ -689,7 +690,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | ID | Requirement |
 |---|---|
 | NFR-SEC-01 | The gateway is never reachable from the internet; only Core talks to it, over a private network. |
-| NFR-SEC-02 | No real secret is ever committed to the public repository. Example configuration holds only obviously fake development placeholders. Secret scanning runs in continuous integration and before commits. |
+| NFR-SEC-02 | No real secret is ever committed to the public repository. Example configuration holds only obviously fake development placeholders. Secret scanning runs in continuous integration and before commits. Phase 1 status: the scan runs on every push, and a pre-commit hook exists that each clone has to enable; the code host's own push protection needs the owner's action ([SECURITY.md](./SECURITY.md) section 15.2). |
 | NFR-SEC-03 | Every query for customer data is scoped to the caller's organization; one tenant can never read another tenant's keys, wallet, requests or usage. |
 | NFR-SEC-04 | Customers cannot influence gateway behaviour: no customer header is forwarded, request bodies are checked against a positive allow-list, and content URLs that would make the gateway fetch from the network are refused in v1. |
 | NFR-SEC-05 | Staff access is separate, uses mandatory TOTP, is not publicly routed by default, and financially sensitive actions need two people (or the audited single-operator exception). |
@@ -734,7 +735,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | NFR-MAINT-01 | Core is a modular monolith: one Go module and one binary, `bdrouter`, with the subcommands `edge`, `api`, `admin`, `worker`, `migrate`, `staff` and `serve` (ADR-21). No microservices in v1. |
 | NFR-MAINT-02 | All knowledge of the gateway lives in one adapter package behind one port (ADR-04, the anti-corruption layer). No other part of Core may mention gateway header names, gateway credentials or gateway response fields. Replacing the gateway means writing another adapter. |
 | NFR-MAINT-03 | Core integrates with the gateway over HTTP only (ADR-03): the stock, unmodified image; no fork, no custom plugin, no embedded gateway library, no SQL against the gateway's database. |
-| NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest is `<to be recorded>` in Phase 1 when the image is first pulled and mirrored. An upgrade is a deliberate change that must pass the contract tests. |
+| NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest was recorded in Phase 1 in `deploy/bifrost/VERSION` when the image was first pulled. The image is not mirrored yet: the proposed location awaits the owner's confirmation. An upgrade is a deliberate change that must pass the contract tests. |
 | NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). |
 | NFR-MAINT-06 | The three API surfaces are described in OpenAPI 3.1, and the TypeScript client used by the web applications is generated from those descriptions. |
 | NFR-MAINT-07 | The data model keeps room for later features without migration of existing data where that is cheap (organization membership, billing mode, currency-agnostic amounts) and defers everything else explicitly. |
@@ -956,11 +957,12 @@ Phase 1 needs none of it.
 | A receiving bank or mobile-financial-service account for manual top-ups | The owner must supply it and the instructions shown to customers before the first real top-up. | Related to OD-04; open question Q2 in section 15 |
 | AI provider accounts funded for resale | Phases 1 to 4 run against a mock provider; no model can be made active until real accounts exist and each launch model passes its smoke test. | OD-07, OD-13 |
 | An email provider or sender domain | Email goes through a port with a development adapter. | OD-12 |
-| Continuous integration | Created in Phase 1. | — |
 | A licence for the repository | The repository is public and has no licence file. | OD-10 |
-| Application code, configuration, a `.gitignore`, a real README | Created in Phase 1. | — |
 | A legal, tax or regulatory opinion | Nothing about Bangladesh law, tax, banking or payment rules is asserted anywhere in the documentation. | OD-05, OD-13, OD-14 |
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
+
+Phase 1, which is in progress, has taken two entries off this list: continuous integration, and the first
+application code with its configuration, `.gitignore` and README. Neither is a usable service.
 
 ### 10.2 Fixed constraints
 
@@ -993,8 +995,10 @@ list of verified facts (BF-01 to BF-72), the hardened deployment profile and the
 
 Basis of every statement below: the gateway's source was read at release tag `transports/v2.9.2` and on the
 main branch. The main branch differs substantially from the release. The vendor's documentation site was not
-reachable; the documentation source in the repository was read instead. **Nothing was built or run.** Each
-statement carries its verification label, and "Verified" means read in source, not executed.
+reachable; the documentation source in the repository was read instead. **Nothing was built or run in Phase 0.**
+Each statement carries its verification label, and "Verified" means read in source, not executed. Notes marked
+"Observed in Phase 1" come from running the image `maximhq/bifrost:v2.9.2` at the digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`; they are not contract-test results.
 
 ### 11.1 What the gateway gives the product
 
@@ -1033,7 +1037,7 @@ statement carries its verification label, and "Verified" means read in source, n
 | Semantic caching on plain Valkey: the semantic cache needs a vector store, and Valkey without a search module does not work | No semantic cache in v1 (ADR-24) | Not supported with plain Valkey; Verified (main; identifier present at tag) |
 | Loading custom plugins into the stock image: only Go shared-object plugins are loaded and the stock image is statically linked, so a plugin needs a self-built gateway binary | BDRouter uses no gateway plugin (ADR-03) | Verified (main; identifier present at tag) |
 | Vendor performance figures (tens of microseconds of overhead at thousands of requests per second, measured by the vendor against mocked providers) | Not used for any BDRouter target (NFR-PERF-04) | Unverified |
-| Whether the published v2.9.2 image is signed | The image is mirrored and pinned by digest; signing is not relied on | Unverified |
+| Whether the published v2.9.2 image is signed | The image is pinned by digest and will be mirrored once the owner confirms the location; signing is not relied on. A check of the two registries in Phase 1 found no signature | Unverified |
 
 ### 11.3 Product risks that come with the dependency
 
@@ -1041,9 +1045,9 @@ statement carries its verification label, and "Verified" means read in source, n
 |---|---|---|
 | The gateway releases often, and a patch release has contained breaking changes | Pin by version and digest; upgrade only through the contract tests (ADR-26) | Docs-only |
 | An unreleased version 3.0.0 on the main branch changes interfaces and defaults | HTTP-only integration behind one adapter limits the impact (ADR-03, ADR-04) | Verified (main) |
-| The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change (pending contract test CT-01) | Verified (main; identifier present at tag) |
+| The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change (pending contract test CT-01). Observed in Phase 1: the gateway starts from copies mounted as files, without internet access. The copies are the vendor's five-model sample; the full data sheets must be pinned before a real model is configured | Verified (main; identifier present at tag) |
 | A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag) |
-| Every gateway fact was read, not executed | The contract tests (CT-01 to CT-28) must pass against the pinned image before implementation relies on a fact; Phase 1 exists largely for this | — |
+| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-28) must pass against the pinned image before implementation relies on a fact; Phase 1 exists largely for this | — |
 | The name "Bifrost" is the vendor's; the Apache-2.0 licence grants no trademark rights | Owner decision on any use of the name in marketing (OD-16) | Verified (main; identifier present at tag) |
 
 In one sentence: the gateway gives BDRouter provider reach and protocol normalisation; BDRouter builds

@@ -53,7 +53,8 @@
   },
   "feature_flags": {
     "flags": {
-      "warp": { "enabled": false }
+      "warp": { "enabled": false },
+      "phrase-suggestions": { "enabled": false }
     }
   },
   "framework": {
@@ -84,8 +85,24 @@
           }
         ]
       }
-    ]
+    ],
+    "routing_rules": [],
+    "pricing_overrides": [],
+    "model_configs": [],
+    "providers": [],
+    "teams": [],
+    "customers": [],
+    "budgets": [],
+    "rate_limits": []
   },
+  "plugins": [],
+  "mcp": { "client_configs": [], "virtual_mcps": [] },
+  "model_routers": [],
+  "agents": [],
+  "relays": [],
+  "webhooks": [],
+  "datasheet_overrides": [],
+  "proxy_config": { "enabled": false },
   "providers": {
     "mock-upstream": {
       "keys": [

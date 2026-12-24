@@ -3,12 +3,16 @@
 package bifrost
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +31,20 @@ func pinned(t *testing.T) *Client {
 	if err != nil || base.Host == "" {
 		t.Fatal("TEST_GATEWAY_URL is not set; run make test-adapter")
 	}
-	return New(config.Gateway{
+	c, err := New(config.Gateway{
 		BaseURL: base, ManagedDefaultKey: config.NewSecret(os.Getenv("TEST_GATEWAY_KEY")), CanaryProvider: "mock-upstream",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// withKey returns a client that has not checked its key.
+func withKey(c *Client, key string) *Client {
+	other := *c
+	other.profiles = map[string]*profile{"managed-default": {key: config.NewSecret(key)}}
+	return &other
 }
 
 // scripted is a request whose answer the directive scripts (tests/mock-upstream). The mock
@@ -188,9 +203,7 @@ func TestPinnedTemplate(t *testing.T) {
 		if after := len(upstream(t, "")); after != before {
 			t.Errorf("the canary made %d requests to the provider", after-before)
 		}
-		other := *c
-		other.profiles = map[string]*profile{"managed-default": {key: config.NewSecret("sk-bf-dev-only-unknown")}}
-		healthFails(t, &other)
+		healthFails(t, withKey(c, "sk-bf-dev-only-unknown"))
 	})
 }
 
@@ -207,7 +220,126 @@ func healthFails(t *testing.T, c *Client) {
 	}
 }
 
-func TestPinnedKeyNotAccepted(t *testing.T) { healthFails(t, pinned(t)) }
+// Bifrost was given a key without the prefix and has replaced it. New refuses such a key; a
+// client that has it all the same shows why.
+func TestPinnedKeyReplaced(t *testing.T) {
+	healthFails(t, withKey(pinned(t), os.Getenv("TEST_REPLACED_VALUE")))
+}
+
+// Bifrost has another key now, and the one of Core works until the cooldown ends.
+func TestPinnedKeyStopsWorking(t *testing.T) {
+	c := pinned(t)
+	if err := c.Health(t.Context()); err != nil {
+		t.Fatalf("the key does not work at first, so the test shows nothing: %v", err)
+	}
+	for deadline := time.Now().Add(time.Minute); c.Health(t.Context()) == nil; time.Sleep(time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatal("the key goes on working")
+		}
+	}
+	healthFails(t, c)
+}
+
+// answers has one recorded answer of the pinned Bifrost for each kind that Core can get from
+// a chat request. cmd/bdrouter tests with it that nothing of them reaches the customer.
+const answers = "testdata/answers.json"
+
+type recordedAnswer struct {
+	Status int             `json:"status"`
+	Header http.Header     `json:"header"`
+	Body   json.RawMessage `json:"body"`
+}
+
+// TestPinnedAnswers keeps the recording true: Bifrost must send the same headers and fields.
+func TestPinnedAnswers(t *testing.T) {
+	recording, err := os.ReadFile(answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string]recordedAnswer
+	if err := json.Unmarshal(recording, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	// The directives of CT-23, with every count that can appear in the usage.
+	const headers = `"headers":{"X-Request-Id":"marker-id","Openai-Organization":"marker-org","Openai-Processing-Ms":"marker-ms",` +
+		`"X-Ratelimit-Remaining-Tokens":"marker-limit","Cf-Ray":"marker-ray","X-Custom":"marker-custom","Set-Cookie":"a=marker",` +
+		`"Server":"marker-server","X-Bifrost-Provider":"marker-forged","X-Bifrost-Forged":"marker-forged"},"first_byte_delay_ms":20`
+	const success = headers + `,"usage_cost":0.5,"usage":{"prompt":1000,"completion":500,"cached":200,"reasoning":30,"cache_write":50}`
+	live := map[string]recordedAnswer{}
+	for kind, call := range map[string]aigateway.ChatRequest{
+		"chat":           scripted(success),
+		"tool_call":      scripted(success + `,"tool_call":{"name":"lookup","arguments":"{}"}`),
+		"upstream_error": scripted(headers + `,"status":429,"error_message":"marker-text"`),
+		"refusal": func() aigateway.ChatRequest {
+			r := scripted("")
+			r.Route.Model = canaryModel
+			return r
+		}(),
+	} {
+		body, err := encodeChat(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, os.Getenv("TEST_GATEWAY_URL")+"/v1/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Bf-Vk", os.Getenv("TEST_GATEWAY_KEY"))
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		live[kind] = recordedAnswer{response.StatusCode, response.Header, text}
+		if got, want := live[kind].surface(t), recorded[kind].surface(t); !slices.Equal(got, want) {
+			t.Errorf("%s: Bifrost sends\n%q\nrecorded is\n%q", kind, got, want)
+		}
+	}
+	if len(live) != len(recorded) {
+		t.Errorf("%d kinds were sent, %d are recorded", len(live), len(recorded))
+	}
+	if t.Failed() {
+		text, err := json.MarshalIndent(live, "", "  ")
+		t.Logf("%s would now be\n%s\n%v", answers, text, err)
+	}
+}
+
+// surface lists the status, the names of the headers and the paths of the fields.
+func (a recordedAnswer) surface(t *testing.T) []string {
+	t.Helper()
+	found := []string{fmt.Sprint("status ", a.Status)}
+	for name := range a.Header {
+		found = append(found, "header "+name)
+	}
+	var walk func(value any, path string)
+	walk = func(value any, path string) {
+		switch v := value.(type) {
+		case map[string]any:
+			for name, member := range v {
+				walk(member, path+"."+name)
+			}
+		case []any:
+			for _, item := range v {
+				walk(item, path+"[]")
+			}
+		}
+		found = append(found, "field "+path)
+	}
+	if len(a.Body) > 0 {
+		var body any
+		if err := json.Unmarshal(a.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		walk(body, "")
+	}
+	slices.Sort(found)
+	return slices.Compact(found)
+}
 
 func TestPinnedTimeout(t *testing.T) {
 	response, err := pinned(t).Chat(t.Context(), scripted(`"scenario":"hang"`))

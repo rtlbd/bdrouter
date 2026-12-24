@@ -197,6 +197,7 @@ func TestAnomaly(t *testing.T) {
 		"cached_tokens_exceed_input":  {exampleB, aigateway.Usage{InputTokens: 10, CachedReadTokens: 6, CachedWriteTokens: 5, TotalTokens: 10}},
 		"cached_tokens_without_price": {canonical, aigateway.Usage{InputTokens: 10, CachedWriteTokens: 1, TotalTokens: 10}},
 		"total_differs_from_sum":      {canonical, aigateway.Usage{InputTokens: 10, OutputTokens: 1, TotalTokens: 10}},
+		"input_or_output_is_zero":     {canonical, aigateway.Usage{InputTokens: 10, TotalTokens: 10}},
 	} {
 		if got := test.versions.Anomaly(test.usage); got != want {
 			t.Errorf("got %q, want %q", got, want)

@@ -45,7 +45,28 @@ func clientFor(t *testing.T, address string) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(config.Gateway{BaseURL: base, ManagedDefaultKey: config.NewSecret(testKey), CanaryProvider: "a-provider"})
+	c, err := New(config.Gateway{BaseURL: base, ManagedDefaultKey: config.NewSecret(testKey), CanaryProvider: "a-provider"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// Bifrost would silently replace each of the refused values (CT-21).
+func TestKeyThatBifrostWouldReplace(t *testing.T) {
+	for key, valid := range map[string]bool{
+		testKey: true,
+		"":      false, marker: false, "sk-" + marker: false,
+		"SK-BF-" + marker: false, " " + keyPrefix + marker: false, marker + keyPrefix: false,
+	} {
+		c, err := New(config.Gateway{ManagedDefaultKey: config.NewSecret(key)})
+		if valid != (err == nil) || valid != (c != nil) {
+			t.Errorf("%q: %v", key, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT")) {
+			t.Errorf("%q: the error quotes the key or does not name the setting: %v", key, err)
+		}
+	}
 }
 
 func chatCall() aigateway.ChatRequest {

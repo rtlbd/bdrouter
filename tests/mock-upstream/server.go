@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ type Options struct {
 
 // Server is the mock upstream. It makes no outbound call.
 type Server struct {
-	mux        *http.ServeMux
+	control    *http.ServeMux // The endpoints under /_mock/.
 	store      *store
 	datasheets http.Handler
 }
@@ -46,29 +47,37 @@ func New(opts Options) *Server {
 		opts.MaxRecordBytes = defaultMaxBytes
 	}
 	s := &Server{
-		mux:        http.NewServeMux(),
+		control:    http.NewServeMux(),
 		store:      newStore(opts.MaxRecords, opts.MaxRecordBytes),
 		datasheets: http.NotFoundHandler(),
 	}
 	if opts.Datasheets != nil {
 		s.datasheets = http.StripPrefix("/datasheets/", http.FileServerFS(opts.Datasheets))
 	}
-	s.mux.HandleFunc("GET /_mock/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	s.control.HandleFunc("GET /_mock/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_ = writeJSON(w, http.StatusOK, object{"status": "ok"})
 	})
-	s.mux.HandleFunc("GET /_mock/requests", func(w http.ResponseWriter, r *http.Request) {
+	s.control.HandleFunc("GET /_mock/requests", func(w http.ResponseWriter, r *http.Request) {
 		_ = writeJSON(w, http.StatusOK, s.store.list(r.URL.Query().Get("id")))
 	})
-	s.mux.HandleFunc("DELETE /_mock/requests", func(w http.ResponseWriter, r *http.Request) {
+	s.control.HandleFunc("DELETE /_mock/requests", func(w http.ResponseWriter, r *http.Request) {
 		s.store.reset(r.URL.Query().Get("id"))
 		w.WriteHeader(http.StatusNoContent)
 	})
-	s.mux.Handle("/_mock/", http.NotFoundHandler())
-	s.mux.HandleFunc("/", s.serveRecorded)
+	s.control.Handle("/_mock/", http.NotFoundHandler())
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// ServeHTTP records everything but the control endpoints. Provider traffic does not
+// go through the mux, which redirects a path such as //v1/files to its clean form
+// before any handler, and thus before the record, sees it.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/_mock/") && path.Clean(r.URL.Path) == r.URL.Path {
+		s.control.ServeHTTP(w, r)
+		return
+	}
+	s.serveRecorded(w, r)
+}
 
 // errDrop asks serveRecorded to cut the connection.
 var errDrop = errors.New("scripted connection drop")

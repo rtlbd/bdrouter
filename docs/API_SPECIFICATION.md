@@ -16,8 +16,10 @@ operational endpoints. It is the home of all endpoint contracts: paths, paramete
 formats, headers, idempotency rules and compatibility notes.
 
 It is a design, not an implementation. Phase 1 wrote the machine-readable OpenAPI 3.1 files, which are the
-source of truth (section 8). Their first version fixes shared conventions and error formats and describes no
-endpoint; each endpoint is added to them together with its handler. No production domain, server,
+source of truth (section 8). They fix shared conventions and error formats, and each endpoint is added to them
+together with its handler. So far that is one: `POST /v1/chat/completions` without streaming, for text only.
+Paragraphs marked **Phase 1** say what the code does today; the choices they describe await the owner's review.
+No production domain, server,
 hosting environment or payment gateway exists, so every base URL is a placeholder such as
 `{INFERENCE_BASE_URL}`. All JSON examples are minimal and illustrative; every price, exchange rate and volume in
 an example is ILLUSTRATIVE and is not a real BDRouter price or rate.
@@ -45,7 +47,11 @@ Every statement about what Bifrost does carries a verification label: **Verified
 release tag v2.9.2), **Verified (main; identifier present at tag)** (read on the main branch and the identifier
 was found at the tag), **Verified (main)** (read on main only), **Docs-only**, **Unverified**,
 **Enterprise-only** or **Not supported**. "Verified" always means "read in source", never "executed": nothing
-was built or run in Phase 0. The contract tests are what turn a reading into a tested fact.
+was built or run in Phase 0. The contract tests are what turn a reading into a tested fact. They ran on
+2026-12-24 against the image `maximhq/bifrost:v2.9.2`, digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, with a mock in place of a provider. A
+fact keeps its label and gains a note with the test (CT-xx) that confirmed or contradicted it. A test with one
+deviation counts as a fail; its disposition is a proposal to the owner unless the roadmap had fixed it in advance.
 
 ### Terms used throughout
 
@@ -357,6 +363,10 @@ Rules:
   seconds in the worst case. This bound is part of the public contract.
 - Only the `authorization` header is read. No other customer header changes behaviour, and no customer header is
   forwarded upstream (ADR-13).
+- **Phase 1** answers 401 `invalid_api_key` for everything that is wrong with a key: also when it lacks the scope
+  `inference`, when its organization is suspended, and when it has a model or IP restriction, which Phase 1 cannot
+  enforce and therefore refuses. The 403 codes, the authentication cache and the early 402 arrive with the key
+  management of Phase 3.
 - The Inference API is designed for server-to-server use. Whether browsers may call it cross-origin is open
   (API-Q1); an API key must never be embedded in browser or mobile application code.
 
@@ -368,6 +378,8 @@ Rules:
 | `POST /v1/embeddings` | Text embeddings | Yes | `inference` |
 | `GET /v1/models` | List the models this key may use | No | `models.read` |
 | `GET /v1/models/{model...}` | Retrieve one model by slug | No | `models.read` |
+
+**Phase 1** serves only the first one, without streaming. The other paths answer 404 `not_found`.
 
 ### 3.3 `POST /v1/chat/completions`: parameter handling
 
@@ -408,6 +420,23 @@ Notes on the table:
 - **`stream_options`** accepts only the member `include_usage`.
 - **Unknown fields** at any level of the body that Core models are rejected. This includes provider-specific
   extras that some SDKs let callers add to the body.
+- **Reasoning models.** Observed on the pinned image (CT-20): for a reasoning model that the gateway knows by name
+  (seen for `o3`), it removes `temperature`, `top_p`, `logprobs` and `top_logprobs` without a report. A customer would
+  not learn that the setting had no effect. Proposed: the catalog marks such models, and Core refuses these
+  parameters for them with 400 `unsupported_parameter` (API-Q28).
+
+**Phase 1** accepts a subset, which `inference.yaml` describes in full:
+
+| Handling | Phase 1 |
+|---|---|
+| Forwarded | `model`, `messages` with the roles `system`, `developer`, `user` and `assistant` and with a string or text parts as content, `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `seed`, `stop` |
+| Normalised | `max_tokens`, `max_completion_tokens` |
+| Accepted with one value | `n` = 1, `stream` = false |
+| Dropped silently | `user`, `safety_identifier`, `metadata` |
+| Rejected with 400 `unsupported_parameter` | Everything else, including `stream` = true, `stream_options`, `tools`, `tool_choice`, `response_format`, `logprobs`, `logit_bias`, `reasoning_effort` and image parts |
+
+An optional field that is null counts as absent. A field that appears twice, a name in another letter case, invalid
+UTF-8 and text after the JSON value are refused as well.
 
 ### 3.4 Output cap and `x-bdrouter-max-output-tokens`
 
@@ -422,6 +451,7 @@ Every chat request runs under one hard output cap, because the hold placed on th
 | What is sent upstream | Exactly one field, `max_completion_tokens`, carrying the effective cap. |
 | What the client is told | The response header `x-bdrouter-max-output-tokens: <effective cap>` on every chat completion response for which a cap was computed. |
 | Clamping | A customer value above the model or platform maximum is lowered to that maximum without an error; the header shows the result. |
+| Minimum | A cap below 16 is raised to 16 without an error; the header shows the result, and the hold is computed from it. **Provisional: the owner decides** whether to keep this or to refuse such a value with 400 (API-Q26). |
 | No automatic lowering for affordability | Core never reduces the cap to fit the wallet. If the hold for the effective cap is not affordable, the request fails with 402 `insufficient_balance`, and the message states the required and the available amount. |
 | Reasoning tokens | Counted as output tokens and billed at the output rate (BF-41, Verified (main; identifier present at tag)). |
 
@@ -430,10 +460,14 @@ and a long answer can end with `finish_reason: "length"`. Clients that need long
 `max_completion_tokens` explicitly; clients with small balances set a small value so that the hold is small.
 
 The cap is enforceable only if it reaches the provider unchanged. The gateway's compatibility plugin can drop or
-rewrite parameters, including `max_completion_tokens` (BF-63, Verified (tag) by reading, not executed), so the
-gateway is deployed with every compatibility flag off, Core treats a reported drop or conversion as a gateway
-fault, and a model can be listed only after its cap has been verified against the real provider (contract tests
-CT-20 and CT-17). Details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+rewrite parameters, including `max_completion_tokens` (BF-63, Verified (tag) by reading), so the gateway is
+deployed with every compatibility flag off, Core treats a reported drop or conversion as a gateway fault, and a
+model can be listed only after its cap has been verified against the real provider (contract tests CT-20 and
+CT-17). Details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+CT-20 failed on the pinned image: the gateway sends 16 for any cap below 16, with every flag off and without a
+report. All tested values from 16 upwards arrived unchanged. That is the reason for the minimum. A client that asks
+for fewer than 16 tokens can therefore receive, and pay for, up to 16.
 
 ### 3.5 Request and response example (non-streaming)
 
@@ -489,10 +523,10 @@ Response body rules:
 
 | Field | Rule |
 |---|---|
-| `id` | Generated by Core and derived from `request_id`. It is not the provider's id. The exact format is fixed in the OpenAPI file. |
+| `id` | Generated by Core: `chatcmpl-` followed by the value of `x-request-id`. It is not the provider's id. |
 | `model` | Always the public model slug the client asked for, never the provider's internal model id. |
-| `choices` | One element (`n` is 1). `message` may contain `content`, `tool_calls` and a refusal, as the model produced them. `finish_reason` is passed through, including `length`, `tool_calls` and `content_filter`. |
-| `usage` | OpenAI-shaped: `prompt_tokens`, `completion_tokens`, `total_tokens`, and the detail objects `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens` when the provider reports them. `prompt_tokens` is gross: it includes tokens read from and written to the provider's prompt cache (BF-41, Verified (main; identifier present at tag)). `completion_tokens` includes reasoning tokens. |
+| `choices` | One element (`n` is 1). `message` may contain `content`, `tool_calls` and a refusal, as the model produced them. `finish_reason` is passed through, including `length`, `tool_calls` and `content_filter`; it is `null` when the provider gave none. |
+| `usage` | OpenAI-shaped: `prompt_tokens`, `completion_tokens`, `total_tokens`, and the detail objects `prompt_tokens_details.cached_tokens` and `completion_tokens_details.reasoning_tokens` when the provider reports them. `prompt_tokens` is gross: it includes tokens read from and written to the provider's prompt cache (BF-41, Verified (main; identifier present at tag)). `completion_tokens` includes reasoning tokens. The whole object is absent when the usage is unknown or unusable: not reported, zero, marked as an estimate, or with an impossible count. The request can still be charged later (API-Q5). |
 | Not present | No cost field, no `usage.cost`, no gateway `extra_fields`, no provider-specific blocks, no `service_tier`. The gateway does not return its computed cost to callers in any case (BF-40, Verified (main; identifier present at tag)), and BDRouter prices every request itself (ADR-07). |
 
 The inline `usage` object is informative. The authoritative record of what was counted and charged is the
@@ -504,7 +538,8 @@ request record in the Management API (`GET /orgs/{org_id}/requests/{id}`, sectio
 
 A request with `"stream": true` is answered with `content-type: text/event-stream`. Core parses the gateway's
 stream with a specification-compliant parser, decodes each chunk into its own typed representation and
-re-encodes it. Gateway bytes are never forwarded (ADR-04).
+re-encodes it. Gateway bytes are never forwarded (ADR-04). **Phase 1** has no streaming and refuses
+`"stream": true` with 400 `unsupported_parameter`.
 
 ```mermaid
 sequenceDiagram
@@ -527,7 +562,7 @@ sequenceDiagram
 | Framing | Core emits only `data:` lines, each followed by a blank line. It emits no `event:`, `id:` or `retry:` fields. |
 | Chunk shape | Each event is an OpenAI-shaped `chat.completion.chunk` object: `id`, `object`, `created`, `model` (the public slug), and `choices` with one element holding `index`, `delta` and `finish_reason`. The `id` is the same for every chunk of one response. |
 | Heartbeat comments | Not forwarded. The gateway's native streams carry a `: heartbeat` comment line about once per second (BF-42, Verified (tag)); Core's parser drops comment lines. Whether Core emits keep-alive comments of its own is open (API-Q4). |
-| Usage chunk | The gateway always collects usage: for OpenAI-wire providers it forces usage reporting upstream and emits one final synthetic chunk carrying `usage` (BF-42, Verified (tag)); for other provider families this behaviour is Unverified and is covered per launch model by CT-17. Core captures that chunk for billing. If the client sent `stream_options.include_usage: true`, Core emits one final chunk with `"choices": []` and the `usage` object; otherwise the chunk is not sent to the client. |
+| Usage chunk | The gateway always collects usage: for OpenAI-wire providers it forces usage reporting upstream and emits one final synthetic chunk carrying `usage` (BF-42, Verified (tag)); for other provider families this behaviour is Unverified and is covered per launch model by CT-17. Observed by CT-05: the gateway does this whatever `include_usage` says, and sends exactly one such chunk, directly before `[DONE]`; when the provider reported no usage, its `total_tokens` is 0. That chunk also carries the finish reason. Core captures the usage for billing and relays the finish reason without it. If the client sent `stream_options.include_usage: true`, Core then emits one more chunk with `"choices": []` and the `usage` object; otherwise the client gets no usage. |
 | Terminator | A normally completed stream ends with `data: [DONE]`. |
 | Mid-stream failure | Core emits exactly one event `data: {"error": {...}}` using the error object of section 3.9, authored by Core, and closes the connection without `[DONE]`. The HTTP status was already 200 at that point. |
 | Failure before the response starts | Returned as an ordinary JSON error with its HTTP status (section 3.9), not as a stream. |
@@ -559,7 +594,8 @@ Client guidance:
   [BILLING_DESIGN.md](./BILLING_DESIGN.md) (recommended defaults, to be confirmed by the owner, OD-03). In short:
   a stream truncated by the provider is not charged in the first release; a stream ended by a gateway timeout
   for which the gateway reports billed usage is charged for that usage, and the usage record is flagged when
-  that usage is an estimate.
+  that usage is an estimate. In CT-09 only the idle timeout reported billed usage. The error event of the gateway
+  then has no status, so Core must recognise it by its other fields.
 - A stream that completes normally but whose provider reported no usage is settled after the response has ended,
   from gateway evidence or a flagged estimate. Only models whose usage reporting has been verified can be listed,
   so this is an exceptional path. What the inline usage shows in that case is open (API-Q5).
@@ -616,7 +652,9 @@ Behaviour:
   input only.
 - The request is never streamed, so a client disconnect is always drained (section 3.7).
 - The gateway's embeddings route exists (BF-51, Verified (main; identifier present at tag)); the exact usage
-  shape and error envelope it returns are the subject of contract test CT-18 and are not yet confirmed.
+  shape and error envelope it returns are the subject of contract test CT-18. The usage has `prompt_tokens` and
+  `total_tokens`, and the request reaches the provider unchanged. The test failed on one point: an error of the
+  provider does not name its fault domain, so Core derives it (section 3.9.3).
 
 Illustrative response:
 
@@ -681,7 +719,7 @@ field when there is one, otherwise it is `null`.
 The message is for humans and is the only place an amount is rendered as a decimal. Whether a 402 also carries
 machine-readable amounts (proposal: the response headers `x-bdrouter-required-micros`,
 `x-bdrouter-available-micros` and `x-bdrouter-currency`, which would be added to the table of section 3.10) is
-open and fixed in the OpenAPI file (API-Q25).
+open and fixed in the OpenAPI file (API-Q25). Phase 1 has the message only.
 
 #### 3.9.2 Error table
 
@@ -709,10 +747,10 @@ not loop on a condition that only a top-up can fix.
 |---|---|---|
 | Drain mode is on (planned gateway restart, section 5.19) | 503 `service_unavailable` with `retry-after` | No |
 | Key malformed, unknown, wrong secret, revoked or expired | 401 `invalid_api_key` | No |
-| Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied` | No |
-| Organization suspended | 403 `account_suspended` | No |
-| Model is not in the key's `allowed_models` | 403 `model_not_allowed` | No |
-| Model slug unknown | 404 `model_not_found` | No |
+| Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied`; in Phase 1 401 `invalid_api_key` | No |
+| Organization suspended | 403 `account_suspended`; in Phase 1 401 `invalid_api_key` | No |
+| Model is not in the key's `allowed_models` | 403 `model_not_allowed`; in Phase 1 every key with such a list gets 401 `invalid_api_key` | No |
+| Model slug unknown | 404 `model_not_found` with `param: "model"` | No |
 | The path, or the method on that path, is not an endpoint of this API; answered without authentication | 404 `not_found` | No |
 | Model exists but cannot be served now (no active route) | 503 `model_unavailable` | No |
 | Body is not valid JSON, a required field is missing, or a value is out of range | 400 `invalid_request` | No |
@@ -723,23 +761,31 @@ not loop on a condition that only a top-up can fix.
 | No valid price or exchange rate, or the exchange rate is older than the configured maximum age | 503 `pricing_unavailable` | No |
 | The hold is not affordable, or the organization is blocked because its available balance is zero or negative, and the wallet is active | 402 `insufficient_balance` | No |
 | The wallet is frozen or closed, whatever its balance | 403 `wallet_inactive`; refused before a hold is placed; not retryable. The admission update returns zero rows both for a shortage and for an inactive wallet; after a zero-row result Core reads the wallet status and answers 402 `insufficient_balance` for an active wallet and 403 `wallet_inactive` otherwise. Wallet status takes precedence over the balance block: the cached entry used at authentication carries the wallet status, so a frozen or closed wallet with a zero or negative balance is answered with 403, not 402. Cached values can only refuse early, never admit: within the cache bound of at most 30 seconds (section 3.1) a wallet that was just frozen may still be answered 402 at authentication, or pass on to the reserve statement, which refuses it. | No |
-| The gateway cannot be reached, or fails before any upstream work | 502 or 503; hold released | Yes |
+| The gateway cannot be reached, or drops the request because its queue is full | 503 `service_unavailable`; hold released | Yes |
+| The gateway answers with a fault of its own | 502 `upstream_error`; hold released | Yes |
+| The answer of the gateway is lost or unreadable after the request was sent, so nobody knows what happened | 502 `upstream_error`; the hold stays until the case is settled from gateway evidence ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 6.8) | Yes |
+| The gateway did not enforce the output cap (it reports a dropped parameter or a converted request) | 502 `upstream_error`; hold released; route disabled; staff alerted | Yes |
 | The gateway refuses by its own policy, or the platform's provider credential or quota fails | 503 `service_unavailable`; hold released; staff alerted. These are platform faults and are never relayed verbatim. | Yes |
-| The provider rejects the request as invalid, too long, or filtered | 400 `invalid_request`, `context_length_exceeded` or `content_filter`; hold released | Yes |
-| The provider rate-limits or fails with no usage | 429 `rate_limit_exceeded` or 502 `upstream_error`; hold released | Yes |
-| The gateway's deadline or idle timeout ends a stream | Mid-stream error event (504 `upstream_timeout` if nothing was sent yet); the usage the gateway reports as billed (BF-43, Verified (tag) for the field) is charged, flagged if estimated | Yes |
+| The provider rejects the request as invalid, too long, or filtered | 400 `invalid_request`, `context_length_exceeded` (with `param: "messages"`) or `content_filter`; hold released | Yes |
+| The provider rate-limits or fails with no usage | 429 `rate_limit_exceeded` or 502 `upstream_error`; hold released. A 404 of the provider is 502 too: the customer's slug exists, so the fault is in the route. | Yes |
+| The gateway's idle timeout ends a stream | Mid-stream error event; the usage the gateway reports as billed (BF-43, Verified (tag) for the field; observed by CT-09) is charged, flagged if estimated | Yes |
+| The gateway's request timeout ends a stream before the provider sent its response headers | 504 `upstream_timeout`, because nothing was sent yet; no usage is reported (CT-09); hold released, not charged | Yes |
+| The provider sends the headers of a stream and then nothing | 502 `upstream_error`: the gateway answers 500 without a type and without usage (CT-09), so Core cannot tell it from another fault of the gateway; hold released, not charged | Yes |
 | The gateway's timeout fires on a non-streaming request | 504 `upstream_timeout`; the gateway records no usage (BF-46, Verified (tag)); hold released, not charged | Yes |
 | Core's own backstop timeout fires | 504 `upstream_timeout`; charged later only if gateway evidence carries provider-reported usage; never charged from an estimate; otherwise the hold is released and nothing is charged | Yes |
 | Unexpected failure inside Core | 500 `internal_error` | Depends on where it failed |
 
 Requests rejected before a hold is placed (the rows marked "No") are not stored individually. They are counted
-per hour, organization, key and error code, and those counts are shown by the usage endpoint (section 4.9). The
-split between 502 and 503 for gateway faults (API-Q20) and the status of a model whose route was disabled
-automatically (API-Q19) are fixed in the OpenAPI file.
+per hour, organization, key and error code, and those counts are shown by the usage endpoint (section 4.9); Phase 1
+does not count them yet. Rate limits, the concurrency limit and drain mode do not exist in Phase 1. Its only 429 is
+that of the provider.
 
 **Message rule.** Customer-visible messages are composed by Core from the fault domain, the status and the code.
 The gateway classifies its errors by fault domain (caller, policy, provider, gateway; BF-43, Verified (tag) for
-the vocabulary), and Core's adapter maps that classification onto the table above. Provider and gateway text is
+the vocabulary), and Core's adapter maps that classification onto the table above. Observed on the pinned image
+(CT-06 and CT-18, both a fail with a proposed disposition): the gateway names the domain only for its own policy
+refusals and for a refused platform credential. For every other error the adapter derives it from the gateway's
+error type, from the flag that marks a gateway error, and from the status. Provider and gateway text is
 kept in restricted logs and is not shown to customers.
 
 **Charging and errors.** The principle, owned by [BILLING_DESIGN.md](./BILLING_DESIGN.md): BDRouter charges for
@@ -757,12 +803,15 @@ row of the charging policy is to be confirmed by the owner (OD-03).
 | Header | On which responses | Meaning |
 |---|---|---|
 | `x-request-id` | All | Core's `request_id` |
-| `x-bdrouter-max-output-tokens` | Chat completions for which a cap was computed | The effective output cap (section 3.4) |
+| `cache-control: no-store`, `x-content-type-options: nosniff` | All JSON answers | Standard protection of private answers |
+| `x-bdrouter-max-output-tokens` | Chat completions for which a cap was computed, error answers included | The effective output cap (section 3.4) |
 | `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Authenticated responses | Request-rate limit, remaining requests in the current window, and when the window resets |
 | `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens` | Authenticated responses | The same for the token-rate limit |
-| `retry-after` | 429 and 503 | Seconds to wait before retrying |
+| `retry-after` | 429 and 503 | Seconds to wait before retrying. Phase 1 always sends 5 and does not pass on a value of the provider. |
 
 Notes:
+
+- Phase 1 sends no `x-ratelimit-*` header, because it has no rate limits.
 
 - Rate limits exist per key and per organization (section 3.11). Which of the two the headers describe when both
   apply (the proposal is the one closer to exhaustion) and the format of the `reset` values are fixed in the
@@ -778,7 +827,8 @@ Notes:
 ### 3.11 Limits
 
 Phase 0 fixes which limits exist and where they are configured. It fixes no numeric values except where stated;
-target scale is an owner decision (OD-15).
+target scale is an owner decision (OD-15). `system_settings` does not exist in Phase 1, so its two values below are
+constants of the code for now.
 
 | Limit | Where it is set | When exceeded |
 |---|---|---|
@@ -788,11 +838,12 @@ target scale is an owner decision (OD-15).
 | Requests per minute and tokens per minute, per organization | Organization limits, set by staff | 429 `rate_limit_exceeded` |
 | Concurrent requests per organization | Organization limits, set by staff | 429 `concurrency_limit_exceeded` |
 | Output tokens per request | The effective cap of section 3.4; the default cap is initially recommended at 4,096 | Output stops at the cap (`finish_reason: "length"`) |
-| Platform-wide output cap | System setting `platform_output_cap` | Customer value clamped |
+| Platform-wide output cap | System setting `platform_output_cap`; 32,768 in Phase 1 | Customer value clamped |
+| Messages per request | None. A body within the size limit can hold millions of empty messages; it is refused in the end, but takes several hundred megabytes of memory first. A limit is needed before customers have keys (API-Q27, owner). | — |
 | Choices per request | Fixed at 1 | 400 `unsupported_parameter` |
 | Inline images | Only `data:` URIs; count and size limits are Core configuration | 400 or 413 |
 | Embedding inputs | Maximum items and maximum bytes are Core configuration | 400 or 413 |
-| Request duration | System setting `max_request_duration`; the gateway's own request timeout is configured to fire first | 504 `upstream_timeout` |
+| Request duration | System setting `max_request_duration`; 5 minutes in Phase 1; the gateway's own request timeout is configured to fire first | 504 `upstream_timeout` |
 | Stream idle time | The gateway's stream idle timeout is configured to fire before Core's | Mid-stream error event |
 | Spend per key | Not in the first release (Later) | — |
 
@@ -813,6 +864,7 @@ What differs:
 | Empty balance | 429 `insufficient_quota` | 402 `insufficient_balance`; not retryable |
 | Output limit not set | The model's own maximum applies | The model's `default_output_cap` applies (initially recommended at 4,096); the applied cap is in `x-bdrouter-max-output-tokens` |
 | Output limit above the model maximum | — | Clamped without error; see the header |
+| Output limit below 16 | — | Raised to 16 without error; see the header (provisional, API-Q26) |
 | `max_tokens` and `max_completion_tokens` | Either, depending on the model | Both accepted; the smaller applies |
 | `n` | Several choices possible | Must be absent or 1 |
 | Image input | `https` URLs or `data:` URIs | `data:` URIs only |
@@ -848,21 +900,22 @@ What differs:
 ### 3.14 Gateway facts this contract relies on
 
 The public contract above is Core's own, but several of its rules exist because of how the gateway behaves. They
-are collected here with their verification labels. None has been executed yet; the listed contract tests must
-pass against the pinned image before implementation relies on them.
+are collected here with their verification labels and the results of the contract tests on the pinned image. A
+failed test does not always contradict the fact; the last column says what deviated. CT-17 needs a real provider
+and has not run.
 
 | Fact | Statement | Label | Consequence in this specification | Contract test |
 |---|---|---|---|---|
-| BF-40 | The gateway does not return its computed cost to the caller. | Verified (main; identifier present at tag) | Core prices every request itself; no cost field in responses | CT-04, CT-23 |
-| BF-41 | Usage tokens are returned inline; `prompt_tokens` is gross; reasoning tokens are inside output. | Verified (main; identifier present at tag) | Usage rules of sections 3.4 and 3.5 | CT-04, CT-17 |
-| BF-42 | For OpenAI-wire providers the gateway forces usage reporting on streams and emits a final usage chunk; streams carry heartbeat comments; chat streams end with `[DONE]`, which is suppressed after an error chunk. | Verified (tag) for OpenAI-wire providers; other provider families Unverified | Streaming rules of section 3.6 | CT-05, CT-06, CT-17 |
-| BF-43 | Errors carry a fault-domain classification; gateway-ended streams can carry billed usage. | Verified (tag) | Error mapping of section 3.9 | CT-06, CT-09 |
-| BF-44 | A caller-supplied `x-request-id` becomes the gateway's request id and log key; duplicates are dropped silently. | Verified (tag) | Core generates every upstream id; client ids are ignored | CT-10 |
-| BF-46 | The gateway detects a caller disconnect and by default cancels the upstream call. | Verified (tag) | Drain-by-default rules of section 3.7 | CT-08, CT-19 |
-| BF-51 | The gateway serves chat completions and embeddings natively; it has no moderations route. | Verified (main; identifier present at tag) | Endpoint scope | CT-04, CT-18 |
-| BF-55 | Caller-controlled headers and the body field `fallbacks` change gateway behaviour. | Verified (main; identifier present at tag) | No customer header is forwarded; `fallbacks` is rejected | CT-11, CT-24 |
-| BF-63 | The compatibility plugin can drop or rewrite parameters, including the output cap, and convert request types. | Verified (tag), by reading | Compatibility flags off; cap verification before listing | CT-20 |
-| BF-65 | Default request timeout 300 s, stream idle timeout 120 s; the request timeout does not bound a stream. | Verified (tag) | Explicit timeouts; limits of section 3.11 | CT-26 |
+| BF-40 | The gateway does not return its computed cost to the caller. | Verified (main; identifier present at tag) | Core prices every request itself; no cost field in responses | CT-04 pass, CT-23 pass |
+| BF-41 | Usage tokens are returned inline; `prompt_tokens` is gross; reasoning tokens are inside output. | Verified (main; identifier present at tag) | Usage rules of sections 3.4 and 3.5 | CT-04 pass, CT-17 open |
+| BF-42 | For OpenAI-wire providers the gateway forces usage reporting on streams and emits a final usage chunk; streams carry heartbeat comments; chat streams end with `[DONE]`, which is suppressed after an error chunk. | Verified (tag) for OpenAI-wire providers; other provider families Unverified | Streaming rules of section 3.6 | CT-05 pass; CT-06 fail, but a failed stream did end without `[DONE]`; CT-17 open |
+| BF-43 | Errors carry a fault-domain classification; gateway-ended streams can carry billed usage. | Verified (tag) | Error mapping of section 3.9 | CT-06 fail: errors of the provider name no fault domain. CT-09 fail: only the idle timeout carries billed usage, and its error event has no status |
+| BF-44 | A caller-supplied `x-request-id` becomes the gateway's request id and log key; duplicates are dropped silently. | Verified (tag) | Core generates every upstream id and never uses one twice; client ids are ignored | CT-10 fail: a duplicate can overwrite the tokens of a finished log row |
+| BF-46 | The gateway detects a caller disconnect and by default cancels the upstream call. | Verified (tag) | Drain-by-default rules of section 3.7 | CT-08 pass, CT-19 pass |
+| BF-51 | The gateway serves chat completions and embeddings natively; it has no moderations route. | Verified (main; identifier present at tag) | Endpoint scope | CT-04 pass; CT-18 fail: same point as CT-06 |
+| BF-55 | Caller-controlled headers and the body field `fallbacks` change gateway behaviour. | Verified (main; identifier present at tag) | No customer header is forwarded; `fallbacks` is rejected | CT-11 pass, CT-24 pass |
+| BF-63 | The compatibility plugin can drop or rewrite parameters, including the output cap, and convert request types. | Verified (tag), by reading | Compatibility flags off; cap verification before listing | CT-20 fail: a cap below 16 becomes 16, and a reasoning model loses sampling parameters, both outside the plugin and without a report |
+| BF-65 | Default request timeout 300 s, stream idle timeout 120 s; the request timeout does not bound a stream. | Verified (tag) | Explicit timeouts; limits of section 3.11 | CT-26 fail: the timers fire in the right order; the deviations are those of CT-09 |
 | BF-66 | The gateway can fetch customer-supplied content URLs server-side. | Verified (main; identifier present at tag) | `data:` URIs only | None dedicated; the rule is enforced and tested in Core |
 
 ---
@@ -1417,10 +1470,10 @@ Rules:
 - A probe is a real upstream call on the platform's account. It creates no request record and no usage record,
   and it is not charged to any customer. Core marks it in the gateway's log metadata with the header
   `x-bf-lh-purpose` (value `probe`, `canary` or `drift-check`; the `x-bf-lh-*` mechanism is BF-55, Verified
-  (main; identifier present at tag), and its presence in the log row is to be confirmed by contract test CT-22), so
+  (main; identifier present at tag), and its presence in the log row was observed by contract test CT-22), so
   reconciliation counts its cost per provider as a platform expense and includes it in the provider spend-rate
-  alarm ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). The same holds for the per-profile canary and the drift
-  check.
+  alarm ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). The drift check carries the same mark. So does the per-profile
+  canary, but it never reaches a provider and costs nothing (section 5.20).
 - A background drift check repeats the verification for every active route; its result is part of gateway
   health (section 5.20).
 - `priority` and `weight` are stored for the later introduction of fallback chains and have no effect while one
@@ -1627,8 +1680,9 @@ itself: a correction is a new ledger transaction created through an approval, an
 The exceptional manual release of a hold that is stuck `held` (reservation `closed_by = staff`) posts nothing
 to the ledger and is not placed on an endpoint yet (API-Q15). Missing gateway evidence is reported as
 unverified, not as an error, because gateway logs are written asynchronously and can be dropped (BF-45;
-Verified (tag) for the log routes, Verified (main) for the write behaviour, which is exercised by contract
-tests CT-07 and CT-13).
+Verified (tag) for the log routes, Verified (main) for the write behaviour). Observed on the pinned image: every row
+was readable within 10 seconds (CT-07, pass), and a killed gateway process loses the rows of its last seconds
+(CT-13).
 
 ### 5.18 Audit log
 
@@ -1695,9 +1749,9 @@ are not affected by drain mode.
 | Response part | Content |
 |---|---|
 | `gateway` | `instance`, `pinned_version` (the release tag from the deployment's version file, `deploy/bifrost/VERSION`; the image digest is recorded there too and is shown as recorded), `live` (the gateway's health endpoint answered), `checked_at` |
-| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). Observed in Phase 1 on the image `maximhq/bifrost:v2.9.2`, digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`: this holds for a value without the `sk-bf-` prefix, and for a missing value when the gateway already has its database; on a first start with an empty database a missing value makes the gateway exit instead. |
+| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). Observed in Phase 1 on the image `maximhq/bifrost:v2.9.2`, digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`: this holds for a value without the `sk-bf-` prefix, and for a missing value when the gateway already has its database; on a first start with an empty database a missing value makes the gateway exit instead. CT-21 adds that, with an existing database, a value without the prefix works until the rotation cooldown ends and is refused only then. Core therefore refuses to start with such a value and repeats the canary. The canary of Phase 1 asks for a model that the key does not allow and passes only on the refusal of that model; it reaches no provider. |
 | `drift` | Result of the last drift check: `checked_at`, number of active routes checked, and the routes that are no longer routable |
-| `evidence` | `dropped_logs`: the gateway's counter of log rows it dropped (BF-67; the route is Verified (tag), the field contents were read on main), with `checked_at`. A rising counter means usage evidence for that window is incomplete. |
+| `evidence` | `dropped_logs`: the gateway's counter of log rows it dropped (BF-67; the route is Verified (tag), the field contents were read on main), with `checked_at`. A rising counter means usage evidence for that window is incomplete. The counter starts at zero again when the gateway restarts (CT-25), so a lower value than before means a restart, not a recovery. |
 
 The Admin API process holds no gateway credential and has no route to the gateway network. This endpoint
 therefore returns the most recent results recorded by the processes that can reach the gateway (the inference
@@ -1774,14 +1828,15 @@ Rules:
 | Stage | Source of truth |
 |---|---|
 | Phase 0 | This document. It is a design. |
-| From Phase 1 | Three OpenAPI 3.1 files in the repository: `apps/core/api/openapi/inference.yaml`, `management.yaml` and `admin.yaml`. Phase 1 creates their skeletons; each later phase fills in the groups it implements. |
+| From Phase 1 | Three OpenAPI 3.1 files in the repository: `apps/core/api/openapi/inference.yaml`, `management.yaml` and `admin.yaml`. Phase 1 creates their skeletons and the first endpoint; each later phase fills in the groups it implements. |
 | After Phase 1 | Where this document and an OpenAPI file disagree, the OpenAPI file wins and this document is corrected. Changes to an API are made in the OpenAPI file first. |
 
 The TypeScript client for both frontends (`packages/api-client`) is generated from `management.yaml` and
 `admin.yaml`, so the consoles cannot drift from the contract. The Phase 1 skeletons fixed the page sizes, the
 problem `type` and the codes `not_found`, `request_too_large` and `internal_error`. Other items marked "proposal"
 or "fixed in the OpenAPI file" in this document (problem codes, header names, value formats) are decided when the
-endpoint concerned is added to its file.
+endpoint concerned is added to its file. `inference.yaml` now describes `POST /v1/chat/completions` as Phase 1
+implements it; `management.yaml` and `admin.yaml` have no endpoint yet.
 
 ### 8.2 Versioning
 
@@ -1850,7 +1905,8 @@ Phase 0 documents where there is one and resolves none of them.
 
 ### 9.2 Open questions local to this document
 
-These are gaps or choices in the endpoint contracts. None blocks Phase 1; each is settled when the relevant
+These are gaps or choices in the endpoint contracts. None blocks Phase 1. "Implemented" says what the code does,
+not that the owner has agreed. Each is settled when the relevant
 OpenAPI group is written, and those marked "owner" need the owner's view. A row that begins with "Settled"
 records a decision that is already part of this design; its id is kept so that references to it resolve.
 
@@ -1860,7 +1916,7 @@ records a decision that is already part of this design; its id is kept so that r
 | API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; the console grants both by default | OpenAPI |
 | API-Q3 | Are cache-write tokens exposed in the inline `usage` object, which has no standard OpenAI field for them? | Expose only in the request record at first | OpenAPI |
 | API-Q4 | Does Core send its own keep-alive comments on streams, given that gateway heartbeats are not forwarded and intermediaries may close idle connections? | Yes, at a configurable interval, once a proxy is chosen | Architecture |
-| API-Q5 | What does the inline usage show when the provider reported none and settlement is deferred? | Omit the usage object or chunk instead of reporting zeros, which would read as "free" | OpenAPI, with BILLING_DESIGN.md |
+| API-Q5 | What does the inline usage show when the provider reported none and settlement is deferred? | Omit the usage object or chunk instead of reporting zeros, which would read as "free". Implemented for non-streaming answers and written in `inference.yaml`; the chunk of a stream is open. | OpenAPI, with BILLING_DESIGN.md |
 | API-Q6 | Embeddings: handling of `user`, and the error code for token-array input | `user` accepted and not forwarded; 400 `unsupported_parameter` with `param: "input"` | OpenAPI |
 | API-Q7 | Rate-limit headers: which limit they describe when key and organization limits both apply, and the format of the reset values | The limit closer to exhaustion; the format used by OpenAI clients | OpenAPI |
 | API-Q8 | Which endpoint lets a customer change the low-balance threshold, which is stored on the wallet | Accept it in the notification settings | OpenAPI |
@@ -1874,13 +1930,16 @@ records a decision that is already part of this design; its id is kept so that r
 | API-Q16 | Settled: the review of a customer claim is one staff decision, creates no approval request, is recorded on the intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and appears in the daily review list; I9 covers `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal`, `chargeback` and staff-entered `topup`; customer-claim top-ups are covered by I6 (sections 5.3 and 5.15). | — | — |
 | API-Q17 | Settled: every price and FX version needs an approved request; a change beyond the configured percentage can never be approved under the single-operator exception and needs a second, different staff user (sections 5.3 and 5.14). | — | — |
 | API-Q18 | Settled: a claim whose verified amount differs is rejected and the customer files a corrected claim; the reference uniqueness applies only to intents that are not `rejected`, `cancelled` or `expired` (partial unique index) (sections 4.8 and 5.15). | — | — |
-| API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503 | OpenAPI |
-| API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached, 502 when it answers with a fault | OpenAPI |
+| API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503. Implemented in Phase 1. | OpenAPI |
+| API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached or drops the request, 502 when it answers with a fault or its answer is lost (section 3.9.3). Implemented in Phase 1. | OpenAPI |
 | API-Q21 | Conventions proposed in this document only: the problem codes that section 4.2 does not mark, the CSRF header name, idempotency conflict codes and key retention. Settled in the Phase 1 OpenAPI files: RFC 3339 timestamps in UTC, page sizes (section 2.6), the problem `type` as `urn:bdrouter:problem:<code>` (section 4.2), a CSRF header on the Admin API too (section 5.1) | As proposed in sections 2 and 4.2 | OpenAPI |
 | API-Q22 | Programmatic access to the Management API (for example reading usage from a script) | Not in the first release; consider a read-only management scope for API keys later | Owner |
 | API-Q23 | Notice period for deprecating endpoints, fields and models | None assumed | Owner |
 | API-Q24 | Settled: a frozen or closed wallet answers 403, type `permission_error`, code `wallet_inactive`, not retryable; wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance answers 403, not 402; only within the cache bound of at most 30 seconds after a freeze may the early refusal at authentication still be 402 (sections 3.1, 3.9.2 and 3.9.3). | — | — |
-| API-Q25 | Does a 402 carry the required and the available amount in machine-readable form, in addition to the message (section 3.9.1)? | Three response headers: `x-bdrouter-required-micros`, `x-bdrouter-available-micros`, `x-bdrouter-currency` | OpenAPI, with BILLING_DESIGN.md |
+| API-Q25 | Does a 402 carry the required and the available amount in machine-readable form, in addition to the message (section 3.9.1)? | Three response headers: `x-bdrouter-required-micros`, `x-bdrouter-available-micros`, `x-bdrouter-currency`. Not implemented; Phase 1 has the message only. | OpenAPI, with BILLING_DESIGN.md |
+| API-Q26 | What happens to a requested output limit below 16, which the gateway raises to 16 without a report (section 3.4)? | Raise it to 16 and show the result in the header, as Phase 1 does; the alternative is 400 `invalid_request`. Same question as Q18 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) and P1-01 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3. To be settled before the API is published, because a later change of the answer is a breaking one. | Owner |
+| API-Q27 | How many messages may one request have (section 3.11)? | A fixed maximum in Core's configuration, answered with 400 `invalid_request` and enforced while the body is read. The number is open. P1-09 of the roadmap. | Owner |
+| API-Q28 | What happens to `temperature`, `top_p`, `logprobs` and `top_logprobs` for a reasoning model, from which the gateway removes them without a report (section 3.3)? | 400 `unsupported_parameter` for models that the catalog marks; Phase 1 has no such mark. Part of P1-08 of the roadmap. | Owner, with the disposition of CT-20 |
 
 **API-Q15: operations required by the other documents but not yet placed on an endpoint.**
 

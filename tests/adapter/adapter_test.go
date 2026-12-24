@@ -31,6 +31,7 @@ func TestAdapter(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("compile the tests of the adapter: %v\n%s", err, output)
 	}
+	const replaced = "dev-only-without-prefix" // a value that Bifrost does not take
 	s := harness.New(t, harness.Options{})
 
 	// check runs the test of that name with the key that Core is configured with, which is
@@ -39,7 +40,9 @@ func TestAdapter(t *testing.T) {
 	check := func(name string) {
 		t.Run(name, func(t *testing.T) {
 			test := exec.CommandContext(t.Context(), binary, "-test.v", "-test.count=1", "-test.run", "^TestPinned"+name+"$")
-			test.Env = append(os.Environ(), "TEST_GATEWAY_URL="+s.BifrostURL(), "TEST_GATEWAY_KEY="+key, "TEST_MOCK_URL="+s.MockURL())
+			test.Dir = filepath.Join(core, "internal/aigateway/bifrost") // where go test would run it
+			test.Env = append(os.Environ(), "TEST_GATEWAY_URL="+s.BifrostURL(), "TEST_MOCK_URL="+s.MockURL(),
+				"TEST_REPLACED_VALUE="+replaced, "TEST_GATEWAY_KEY="+key)
 			output, err := test.CombinedOutput()
 			t.Logf("\n%s", output)
 			// A test that was renamed or skipped must not look like one that passed.
@@ -50,6 +53,7 @@ func TestAdapter(t *testing.T) {
 	}
 
 	check("Template")
+	check("Answers")
 
 	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
 		harness.Replace("/providers/mock-upstream/network_config/default_request_timeout_in_seconds", 1),
@@ -81,16 +85,23 @@ func TestAdapter(t *testing.T) {
 
 	// Without the prefix, Bifrost replaces the key and still calls itself healthy. It counts
 	// this as a rotation: with the cooldown of the template, the value that was configured
-	// goes on working for an hour and only then stops, which is why Core repeats the canary.
-	key = "dev-only-key-without-prefix"
+	// goes on working for an hour and only then stops. Core does not start with such a key.
 	s.Reconfigure(t, harness.Options{
-		Env:   map[string]string{"BIFROST_VK_MANAGED_DEFAULT": key},
+		Env:   map[string]string{"BIFROST_VK_MANAGED_DEFAULT": replaced},
 		Patch: []harness.PatchOp{harness.Remove("/client/vk_rotation_cooldown")},
 	})
-	check("KeyNotAccepted")
+	check("KeyReplaced")
 
 	s.Reconfigure(t, harness.Options{})
-	key = s.VirtualKey()
 	s.Mock.Stop(t)
 	check("ProviderDown")
+
+	// A key can stop working later all the same, here because only Bifrost got a new one. The
+	// canary does not need the provider. This is last: Bifrost remembers the rotation and does
+	// not go back to the key of the template.
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
+		harness.Replace("/governance/virtual_keys/0/value", "sk-bf-dev-only-next"),
+		harness.Replace("/client/vk_rotation_cooldown", "8s"),
+	}})
+	check("KeyStopsWorking")
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the development environment against the acceptance criteria of work package 1.4
-# (docs/DEVELOPMENT_ROADMAP.md): isolation, database roles, Valkey policy, restart, reset.
+# (docs/DEVELOPMENT_ROADMAP.md): isolation, database roles, Valkey policy, recovery of the
+# gateway, restart, reset.
 #
 #   scripts/check-dev-stack.sh                      every service
 #   scripts/check-dev-stack.sh bifrost mailpit ...  these services and what they depend on
@@ -269,10 +270,11 @@ check_valkey() {
 }
 
 # Bifrost can report healthy without a working profile; only an authenticated request shows it.
+# gateway_request KEY [MESSAGE]
 gateway_request() {
   in_service bifrost wget -q -O /dev/null \
     --header "x-bf-vk: $1" --header 'content-type: application/json' \
-    --post-data '{"model":"mock-upstream/mock-chat-1","messages":[{"role":"user","content":"check"}]}' \
+    --post-data '{"model":"mock-upstream/mock-chat-1","messages":[{"role":"user","content":"'"${2:-check}"'"}]}' \
     http://127.0.0.1:8080/v1/chat/completions
 }
 
@@ -281,6 +283,31 @@ check_gateway() {
   running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
   check 'a request with the profile key reaches the mock provider' gateway_request "$BIFROST_VK_MANAGED_DEFAULT"
   refused 'a request with another key is refused' 'HTTP/1.1 401' gateway_request 'dev-only-wrong-key'
+}
+
+# A negative token count from a provider ends the process of the pinned release (CT-13).
+check_recovery() {
+  section 'Recovery of the gateway'
+  running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
+  local before after
+  before=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
+  # The answer to this request may or may not arrive before the process ends.
+  gateway_request "$BIFROST_VK_MANAGED_DEFAULT" '[[mock:{\"usage\":{\"prompt\":-10}}]]' >/dev/null 2>&1 || true
+  for _ in {1..60}; do
+    after=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
+    running bifrost || { sleep 5; running bifrost || break; }
+    [[ "$after" != "$before" && "$(inspect bifrost '{{.State.Health.Status}}')" == healthy ]] && break
+    sleep 1
+  done
+  if ! running bifrost; then
+    fail 'the process ended, and Docker did not start it again'
+    return
+  elif [[ "$after" == "$before" ]]; then
+    fail 'the process did not end: the defect is gone, or this check no longer triggers it'
+    return
+  fi
+  equal 'Docker has started the process again' "${after%% *}" "$((${before%% *} + 1))"
+  check_gateway
 }
 
 readonly identifier='SELECT system_identifier FROM pg_control_system()'
@@ -317,6 +344,7 @@ check_roles
 check_migrated_schema
 check_valkey
 check_gateway
+check_recovery
 check_restart
 check_reset
 

@@ -41,6 +41,9 @@ const (
 	// leaseMargin covers what the owner of a hold does around the call to the gateway.
 	leaseMargin = time.Minute
 
+	// HoldLease is how long the owner of a hold may need from placing it to closing it.
+	HoldLease = maxRequestDuration + leaseMargin
+
 	// The hold outlives the call by the time in which evidence of it can still arrive.
 	gatewayRetryBudget = 5 * time.Minute
 	evidenceGrace      = 10 * time.Minute

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -70,14 +71,21 @@ func TestCommandsWithoutWork(t *testing.T) {
 	}
 }
 
+// adapterData has the files of the gateway adapter that hold what only it may know (ADR-04).
+const adapterData = "../../internal/aigateway/bifrost/testdata/"
+
 // serveEnv returns the settings of a serving process on free local ports.
 func serveEnv(t *testing.T, databaseURL string) map[string]string {
 	t.Helper()
+	key, err := os.ReadFile(adapterData + "profile-key") // a valid one that contains secretMarker
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := map[string]string{
 		"DATABASE_URL":                        databaseURL,
 		"API_KEY_PEPPER":                      "dev-only-pepper-" + secretMarker,
 		"GATEWAY_BASE_URL":                    "http://127.0.0.1:1",
-		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": "dev-only-key-" + secretMarker,
+		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": strings.TrimSpace(string(key)),
 		"GATEWAY_CANARY_PROVIDER":             "a-provider",
 		"LOG_LEVEL":                           "debug",
 	}
@@ -156,6 +164,18 @@ func readiness(t *testing.T, env map[string]string) (int, map[string]string) {
 		t.Fatal(err)
 	}
 	return code, answer.Checks
+}
+
+// A key in a form that the gateway would silently replace stops the start, so that nobody
+// takes the deployment for a good one.
+func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
+	env := serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker))
+	env["GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"] = "dev-only-key-" + secretMarker
+	code, stdout, stderr := command(t.Context(), env, "serve")
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with") ||
+		strings.Contains(stderr, secretMarker) {
+		t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
 }
 
 // Core starts, and says that it is alive but not ready, while its dependencies are down.

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +32,9 @@ const (
 	// maxRequestBytes is max_request_body_size_mb of deploy/bifrost/config.json. Bifrost cuts
 	// the connection of a larger request, and the outcome would then look unknown.
 	maxRequestBytes = 10 << 20
+
+	// keyPrefix is what the value of a virtual key has to start with: see New.
+	keyPrefix = "sk-bf-"
 
 	// maxResponseBytes is far above what the largest output cap can produce.
 	maxResponseBytes = 8 << 20
@@ -53,8 +57,16 @@ type profile struct {
 
 var _ aigateway.Gateway = (*Client)(nil)
 
-// New returns a client for the gateway of the configuration.
-func New(cfg config.Gateway) *Client {
+// New returns a client for the gateway of the configuration. It refuses a profile key
+// without the prefix of virtual keys. Bifrost replaces such a value by a generated one, says
+// so only in its log and calls itself healthy. On an existing database the configured value
+// even goes on working until vk_rotation_cooldown ends (CT-21), so the canary would pass
+// after the deployment and all requests would fail later.
+func New(cfg config.Gateway) (*Client, error) {
+	if !strings.HasPrefix(cfg.ManagedDefaultKey.Reveal(), keyPrefix) {
+		return nil, errors.New("GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with \"" + keyPrefix +
+			"\": the gateway silently replaces any other key")
+	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	return &Client{
@@ -78,7 +90,7 @@ func New(cfg config.Gateway) *Client {
 		profiles:         map[string]*profile{"managed-default": {key: cfg.ManagedDefaultKey}},
 		canaryProvider:   cfg.CanaryProvider,
 		maxResponseBytes: maxResponseBytes,
-	}
+	}, nil
 }
 
 // post is one inference request to Bifrost.

@@ -5,6 +5,7 @@ package contract
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"iter"
 	"maps"
 	"net/http"
@@ -476,8 +477,8 @@ func TestA_CT21_Authority(t *testing.T) {
 		r.Equal("added_entries_are_pruned", declared, present())
 		r.Equal("the_declared_key_works_after_the_restart", http.StatusOK, status(t, s, s.VirtualKey()))
 
-		// A section that the template does not have: a routing rule that sends
-		// every chat to another model.
+		// A section that is empty in the template: a routing rule that sends every
+		// chat to another model.
 		upstreamModel := func(id string) any {
 			s.Send(t, aChat(id))
 			requests := s.Mock.Requests(t, id)
@@ -501,21 +502,6 @@ func TestA_CT21_Authority(t *testing.T) {
 		s.Bifrost.Restart(t)
 		r.Equal("added_routing_rule_is_pruned", object{"rules": 0, "upstream_model": "mock-chat-1"},
 			object{"rules": rules(), "upstream_model": upstreamModel("ct21-rule-restart")})
-		s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Add("/governance/routing_rules", []any{})}})
-		r.Observe("routing_rule_with_an_empty_section_in_the_file", object{"rules": rules(), "upstream_model": upstreamModel("ct21-rule-empty")})
-
-		// Another section that the template leaves out. A price decides what Bifrost logs
-		// as cost and what a budget counts.
-		overrides := func() int { return len(s.QueryStrings(t, "SELECT id FROM governance_pricing_overrides")) }
-		if resp := s.Admin(t).Do(t, "POST", "/api/governance/pricing-overrides", object{
-			"name": "added", "scope_kind": "global", "match_type": "exact", "pattern": "mock-chat-1",
-			"request_types": []string{"chat_completion"}, "patch": object{"input_cost_per_token": 1},
-		}); resp.Status >= 300 {
-			t.Fatalf("add a pricing override: status %d: %s", resp.Status, resp.Body)
-		}
-		added := overrides()
-		s.Bifrost.Restart(t)
-		r.Observe("pricing_override_added_through_the_api", object{"added": added, "after_a_restart": overrides()})
 
 		// The key value rotated through the API. The declared value must win at the
 		// next start, also when the cooldown of that rotation is over.
@@ -533,6 +519,11 @@ func TestA_CT21_Authority(t *testing.T) {
 			object{"declared": status(t, s, s.VirtualKey()), "rotated": status(t, s, rotated)})
 		s.Reconfigure(t, key(aOtherKey))
 		r.Observe("a_new_declared_value_after_that", object{"declared": status(t, s, aOtherKey), "rotated": status(t, s, rotated)})
+	})
+
+	t.Run("sections", func(t *testing.T) {
+		t.Parallel()
+		aSections(t, r)
 	})
 
 	t.Run("broken key", func(t *testing.T) {
@@ -626,4 +617,167 @@ func TestA_CT21_Authority(t *testing.T) {
 		s.Reconfigure(t, harness.Options{Env: next.Env})
 		r.Observe("back_to_the_first_variable_with_the_second_still_set", both())
 	})
+}
+
+// aEmptySections are the sections that are in the template only to say that they
+// are empty, and the row in the database that aAddToEverySection leaves in each.
+var aEmptySections = map[string]string{
+	"/governance/routing_rules":     "SELECT 1 FROM routing_rules WHERE name = 'added'",
+	"/governance/pricing_overrides": "SELECT 1 FROM governance_pricing_overrides WHERE name = 'added'",
+	"/governance/model_configs":     "SELECT 1 FROM governance_model_configs WHERE model_name = 'mock-chat-1'",
+	"/governance/providers":         "SELECT 1 FROM governance_model_configs WHERE model_name = '*'",
+	"/governance/teams":             "SELECT 1 FROM governance_teams WHERE name = 'added'",
+	"/governance/customers":         "SELECT 1 FROM governance_customers WHERE name = 'added'",
+	"/governance/budgets":           "SELECT 1 FROM governance_budgets",
+	"/governance/rate_limits":       "SELECT 1 FROM governance_rate_limits",
+	"/plugins":                      "SELECT 1 FROM config_plugins WHERE name = 'otel'",
+	"/mcp/client_configs":           "SELECT 1 FROM config_mcp_clients WHERE name = 'added'",
+	"/mcp/virtual_mcps":             "SELECT 1 FROM enterprise_mcp_tool_groups WHERE name = 'added2'",
+	"/model_routers":                "SELECT 1 FROM model_routers WHERE name = 'added'",
+	"/agents":                       "SELECT 1 FROM config_agent_registrations WHERE name = 'added'",
+	"/relays":                       "SELECT 1 FROM config_relays WHERE name = 'added'",
+	"/webhooks":                     "SELECT 1 FROM config_webhook_endpoints WHERE name = 'added'",
+	"/datasheet_overrides":          "SELECT 1 FROM governance_datasheet_overrides WHERE provider = 'mock-upstream'",
+	"/proxy_config":                 "SELECT 1 FROM governance_config WHERE key = 'proxy_config' AND value LIKE '%\"enabled\":true%'",
+}
+
+// aAddToEverySection adds one entry to each of aEmptySections through the
+// management API, except to the agents: the API demands a reachable agent.
+func aAddToEverySection(t *testing.T, s *harness.Stack) {
+	t.Helper()
+	admin := s.Admin(t)
+	add := func(method, path string, body any) {
+		t.Helper()
+		if resp := admin.Do(t, method, path, body); resp.Status >= 300 {
+			t.Fatalf("%s %s: status %d: %s", method, path, resp.Status, resp.Body)
+		}
+	}
+	const upstream = "http://mock-upstream:8080"
+	budgets := []any{object{"max_limit": 5, "reset_duration": "1d"}}
+	limited := func(body object) object {
+		body["budgets"], body["rate_limit"] = budgets, object{"request_max_limit": 1000, "request_reset_duration": "1d"}
+		return body
+	}
+	add("POST", "/api/governance/routing-rules", object{
+		"name": "added", "enabled": true, "scope": "global", "cel_expression": "true",
+		"targets": []any{object{"provider": "mock-upstream", "model": "mock-embed-1", "weight": 1}},
+	})
+	add("POST", "/api/governance/pricing-overrides", object{
+		"name": "added", "scope_kind": "global", "match_type": "exact", "pattern": "mock-chat-1",
+		"request_types": []string{"chat_completion"}, "patch": object{"input_cost_per_token": 1},
+	})
+	add("POST", "/api/governance/model-configs", limited(object{"model_name": "mock-chat-1", "provider": "mock-upstream"}))
+	add("PUT", "/api/governance/providers/mock-upstream", limited(object{}))
+	add("POST", "/api/governance/teams", limited(object{"name": "added"}))
+	add("POST", "/api/governance/customers", limited(object{"name": "added"}))
+	add("PUT", "/api/governance/virtual-keys/managed-default", limited(object{}))
+	add("POST", "/api/plugins", object{"name": "otel", "enabled": true, "config": object{
+		"service_name": "added", "collector_url": upstream, "trace_type": "genai_extension", "protocol": "http",
+	}})
+	add("POST", "/api/mcp/client", object{
+		"name": "added", "connection_type": "http", "connection_string": upstream + "/mcp", "auth_type": "none", "tools_to_execute": []string{"*"},
+	})
+	add("POST", "/api/mcp/virtual-mcps", object{"name": "added2", "endpoint_slug": "added2", "tools": []any{}})
+	router := admin.Get(t, "/api/routing/model-routers/defaults").(object)["config"].(object)
+	router["name"], router["targets"] = "added", []any{object{"tier": "SIMPLE", "provider": "mock-upstream", "model": "mock-embed-1"}}
+	add("POST", "/api/routing/model-routers", router)
+	add("POST", "/api/relays", object{"name": "added", "base_url": upstream, "auth": object{"type": "none"}, "skip_route_check": true})
+	add("POST", "/api/webhooks", object{"name": "added", "url": upstream + "/hook", "events": []string{"async_job.completed"}, "allow_private_network": true})
+	add("PUT", "/api/models/datasheet/overrides", object{
+		"provider": "mock-upstream", "model": "mock-chat-1", "mode": "chat", "is_custom": true,
+		"pricing_patch": object{"input_cost_per_token": 1, "output_cost_per_token": 1},
+	})
+	// Port 9 has no listener, so that provider traffic visibly takes the proxy.
+	add("PUT", "/api/proxy-config", object{"enabled": true, "type": "http", "url": "http://mock-upstream:9", "enable_for_inference": true})
+}
+
+// aSections is the part of CT-21 about sections of which BDRouter uses nothing. The
+// file decides about a section only when it has it, so the template declares each
+// one as empty.
+func aSections(t *testing.T, r *harness.Recorder) {
+	sections := slices.Sorted(maps.Keys(aEmptySections))
+	var absent []harness.PatchOp
+	for _, path := range sections {
+		if !strings.HasPrefix(path, "/mcp/") {
+			absent = append(absent, harness.Remove(path))
+		}
+	}
+	absent = append(absent, harness.Remove("/mcp"))
+	agent := harness.Replace("/agents", []any{object{"name": "added", "agent_card_url": "http://mock-upstream:8080/card"}})
+
+	s := harness.New(t, harness.Options{Patch: []harness.PatchOp{agent}})
+	var queries []string
+	for _, path := range sections {
+		queries = append(queries, fmt.Sprintf("SELECT '%s' WHERE EXISTS (%s)", path, aEmptySections[path]))
+	}
+	added := func() []string {
+		found := []string{}
+		for _, row := range s.QueryStrings(t, strings.Join(queries, " UNION ALL ")+" ORDER BY 1") {
+			found = append(found, row[0])
+		}
+		return found
+	}
+	chat := func() int { return s.Send(t, aChat("ct21-sections")).Status }
+	aAddToEverySection(t, s)
+	live := object{"sections": added(), "chat": chat()}
+	r.Control("an_addition_to_every_section_was_effective", len(added()) == len(sections) && live["chat"] != http.StatusOK,
+		"an entry in every section, and no chat because of the added proxy", live)
+	s.Reconfigure(t, harness.Options{Patch: absent})
+	left := object{"sections": added(), "chat": chat()}
+	r.Control("without_the_sections_every_addition_survives", len(added()) == len(sections) && left["chat"] != http.StatusOK,
+		"the same entries after a start with a file that has none of the sections", left)
+	none := object{"sections": []string{}, "chat": http.StatusOK}
+	s.Reconfigure(t, harness.Options{})
+	r.Equal("additions_are_pruned_once_the_file_has_the_sections", none, object{"sections": added(), "chat": chat()})
+	aAddToEverySection(t, s)
+	s.Bifrost.Restart(t)
+	r.Equal("additions_are_pruned_by_a_plain_restart", none, object{"sections": added(), "chat": chat()})
+
+	admin := s.Admin(t)
+	flags := object{}
+	for _, flag := range []string{"warp", "phrase-suggestions"} {
+		flags[flag] = admin.Do(t, http.MethodPut, "/api/feature-flags/"+flag, object{"enabled": true}).Status
+	}
+	r.Equal("feature_flags_in_the_file_cannot_be_changed", object{"warp": http.StatusConflict, "phrase-suggestions": http.StatusConflict}, flags)
+
+	// What the file has no authority over, or only in part.
+	for path, body := range map[string]object{
+		"/api/skills":              {"name": "added", "description": "added", "version": "1.0.0", "skill_md_body": "added"},
+		"/api/prompt-repo/folders": {"name": "added"},
+	} {
+		if resp := admin.Do(t, http.MethodPost, path, body); resp.Status >= 300 {
+			t.Fatalf("POST %s: status %d: %s", path, resp.Status, resp.Body)
+		}
+	}
+	sources := func() object {
+		config := s.Admin(t).Get(t, "/api/config")
+		return object{
+			"pricing_url":          harness.Lookup(config, "framework_config.pricing_url"),
+			"model_parameters_url": harness.Lookup(config, "framework_config.model_parameters_url"),
+		}
+	}
+	declared := sources()
+	// Empty URLs select the public datasheets of the vendor. No other source is
+	// needed here, and this network has no way out.
+	if resp := admin.Do(t, http.MethodPut, "/api/config", object{
+		"client_config":    harness.Lookup(admin.Get(t, "/api/config"), "client_config"),
+		"framework_config": object{"pricing_url": "", "model_parameters_url": ""},
+	}); resp.Status != http.StatusOK {
+		t.Fatalf("change the datasheet sources: status %d: %s", resp.Status, resp.Body)
+	}
+	edited := sources()
+	r.Control("the_edit_of_the_datasheet_sources_was_effective", edited["pricing_url"] != declared["pricing_url"] && edited["model_parameters_url"] != declared["model_parameters_url"],
+		"other URLs than the declared ones", edited)
+	r.MeasureDuration("start_with_datasheet_sources_out_of_reach", s.Bifrost.Restart(t).Took)
+	r.Equal("edited_datasheet_sources_are_reverted", declared, sources())
+	r.Observe("entries_that_no_section_can_prune", object{
+		"skills":         len(s.QueryStrings(t, "SELECT 1 FROM skills WHERE name = 'added'")),
+		"prompt_folders": len(s.QueryStrings(t, "SELECT 1 FROM folders WHERE name = 'added'")),
+	})
+	// The way back: the file wins when its own values change.
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Add("/framework/pricing/live_models_sync_interval", 7200)}})
+	changed := sources()
+	s.Reconfigure(t, harness.Options{})
+	r.Observe("datasheet_sources_are_the_declared_ones_after_a_change_of_the_section",
+		object{"changed_section": maps.Equal(changed, declared), "template_again": maps.Equal(sources(), declared)})
 }

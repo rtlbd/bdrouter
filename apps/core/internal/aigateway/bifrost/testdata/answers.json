@@ -1,0 +1,291 @@
+{
+  "chat": {
+    "status": 200,
+    "header": {
+      "Cf-Ray": ["marker-ray"],
+      "Content-Length": ["1217"],
+      "Content-Security-Policy": ["frame-ancestors 'none'"],
+      "Content-Type": ["application/json"],
+      "Date": ["Thu, 24 Dec 2026 13:33:34 GMT"],
+      "Openai-Organization": ["marker-org"],
+      "Openai-Processing-Ms": ["marker-ms"],
+      "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
+      "Referrer-Policy": ["strict-origin-when-cross-origin"],
+      "Server": ["fasthttp"],
+      "X-Bifrost-Original-Model": ["mock-chat-1"],
+      "X-Bifrost-Provider": ["mock-upstream"],
+      "X-Bifrost-Request-Id": ["d65a223d-6771-4721-a2d4-70921d615ff8"],
+      "X-Bifrost-Request-Type": ["chat_completion"],
+      "X-Bifrost-Resolved-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Key": ["mock-upstream-key"],
+      "X-Bifrost-Routing-Info-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Provider": ["mock-upstream"],
+      "X-Bifrost-Routing-Info-Requested-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Requested-Provider": ["mock-upstream"],
+      "X-Bifrost-Trace-Id": ["b488dce09e2a4715ae92a20fce9b2425"],
+      "X-Bifrost-Upstream-Latency-Ms": ["21.080"],
+      "X-Content-Type-Options": ["nosniff"],
+      "X-Custom": ["marker-custom"],
+      "X-Frame-Options": ["DENY"],
+      "X-Ratelimit-Remaining-Tokens": ["marker-limit"],
+      "X-Request-Id": ["marker-id"]
+    },
+    "body": {
+      "id": "chatcmpl-mock-01a2a841-cf33-79ad-b403-99f762c7dfc1-1",
+      "choices": [
+        {
+          "index": 0,
+          "finish_reason": "stop",
+          "logprobs": null,
+          "message": {
+            "role": "assistant",
+            "content": "mock-1 mock-2 mock-3 "
+          }
+        }
+      ],
+      "created": 1767225600,
+      "model": "mock-chat-1",
+      "object": "chat.completion",
+      "system_fingerprint": "",
+      "usage": {
+        "prompt_tokens": 1000,
+        "prompt_tokens_details": {
+          "cached_read_tokens": 200,
+          "cached_write_tokens": 50,
+          "cached_tokens": 200,
+          "cache_write_tokens": 50
+        },
+        "completion_tokens": 500,
+        "completion_tokens_details": {
+          "reasoning_tokens": 30
+        },
+        "total_tokens": 1500,
+        "cost": {
+          "total_cost": 0.5
+        }
+      },
+      "extra_fields": {
+        "request_type": "chat_completion",
+        "routing_info": {
+          "provider": "mock-upstream",
+          "model": "mock-chat-1",
+          "key": "mock-upstream-key",
+          "requested_provider": "mock-upstream",
+          "requested_model": "mock-chat-1"
+        },
+        "provider": "mock-upstream",
+        "original_model_requested": "mock-chat-1",
+        "resolved_model_used": "mock-chat-1",
+        "latency": 21,
+        "upstream_latency": 21,
+        "chunk_index": 0,
+        "provider_response_headers": {
+          "Cf-Ray": "marker-ray",
+          "Openai-Organization": "marker-org",
+          "Openai-Processing-Ms": "marker-ms",
+          "X-Bifrost-Forged": "marker-forged",
+          "X-Bifrost-Provider": "marker-forged",
+          "X-Custom": "marker-custom",
+          "X-Ratelimit-Remaining-Tokens": "marker-limit",
+          "X-Request-Id": "marker-id"
+        }
+      }
+    }
+  },
+  "refusal": {
+    "status": 403,
+    "header": {
+      "Content-Length": ["379"],
+      "Content-Security-Policy": ["frame-ancestors 'none'"],
+      "Content-Type": ["application/json"],
+      "Date": ["Thu, 24 Dec 2026 13:33:34 GMT"],
+      "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
+      "Referrer-Policy": ["strict-origin-when-cross-origin"],
+      "Server": ["fasthttp"],
+      "X-Bifrost-Original-Model": ["bdrouter-canary"],
+      "X-Bifrost-Provider": ["mock-upstream"],
+      "X-Bifrost-Request-Id": ["226987cb-9a72-4bfe-b834-dd665b68cbe0"],
+      "X-Bifrost-Request-Type": ["chat_completion"],
+      "X-Bifrost-Resolved-Model": ["bdrouter-canary"],
+      "X-Bifrost-Trace-Id": ["c13ba6c02a00478a8bc71f4bb9364eed"],
+      "X-Content-Type-Options": ["nosniff"],
+      "X-Frame-Options": ["DENY"],
+      "X-Request-Id": ["226987cb-9a72-4bfe-b834-dd665b68cbe0"]
+    },
+    "body": {
+      "type": "model_blocked",
+      "is_bifrost_error": false,
+      "status_code": 403,
+      "error": {
+        "message": "Model 'bdrouter-canary' is not allowed for virtual key 'managed-default'"
+      },
+      "extra_fields": {
+        "routing_info": {},
+        "provider": "mock-upstream",
+        "original_model_requested": "bdrouter-canary",
+        "resolved_model_used": "bdrouter-canary",
+        "request_type": "chat_completion",
+        "error_type": "policy_model_blocked"
+      }
+    }
+  },
+  "tool_call": {
+    "status": 200,
+    "header": {
+      "Cf-Ray": ["marker-ray"],
+      "Content-Length": ["1329"],
+      "Content-Security-Policy": ["frame-ancestors 'none'"],
+      "Content-Type": ["application/json"],
+      "Date": ["Thu, 24 Dec 2026 13:33:34 GMT"],
+      "Openai-Organization": ["marker-org"],
+      "Openai-Processing-Ms": ["marker-ms"],
+      "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
+      "Referrer-Policy": ["strict-origin-when-cross-origin"],
+      "Server": ["fasthttp"],
+      "X-Bifrost-Original-Model": ["mock-chat-1"],
+      "X-Bifrost-Provider": ["mock-upstream"],
+      "X-Bifrost-Request-Id": ["507cf441-2d9f-462f-9a33-a24a367f4076"],
+      "X-Bifrost-Request-Type": ["chat_completion"],
+      "X-Bifrost-Resolved-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Key": ["mock-upstream-key"],
+      "X-Bifrost-Routing-Info-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Provider": ["mock-upstream"],
+      "X-Bifrost-Routing-Info-Requested-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Requested-Provider": ["mock-upstream"],
+      "X-Bifrost-Trace-Id": ["aa696795d5314031a6433ea0d11b059b"],
+      "X-Bifrost-Upstream-Latency-Ms": ["20.685"],
+      "X-Content-Type-Options": ["nosniff"],
+      "X-Custom": ["marker-custom"],
+      "X-Frame-Options": ["DENY"],
+      "X-Ratelimit-Remaining-Tokens": ["marker-limit"],
+      "X-Request-Id": ["marker-id"]
+    },
+    "body": {
+      "id": "chatcmpl-mock-01a2a841-cf33-79b7-a234-5a4e43aa47ea-1",
+      "choices": [
+        {
+          "index": 0,
+          "finish_reason": "tool_calls",
+          "logprobs": null,
+          "message": {
+            "role": "assistant",
+            "content": null,
+            "refusal": null,
+            "tool_calls": [
+              {
+                "index": 0,
+                "type": "function",
+                "id": "call-mock-1",
+                "function": {
+                  "name": "lookup",
+                  "arguments": "{}"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1767225600,
+      "model": "mock-chat-1",
+      "object": "chat.completion",
+      "system_fingerprint": "",
+      "usage": {
+        "prompt_tokens": 1000,
+        "prompt_tokens_details": {
+          "cached_read_tokens": 200,
+          "cached_write_tokens": 50,
+          "cached_tokens": 200,
+          "cache_write_tokens": 50
+        },
+        "completion_tokens": 500,
+        "completion_tokens_details": {
+          "reasoning_tokens": 30
+        },
+        "total_tokens": 1500,
+        "cost": {
+          "total_cost": 0.5
+        }
+      },
+      "extra_fields": {
+        "request_type": "chat_completion",
+        "routing_info": {
+          "provider": "mock-upstream",
+          "model": "mock-chat-1",
+          "key": "mock-upstream-key",
+          "requested_provider": "mock-upstream",
+          "requested_model": "mock-chat-1"
+        },
+        "provider": "mock-upstream",
+        "original_model_requested": "mock-chat-1",
+        "resolved_model_used": "mock-chat-1",
+        "latency": 20,
+        "upstream_latency": 20,
+        "chunk_index": 0,
+        "provider_response_headers": {
+          "Cf-Ray": "marker-ray",
+          "Openai-Organization": "marker-org",
+          "Openai-Processing-Ms": "marker-ms",
+          "X-Bifrost-Forged": "marker-forged",
+          "X-Bifrost-Provider": "marker-forged",
+          "X-Custom": "marker-custom",
+          "X-Ratelimit-Remaining-Tokens": "marker-limit",
+          "X-Request-Id": "marker-id"
+        }
+      }
+    }
+  },
+  "upstream_error": {
+    "status": 429,
+    "header": {
+      "Cf-Ray": ["marker-ray"],
+      "Content-Length": ["454"],
+      "Content-Security-Policy": ["frame-ancestors 'none'"],
+      "Content-Type": ["application/json"],
+      "Date": ["Thu, 24 Dec 2026 13:33:34 GMT"],
+      "Openai-Organization": ["marker-org"],
+      "Openai-Processing-Ms": ["marker-ms"],
+      "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
+      "Referrer-Policy": ["strict-origin-when-cross-origin"],
+      "Server": ["fasthttp"],
+      "X-Bifrost-Original-Model": ["mock-chat-1"],
+      "X-Bifrost-Provider": ["mock-upstream"],
+      "X-Bifrost-Request-Id": ["f5fcdc7c-1696-43ce-984e-40bd4021f8ff"],
+      "X-Bifrost-Request-Type": ["chat_completion"],
+      "X-Bifrost-Resolved-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Key": ["mock-upstream-key"],
+      "X-Bifrost-Routing-Info-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Provider": ["mock-upstream"],
+      "X-Bifrost-Routing-Info-Requested-Model": ["mock-chat-1"],
+      "X-Bifrost-Routing-Info-Requested-Provider": ["mock-upstream"],
+      "X-Bifrost-Trace-Id": ["b00379ae1bb74e9bbd3511500c0a18ad"],
+      "X-Content-Type-Options": ["nosniff"],
+      "X-Custom": ["marker-custom"],
+      "X-Frame-Options": ["DENY"],
+      "X-Ratelimit-Remaining-Tokens": ["marker-limit"],
+      "X-Request-Id": ["marker-id"]
+    },
+    "body": {
+      "is_bifrost_error": false,
+      "status_code": 429,
+      "error": {
+        "type": "requests",
+        "code": "rate_limit_exceeded",
+        "message": "marker-text"
+      },
+      "extra_fields": {
+        "routing_info": {
+          "provider": "mock-upstream",
+          "model": "mock-chat-1",
+          "key": "mock-upstream-key",
+          "requested_provider": "mock-upstream",
+          "requested_model": "mock-chat-1"
+        },
+        "provider": "mock-upstream",
+        "original_model_requested": "mock-chat-1",
+        "resolved_model_used": "mock-chat-1",
+        "request_type": "chat_completion",
+        "latency": 20
+      }
+    }
+  }
+}

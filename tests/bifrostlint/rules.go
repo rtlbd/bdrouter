@@ -42,6 +42,17 @@ var placement = map[string]string{
 	"mcp_library_sync_interval":   "framework.pricing",
 }
 
+// emptySections are the sections of which BDRouter uses nothing. The file decides
+// about a section only when the section is in it: what the management API stored in
+// one that is absent stays in force after a restart. CT-21 shows both, for the
+// sections of this list and for proxy_config.
+var emptySections = []string{
+	"governance.routing_rules", "governance.pricing_overrides", "governance.model_configs", "governance.providers",
+	"governance.teams", "governance.customers", "governance.budgets", "governance.rate_limits",
+	"plugins", "mcp.client_configs", "mcp.virtual_mcps", "model_routers", "agents", "relays", "webhooks",
+	"datasheet_overrides",
+}
+
 // storeHonouringBases are the base types for which openai_config.disable_store
 // has an effect at v2.9.2.
 var storeHonouringBases = []string{"openai", "fireworks", "bedrock", "bedrock_mantle", "vertex"}
@@ -68,8 +79,7 @@ var (
 func (c *checker) passthroughClosed() {
 	c.eachProvider(func(path string, provider object) {
 		routes, ok := lookup(provider, "passthrough.allowed_routes")
-		list, isList := routes.([]any)
-		if !ok || !isList || len(list) != 0 {
+		if !ok || !isEmptyList(routes) {
 			c.fail(1, path+".passthrough", `must be {"allowed_routes": []}`)
 		}
 	})
@@ -179,6 +189,14 @@ func (c *checker) remainingProfile() {
 	c.want(7, "client.allow_per_request_content_storage_override", false)
 	c.want(7, "client.allow_per_request_raw_override", false)
 	c.want(7, "feature_flags.flags.warp.enabled", false)
+	c.want(7, "feature_flags.flags.phrase-suggestions.enabled", false)
+	c.want(7, "proxy_config.enabled", false)
+	for _, path := range emptySections {
+		// null is refused too: the gateway reads it as absent.
+		if list, ok := lookup(c.root, path); !ok || !isEmptyList(list) {
+			c.fail(7, path, "must be the empty list []; without it, entries added through the management API survive a restart")
+		}
+	}
 	c.wantPresent(7, "governance.auth_config.admin_username")
 	c.wantPresent(7, "governance.auth_config.admin_password")
 
@@ -250,6 +268,11 @@ func (c *checker) virtualKeys() {
 			}
 		}
 	}
+}
+
+func isEmptyList(v any) bool {
+	list, ok := v.([]any)
+	return ok && len(list) == 0
 }
 
 func positive(v any) bool {

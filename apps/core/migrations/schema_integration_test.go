@@ -126,7 +126,7 @@ var privileges = map[string]struct{ app, ro string }{
 	"provider_price_versions": {"INSERT SELECT", "SELECT"},
 	"model_price_versions":    {"INSERT SELECT", "SELECT"},
 	"fx_rates":                {"INSERT SELECT", "SELECT"},
-	"wallets":                 {"DELETE INSERT SELECT UPDATE", "SELECT"},
+	"wallets":                 {"INSERT SELECT", "SELECT"},
 	"wallet_reservations":     {"INSERT SELECT UPDATE", "SELECT"},
 	"ledger_accounts":         {"INSERT SELECT", "SELECT"},
 	"ledger_transactions":     {"INSERT SELECT", "SELECT"},
@@ -183,6 +183,10 @@ func TestPrivileges(t *testing.T) {
 	if got := strings.Join(updatable, " "); got != "fx_rates.effective_to model_price_versions.effective_to provider_price_versions.effective_to" {
 		t.Errorf("version columns bdrouter_app may update: %s", got)
 	}
+	updatable = query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, []string{"wallets"})
+	if got := strings.Join(updatable, " "); got != "wallets.balance_micros wallets.non_refundable_micros wallets.reserved_micros wallets.updated_at" {
+		t.Errorf("wallet columns bdrouter_app may update: %s", got)
+	}
 }
 
 func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
@@ -208,6 +212,14 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 		"UPDATE usage_records SET charge_micros = 0",
 		"DELETE FROM usage_records",
 		"DELETE FROM wallet_reservations",
+		"DELETE FROM wallets",
+		"UPDATE wallets SET id = gen_random_uuid()",
+		"UPDATE wallets SET org_id = org_id",
+		"UPDATE wallets SET currency = 'USD'",
+		"UPDATE wallets SET status = 'closed'",
+		"UPDATE wallets SET low_balance_threshold_micros = 1",
+		"UPDATE wallets SET created_at = now()",
+		"UPDATE wallets SET balance_micros = 0, org_id = org_id", // one allowed column does not help
 		"DELETE FROM migration.history",
 	} {
 		expect(t, app, noPrivilege, "", statement)

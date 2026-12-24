@@ -21,9 +21,17 @@ make hooks
 make lint test arch-check bifrost-lint web-check api-client-check secret-scan
 ```
 
-Run `make test-integration` when you change migrations or database code, `make test-contract` when you change
-`deploy/bifrost/`, and `make test-e2e` when you change the request or money path. CI runs all of them, plus a
-scan of the dependencies (`make vuln-check`) and the image builds.
+Run the suites that need Docker when you change what they cover:
+
+| Change | Run |
+|---|---|
+| Migrations or database code | `make test-integration` |
+| `deploy/bifrost/` | `make test-contract` and `make test-adapter` |
+| The gateway adapter | `make test-adapter` |
+| The request or money path | `make test-e2e` |
+| `deploy/compose/` | `make dev-check` |
+
+CI runs all of them, plus a scan of the dependencies (`make vuln-check`) and the image builds.
 
 ## Rules
 
@@ -34,7 +42,11 @@ scan of the dependencies (`make vuln-check`) and the image builds.
 - **Core stays independent of the gateway.** Only `apps/core/internal/aigateway/bifrost` may know Bifrost
   routes, headers, virtual keys or response extensions (ADR-04). `make arch-check` enforces this.
 - **Gateway behaviour is tested, not assumed.** Code may rely on a Bifrost behaviour only when a contract
-  test covers it.
+  test covers it. A deviation is a failed test, also when it is understood: record the observed value and the
+  consequence in `tests/contract/dispositions.json`, and never change the expectation to make the test pass.
+- **Gateway settings are reviewed one by one.** The configuration lint refuses every key it does not know. A new key
+  in `deploy/bifrost/config.json` needs an entry in `tests/bifrostlint/profile.go`, and a rule if some of its values
+  are unsafe.
 - **Money is integer micro-units.** No floating-point value touches an amount or a price (ADR-10).
 - **Migrations are forward-only.** Never edit a migration that is on the default branch; add a new one.
 - **Dependencies need a reason.** State it in the pull request. Commit the lockfile. Pin container images

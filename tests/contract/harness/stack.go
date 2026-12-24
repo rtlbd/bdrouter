@@ -394,13 +394,8 @@ func (s *Stack) waitForBoot(started time.Time, timeout time.Duration) (Boot, err
 			return Boot{Healthy: true, Took: time.Since(started)}, nil
 		}
 		if polls%10 == 0 {
-			state, err := docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", s.Bifrost.Name)
-			if err != nil {
-				return Boot{}, err
-			}
-			if code, exited := strings.CutPrefix(state, "exited "); exited {
-				n, err := strconv.Atoi(code)
-				return Boot{ExitCode: n, Took: time.Since(started)}, err
+			if code, exited, err := s.Bifrost.exited(); exited || err != nil {
+				return Boot{ExitCode: code, Took: time.Since(started)}, err
 			}
 		}
 		if time.Since(started) > timeout {
@@ -556,6 +551,29 @@ func (c *Container) change(t testing.TB, command string, args ...string) {
 	if err := c.do(command, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Exited reports whether the process has ended, and its exit code.
+func (c *Container) Exited(t testing.TB) (code int, exited bool) {
+	t.Helper()
+	code, exited, err := c.exited()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, exited
+}
+
+func (c *Container) exited() (code int, exited bool, err error) {
+	state, err := docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", c.Name)
+	if err != nil {
+		return 0, false, err
+	}
+	number, exited := strings.CutPrefix(state, "exited ")
+	if !exited {
+		return 0, false, nil
+	}
+	code, err = strconv.Atoi(number)
+	return code, true, err
 }
 
 // Stop sends SIGTERM and waits for the end of the process. Docker sends SIGKILL

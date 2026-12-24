@@ -16,7 +16,8 @@
 //
 // # Recording
 //
-// Every request outside /_mock/ is recorded and can be read back:
+// Every request outside /_mock/ is recorded, with its path as the client sent it,
+// and can be read back:
 //
 //	GET    /_mock/requests[?id=…]   recorded requests, oldest first
 //	DELETE /_mock/requests[?id=…]   forget them, and restart attempt counting

@@ -10,6 +10,7 @@ run:
     - e2e
     - gateway
     - integration
+    - lifecycle
 
 linters:
   default: standard

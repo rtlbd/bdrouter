@@ -75,11 +75,12 @@ defined in full. This roadmap gives a short gloss the first time an identifier a
 | Family | What it identifies | Home document |
 |---|---|---|
 | ADR-01 to ADR-32 | Architecture decisions | [ARCHITECTURE.md](./ARCHITECTURE.md) |
-| BF-01 to BF-72 (not contiguous) | Facts about Bifrost established during Phase 0, each with a verification label | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| BF-01 to BF-77 (not contiguous) | Facts about Bifrost established during Phase 0 or, from BF-73, by the contract tests of Phase 1, each with a label | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | CT-01 to CT-28 | Bifrost contract tests | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | OD-01 to OD-17 | Decisions that only the owner can take | [PRD.md](./PRD.md) |
 | I1 to I9 | Data invariants of the money model | [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
 | R1 to R6, and R3b | Reconciliation levels | [BILLING_DESIGN.md](./BILLING_DESIGN.md) |
+| P1-01 to P1-09 | Proposals from Phase 1 that await the owner | This roadmap, [section 12.3](#123-proposals-from-phase-1-that-await-the-owner) |
 
 ### 1.3 Verification labels for statements about Bifrost
 
@@ -103,8 +104,9 @@ contract tests in Phase 1.
 
 Notes marked **Observed in Phase 1** record what the running gateway did while the foundation was built, on
 2026-12-24, with the image `maximhq/bifrost:v2.9.2` at the digest
-`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. They do not change a label, and they
-are not contract-test results.
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. A note that names a contract test, such as
+"observed by CT-21", records a result of the suite against the same digest. The other notes come from single
+observations. Neither kind changes a label.
 
 ### 1.4 Principles
 
@@ -258,25 +260,26 @@ No implementation starts before this review.
 Phase 1 is named "Foundation, verification and a walking skeleton". It is the only phase planned in detail,
 because its results can change the plan for every later phase.
 
-**Status on 2026-12-24: in progress.** No exit criterion of [section 4.7](#47-phase-1-exit-criteria) is claimed
-here, and the owner has not reviewed the phase. "In the repository" means that the deliverables are committed,
-with the exceptions named. Choices that this plan left open and that Phase 1 has made are written under the work
-packages as "Phase 1 record".
+**Status on 2026-12-24: in progress.** The code and the tests exist, and the suites pass on a developer machine.
+The phase is not closed: the pipeline has not run on GitHub, and the owner has not reviewed the
+[Phase 1 report](./PHASE1_REPORT.md) yet. [Section 4.7](#47-phase-1-exit-criteria) gives the state of each exit criterion. "In the
+repository" means that the deliverables exist, with the exceptions named. Choices that this plan left open and
+that Phase 1 has made are written under the work packages as "Phase 1 record".
 
 | Work package | State |
 |---|---|
 | 1.1 Repository foundations | In the repository. Outstanding: the licence (OD-10) and the owner's repository settings (see 1.11) |
-| 1.2 Go module and binary skeleton | In the repository. `/readyz` reports the gateway as unavailable until 1.9 is wired in |
+| 1.2 Go module and binary skeleton | In the repository |
 | 1.3 Frontend workspace skeleton | In the repository |
-| 1.4 Development Compose and roles | In the repository. The environment as a whole becomes healthy only when 1.9 makes `core` ready |
+| 1.4 Development Compose and roles | In the repository |
 | 1.5 Bifrost pin, template and lint | In the repository, **except the image mirror**, whose location awaits the owner's confirmation |
 | 1.6 Mock upstream | In the repository |
-| 1.7 Contract tests | In progress |
+| 1.7 Contract tests | In the repository. All 25 gate tests have a result: 14 pass and 11 fail. Every failure has a disposition, and most dispositions await the owner's approval ([section 7.5](#75-phase-1-results)) |
 | 1.8 Migration runner and minimal schema | In the repository, with the development seed |
-| 1.9 Gateway port and adapter | In progress |
-| 1.10 Walking skeleton | In progress |
-| 1.11 CI pipeline | Workflows in the repository. Only the secret scan has run on GitHub so far |
-| 1.12 Phase 1 report | Not started |
+| 1.9 Gateway port and adapter | In the repository. Its error mapping follows proposed dispositions |
+| 1.10 Walking skeleton | In the repository. The end-to-end test passes on a developer machine |
+| 1.11 CI pipeline | Workflows in the repository. **Only the secret scan has run on GitHub**; `ci.yml` has not |
+| 1.12 Phase 1 report | Written: [PHASE1_REPORT.md](./PHASE1_REPORT.md). It cannot cite a CI run yet, and the owner has not reviewed it |
 
 ### 4.1 Objectives
 
@@ -406,10 +409,11 @@ added to CI when it exists.
   | Setup | `help`, `tools` (pinned tools into `.bin/`), `hooks` (enables the pre-commit secret scan in this clone) |
   | Checks without containers | `lint`, `test`, `build`, `arch-check`, `bifrost-lint`, `web-check`, `api-client`, `api-client-check`, `vuln-check`, `secret-scan`, `secret-scan-staged` |
   | Development environment | `dev-up`, `dev-down` (keeps the data), `dev-reset` (deletes the data), `seed`, `dev-check` |
-  | Images and suites that need Docker | `images`, `test-integration`, `test-contract`, `test-e2e` |
+  | Images and suites that need Docker | `images`, `test-integration`, `test-adapter`, `test-contract`, `test-e2e` |
 
-- The directories `tests/contract` and `tests/e2e` arrive with 1.7 and 1.10. `tests/load` is not created before
-  Phase 9 needs it.
+- `make secret-scan` first runs `secret-scan-check`, which plants random secrets in a throwaway repository and fails
+  if the scan misses one.
+- `tests/load` is not created before Phase 9 needs it.
 
 #### 1.2 Go module and `bdrouter` binary skeleton
 
@@ -447,7 +451,11 @@ added to CI when it exists.
 - The adapter imports its port, so the port cannot import the adapter in Go. The architecture check therefore
   also allows one wiring file, `cmd/bdrouter/gateway.go`, to import it. That file may still not mention gateway
   headers, virtual keys or `extra_fields`.
-- `bdrouter serve` refuses to start when it is given `MIGRATE_DATABASE_URL`, the credential of the owner role.
+- `bdrouter serve` refuses to start when it is given `MIGRATE_DATABASE_URL`, the credential of the owner role, or a
+  profile credential without the prefix `sk-bf-` (see 1.5).
+- **Stop.** After a stop signal, Core takes no new connection and lets running requests finish for up to 7 minutes:
+  60 s for reading a body, 5 minutes for the call and 1 minute for closing the hold. An idle process stops at
+  once. A platform that kills the process earlier cuts requests off and leaves their holds open.
 - The refusal of `dev-only-` secrets outside development is **not** built. It must exist before the staging
   milestone of [Phase 2](#51-phase-2-money-core-hardening).
 
@@ -504,8 +512,11 @@ The production topology is not designed here. It is decided together with the ho
 - `gw-net`, `db-net` and `cache-net` use Docker's isolated mode, because on Linux a host otherwise reaches a
   container by its address although no port is published. This needs Docker Engine 28 or newer.
 - Published ports are bound to `127.0.0.1`. PostgreSQL publishes none.
-- `make dev-check` tests the isolation, the roles, the restart and the reset on a throwaway stack. No CI job runs
-  it yet.
+- `make dev-check` tests the isolation, the roles, the recovery of the gateway, the restart and the reset on a
+  throwaway stack. The CI job for it exists and has not run yet (see 1.11).
+- **Restart and stop.** Docker starts Bifrost again when its process fails, because one answer of a provider can end
+  it (CT-13, [section 7.5](#75-phase-1-results)). The stop limits are 5 min 40 s for Bifrost and 7 min 20 s for
+  Core. A unit test compares them with the limits in Core's code.
 - Bifrost is reachable by every member of `db-net`. This is harmless while one `core` service runs everything,
   and must be solved before the staging milestone (section 8.1 of [SECURITY.md](./SECURITY.md)).
 
@@ -544,7 +555,7 @@ label covers the existence of the key, and its effect is established by the test
 | Template property | Purpose | Bifrost fact and label | Checked by |
 |---|---|---|---|
 | `version: 2`, set explicitly | Empty allow-lists deny everything; the deny-by-default virtual-key configuration depends on it. The v2.9.2 schema describes the value `1` as "empty = allow all". The value selects allow-list semantics; it is not a schema version. | Profile key, Verified (tag) for the key and for the schema's description of it | CT-03 |
-| `source_of_truth: "config.json"` | The file is authoritative on every start; edits made elsewhere are reverted and removed entries are pruned | BF-64, Verified (tag) | CT-21 |
+| `source_of_truth: "config.json"`, and every unused section declared as empty | The file is authoritative on every start; edits made elsewhere are reverted and removed entries are pruned, but only in sections that the file contains. Two exceptions were observed by CT-21, see the Phase 1 record | BF-64, Verified (tag) | CT-21 |
 | `config_store` and `logs_store` on the PostgreSQL database `bifrost` | Bifrost keeps its own data in its own database | BF-54, Verified (tag) for the store configuration and the `env.` references | CT-01 |
 | `governance.auth_config` with `is_enabled: true`, and a setup token from the environment | Bifrost's management API requires the admin credential | BF-69, Verified (tag) | CT-02, CT-25 |
 | `BIFROST_ENCRYPTION_KEY` set before the first start | Secrets in Bifrost's database are encrypted; the key is treated as non-rotatable | BF-54, Verified (main) for the encryption behaviour | CT-28 |
@@ -555,16 +566,16 @@ label covers the existence of the key, and its effect is established by the test
 | `client.compat` present with every flag false | Bifrost does not drop or rewrite the output-cap parameter and does not convert the request type | BF-63, Verified (tag) | CT-20 |
 | `client.log_retention_days` set explicitly | Evidence outlives the settlement grace period and the reconciliation window | Profile key, Verified (tag) for the key | Configuration lint |
 | `client.allowed_origins` without a wildcard; `client.max_request_body_size_mb` equal to Core's limit | The dashboard and the management API are not callable from arbitrary origins; one consistent size limit | Profile keys, Verified (tag) for the keys | Configuration lint |
-| `client.vk_rotation_cooldown` set (for example `"1h"`) | A profile key can be rotated by a restart without a hard cut-over | BF-30, Verified (tag) | CT-21 |
+| `client.vk_rotation_cooldown` set (for example `"1h"`) | Overlap of the old and the new profile key. Observed by CT-21: it does **not** apply when the value of the same variable changes; see section 10.5 of [SECURITY.md](./SECURITY.md) | BF-30, Verified (tag) | CT-21 |
 | `client.usage_estimation_tokenizers` decided explicitly; every provider's `on_client_disconnect` left at `cancel` | Core decides between drain and cancel by keeping or closing its own connection | BF-46, Verified (tag) | CT-08, CT-19 |
-| Every built-in provider declares `"passthrough": {"allowed_routes": []}` | No passthrough route is forwarded | BF-71, Verified (tag) | CT-14 |
+| Every built-in provider declares `"passthrough": {"allowed_routes": []}` | No passthrough route is forwarded. Observed by CT-14: `/chatgpt_passthrough` is not covered once a built-in provider `openai` is declared | BF-71, Verified (tag) | CT-14 |
 | `openai_config.disable_store: true` where the provider honours it | The provider is asked not to store request content | Profile key, Verified (tag) for the key | Configuration lint |
 | `network_config.max_retries: 1` and explicit request and stream-idle timeouts | One same-provider retry; Bifrost times out before Core does | BF-47, Verified (tag) for the default of 0 and Verified (main) for the remaining retry behaviour; BF-65, Verified (tag) | CT-12, CT-26 |
 | `ignore_provider_cost: true` on custom and OpenAI-compatible upstreams | A cost figure sent by an upstream does not override Bifrost's own cost record | BF-48, Verified (main; identifier present at tag) | CT-23 |
 | One static virtual key, `managed-default`, with its value from the environment and a deny-by-default provider configuration | Core authenticates to Bifrost with a profile credential that allows exactly the configured providers, models and keys | BF-30, Verified (tag); BF-33, Verified (main; identifier present at tag) | CT-03, CT-21 |
 | `framework.pricing.pricing_url` and `framework.pricing.model_parameters_url` pinned to the BDRouter-held copies | A vendor-side change cannot alter gateway behaviour without a reviewed change | BF-72, Verified (main; identifier present at tag) | CT-01; configuration lint |
 | `feature_flags.flags.warp.enabled: false` and `framework.pricing.mcp_library_sync_interval: 0` | Unused features and their outbound calls are switched off | BF-70, Verified (tag); BF-72, Verified (main; identifier present at tag) | CT-01; configuration lint |
-| Logging plugin enabled; semantic cache, MCP, asynchronous jobs and relays not configured | Evidence rows exist; unused surface stays off | BF-11, Verified (main; identifier present at tag) | CT-07 |
+| Logging plugin enabled; no semantic cache; MCP, relays and all other unused sections declared as empty | Evidence rows exist; unused surface stays off | BF-11, Verified (main; identifier present at tag) | CT-07 |
 | Announcements feed: `config.json` has no switch for it at v2.9.2 (Not supported); the feed host is blocked at egress; optionally one `PUT /api/rss/settings {"enabled": false}` during provisioning | No outbound call to the vendor's feed | BF-70, Verified (tag) | — |
 
 One caution shapes the acceptance criteria. A virtual-key value in `config.json` that lacks the `sk-bf-` prefix
@@ -576,6 +587,10 @@ working profile, and the lint cannot catch this case. Only an authenticated requ
 start with an empty database, Bifrost exits with an error instead. Three other missing values do give a healthy
 gateway without any warning: the encryption key (secrets are then stored in plaintext), the setup token and the
 provider key. The Compose file therefore refuses to start the gateway while one of its variables is empty.
+
+**Observed by CT-21:** with an existing database, a value without the prefix works at first and is refused only when
+`vk_rotation_cooldown` ends, one hour in the template. A canary right after a deployment passes. Core therefore
+refuses to start with such a value, and its readiness check repeats the canary.
 
 *Configuration lint rules.* The first rule is required by the deployment profile in
 [ARCHITECTURE.md](./ARCHITECTURE.md). The others are proposed here, derived from the same profile, and are
@@ -605,8 +620,9 @@ confirmed when this work package starts.
    overrides off; the `warp` flag off; both datasheet URLs of the form `file:///`; `max_retries` of 1, explicit
    timeouts for every provider, and `on_client_disconnect` at `cancel` where it is set; `openai_config` declared where the
    provider type honours it; every virtual key with an exact list of providers, models and keys; no route exempt
-   from authentication; and none of the unused sections configured. Without this rule, a file with content logging
-   switched on would pass.
+   from authentication; and every unused section present and empty. The rule also refuses every key that is not
+   in the reviewed profile (`tests/bifrostlint/profile.go`), at any level and in any other spelling. Without this
+   rule, a file with content logging switched on would pass.
 
 *Phase 1 record*
 
@@ -624,17 +640,16 @@ confirmed when this work package starts.
 - **The lint is the only check of the file.** Rule 6 relies on what the schema says. Observed in Phase 1: the
   gateway itself never checks the file against the schema, and a file with a misplaced or unknown key started
   healthy without a warning. The lint also refuses a repeated key, in any mix of upper and lower case, and
-  applies rule 1 to custom providers too.
-- **Known gaps of the lint.** Each was reproduced; the committed template is not affected. The lint accepts a file
-  in which:
-  - an optional key has another letter case, for example `Allow_All_Providers` on a virtual key. Bifrost obeys
-    such a key, so the checks that only forbid a value do not see it;
-  - a credential is a literal inside an object, `{"value": "…"}`, which Bifrost reads as plain text, or a literal
-    under a name that rule 2 does not know, such as `credentials_json` or `connection_string`;
-  - a plugin other than the semantic cache is configured (an exporter such as `otel` does not follow
-    `client.disable_content_logging`), or content is kept in object storage
-    (`client.retain_content_in_object_storage`);
-  - an optional key below the top level is unknown or misspelled. Bifrost ignores such a key.
+  applies rule 1 to custom providers too. A new setting therefore needs a change of the profile in the lint, which
+  makes the review visible.
+- **Limits of the lint.** It does not judge the value of a listed key that no rule names, such as another
+  `base_url` without credentials, and it does not check that the provider of a virtual key is declared.
+- **Unused sections are declared as empty.** Observed by CT-21: an entry that somebody adds through the management API
+  to a section that the file lacks survives every restart; with the section present and empty it is gone. That
+  covers routing rules, pricing overrides, plugins, MCP, relays, webhooks, a proxy and the other sections listed in
+  `deploy/bifrost/README.md`. **Not covered:** the datasheet URLs under `framework.pricing`, the value of a virtual key
+  that was rotated through the API, and skills and prompt folders. The response is proposal P1-04 in
+  [section 12.3](#123-proposals-from-phase-1-that-await-the-owner).
 - **No built-in provider is declared,** because the schema requires at least one key for each and no provider
   account exists.
 
@@ -709,6 +724,17 @@ hygiene group, because the adapter (1.9) is written against them. Then the rest.
   is readable (CT-07), the timing of a cancelled stream's evidence (CT-08) and the log-loss window on a crash
   (CT-13). These values become settings in Phase 2.
 
+*Phase 1 record*
+
+- The suite runs with `make test-contract` against the pinned image and takes a few minutes. Outcomes, dispositions
+  and measurements are in [section 7.5](#75-phase-1-results).
+- **A deviation is a failure.** `tests/contract/dispositions.json` names the check, the observed value and the
+  consequence. The run accepts a failed check only if all three are there and the observed value is still the
+  same. The test itself stays "fail" in the result file.
+- Two consecutive full runs gave the same outcomes and observed values. After that, checks were added to CT-13 and
+  CT-21; the changed suite has had two full runs, with the same outcome of every check.
+- `make test-adapter` is a separate suite: Core's own adapter against the pinned image (work package 1.9).
+
 #### 1.8 Migration runner and minimal schema
 
 *Depends on:* 1.2, 1.4.
@@ -771,6 +797,9 @@ login, roles and the approval workflow itself stay in Phase 3.
 - The starting balance of 500 BDT (ILLUSTRATIVE) is posted as a goodwill credit, because a top-up would need a
   payment intent. The seed therefore creates a third approved request, of kind `goodwill_credit`.
 - The key encoding that the seed uses is described in section 4.3 of [SECURITY.md](./SECURITY.md).
+- Two later migrations close gaps found in review: `0006` protects committed ledger transactions, the chart of
+  accounts, the approval behind a posting and the numeric columns; `0007` leaves `bdrouter_app` only the wallet
+  columns that Core changes. A later function that changes another wallet column needs a migration that grants it.
 
 #### 1.9 The `aigateway` port and the Bifrost adapter (non-streaming chat)
 
@@ -805,6 +834,24 @@ login, roles and the approval workflow itself stay in Phase 3.
 - The health check reports not-ready when the canary fails, even though Bifrost's own health endpoint
   reports healthy.
 - The architecture check of 1.2 passes: no Bifrost knowledge exists outside the adapter package.
+
+*Phase 1 record*
+
+- **The canary** is a chat request for a model that the profile key does not allow. Only the refusal of that model
+  passes, because Bifrost gives it after it has accepted the key and found the provider on it. The request reaches
+  no provider and costs nothing; it does not prove that a provider answers. The new setting
+  `GATEWAY_CANARY_PROVIDER` names the provider.
+- The canary runs when something asks for `/readyz`, at most once in 15 s after a pass and once in 2 s after a
+  failure. Where nothing polls `/readyz`, no canary runs. A failed canary turns readiness off; it does not make
+  Core refuse requests by itself.
+- **The error mapping follows proposed dispositions** of CT-06, CT-09, CT-12 and CT-18, because Bifrost does not name
+  the fault domain of most errors. If the owner decides otherwise, only the adapter changes.
+- **An output cap below 16 is raised to 16,** because Bifrost does so without a report (CT-20). The hold, the
+  response header and the value sent upstream agree. This is provisional, see P1-01 in
+  [section 12.3](#123-proposals-from-phase-1-that-await-the-owner).
+- Recorded answers of the pinned image, with all their headers and extra fields, run through the whole of Core in
+  a test, and only documented fields and headers come out. This covers non-streaming chat, tool calls, provider
+  errors and refusals. Streams and embeddings follow when Core offers them.
 
 #### 1.10 Walking skeleton: reserve, dispatch, settle
 
@@ -867,6 +914,20 @@ Further cases:
   never admits more holds than the balance covers. The thorough concurrency and property tests belong to
   Phase 2; this one guards the admission statement from the start.
 
+*Phase 1 record*
+
+- `make test-e2e` passes on a developer machine with nine cases: the canonical request (937,500 micros), rounding,
+  the output cap, a provider error, the replay, an unknown field, 40 parallel requests, an insufficient balance,
+  and a success without usage. Of the 40 parallel requests, exactly the 22 that the balance covered were
+  admitted.
+- **A success without usage is not free.** The customer gets the answer without a `usage` object, the request stays
+  `settling` and the hold stays held until deferred settlement exists.
+- 403 `wallet_inactive` is already implemented, earlier than the table above plans, because the text of a 402 needs
+  the same read.
+- **Holds that Phase 1 never frees:** requests in `settling`, and requests whose settlement failed for longer than
+  the bounded retry of about 10 s or whose process was killed. Each one that Core can still report raises an alert.
+  The worker of Phase 2 has to recover them.
+
 #### 1.11 CI pipeline
 
 *Depends on:* 1.1; it grows with every other work package.
@@ -896,11 +957,15 @@ repository owner and are listed in the Phase 1 report if they are not yet in pla
 *Phase 1 record*
 
 - There are two workflows. `ci.yml` runs on pull requests and on the default branch, with the jobs Go checks,
-  frontend, Core integration tests, dependency scan, image builds, contract tests and end-to-end test.
+  frontend, Core integration tests, dependency scan, image builds, adapter tests, contract tests, end-to-end test
+  and development environment (`make dev-check`). The results of the contract and the end-to-end suite are kept as
+  artefacts for 90 days.
   `secret-scan.yml` runs on every push to any branch and on every pull request, over the full history. Its
   scope and limits are in section 15.2 of [SECURITY.md](./SECURITY.md).
-- On 2026-12-24 the secret scan had run on GitHub and passed; `ci.yml` had not run yet. The proof with a planted
-  credential was done in a temporary clone; the proof in CI is outstanding.
+- On 2026-12-24 the secret scan had run on GitHub and passed. **`ci.yml` had not run,** because no pull request with it
+  existed yet and `main` does not contain it. Whether its jobs pass on a GitHub runner is therefore unknown.
+- The proof with a planted credential is part of the scan: every run, on GitHub too, first plants random secrets
+  in a throwaway repository and must find them all. A branch with a planted credential was not pushed.
 - The dependency scan covers the Go modules and the frontend packages. A cool-down of 7 days applies to newly
   resolved frontend packages only. Automated update pull requests are not configured and belong to no phase
   yet (section 15.4 of [SECURITY.md](./SECURITY.md)).
@@ -981,8 +1046,10 @@ the Bifrost fact cited and has that fact's label until the test has run.
 
 | Test | What it checks | Fact under test and label |
 |---|---|---|
-| CT-13 | Restart and crash: configuration persists; what happens to an in-flight request; the log-loss window | BF-64, Verified (tag); BF-45, Verified (main) for the write behaviour |
+| CT-13 | Restart and crash: configuration persists; what happens to an in-flight request; the log-loss window; whether the process survives a negative token count of a provider *(added in Phase 1)* | BF-64, Verified (tag); BF-45, Verified (main) for the write behaviour |
 | CT-27 | Overload: the error type when the queue is full; the answer of `/health` when PostgreSQL is down | No fact is on record; the test establishes the behaviour |
+
+The tables state what was expected before the run. What the tests observed is in [section 7.5](#75-phase-1-results).
 
 Two tests, CT-18 and CT-27, do not confirm a reading; they establish a behaviour for the first time. Their
 results are recorded as new facts in [ARCHITECTURE.md](./ARCHITECTURE.md).
@@ -1034,10 +1101,31 @@ Phase 1 is complete when all of the following hold.
 6. The documents are updated wherever a test result changed a fact, a label or a decision.
 7. The Phase 1 report is delivered and the owner has reviewed it.
 
+**State on 2026-12-24.** The phase cannot be closed yet.
+
+| Criterion | State |
+|---|---|
+| 1. Contract suite | Done on a developer machine: 25 results, 14 pass, 11 fail with a disposition. **Open:** the owner's approval of the proposed dispositions, and a run in CI that the report can cite |
+| 2. Balanced ledger | The end-to-end test passes on a developer machine. **Open:** a run in CI, which the criterion asks for |
+| 3. CI green | **Open.** `ci.yml` has not run on GitHub |
+| 4. No secret in the repository | The scan of the full history passed on GitHub for every commit pushed so far. It is repeated for the final state |
+| 5. Digest in `deploy/bifrost/VERSION` | Done. The mirror of the image is a separate open item (work package 1.5) |
+| 6. Documents updated | Done for the results of the run on the developer machine. A different result in CI, or an answer of the owner, would change them again |
+| 7. Report and review | The report is [PHASE1_REPORT.md](./PHASE1_REPORT.md). **Open:** the CI run it has to cite, and the owner's review |
+
+What closes the phase, in this order: a pull request that makes `ci.yml` run, a green run, its entry in the report,
+the owner's review with answers to P1-01, P1-02, P1-04 and P1-08 of
+[section 12.3](#123-proposals-from-phase-1-that-await-the-owner), and the merge with a green run on `main`. The dispositions
+of CT-13 and of the additional calls in CT-12 rest on P1-05 to P1-07. Proposed: at the review the owner confirms that
+these three can be answered at the later dates given there. Without that confirmation, the rule of
+[section 7.3](#73-tests-without-a-predefined-disposition) holds back the work that depends on CT-13, the worker of Phase 2
+among it. The licence (OD-10) and the repository settings of work
+package 1.11 are outstanding owner actions; they are listed in the report but are not exit criteria.
+
 ### 4.8 The Phase 1 report
 
-The report is the input to the review gate at the end of Phase 1. This roadmap proposes that it be a document
-under `docs/`; its name is agreed at the review. It contains:
+The report is the input to the review gate at the end of Phase 1. It is [PHASE1_REPORT.md](./PHASE1_REPORT.md) and
+contains:
 
 | Part | Content |
 |---|---|
@@ -1104,7 +1192,36 @@ Bifrost. The phase works on the walking skeleton with seeded data; real customer
 No architecture decision assigns the `cancel` disconnect policy to a phase; this roadmap places it here, as
 conditional work: it is built only if CT-08, CT-19 and CT-22 showed that cancel evidence exists, and it stays
 disabled for every model until the owner has decided OD-02 and the model's cancel billing has been verified.
-If any of those three tests failed, `cancel` is never enabled and is not built.
+If any of those three tests failed, `cancel` is never enabled and is not built. *Phase 1 result:* CT-08 and CT-19 pass.
+CT-22 fails, but in its privacy part; its cancel-evidence part holds, also with content logging disabled. Read as in
+[section 7.3](#73-tests-without-a-predefined-disposition), the option stays open and waits for OD-02.
+
+**What the Phase 1 results change in this plan.** The results are in [section 7.5](#75-phase-1-results).
+
+- *Streaming relay (CT-05, CT-09, CT-26).*
+  - Bifrost sends nothing, not even headers, before the first chunk of the provider, so Core's first-byte timeout
+    has to cover the wait for headers.
+  - The finish reason and the usage arrive in one final chunk. Core has to split it: a client that did not ask for
+    usage still needs the finish reason.
+  - Core's idle timer must be longer than the 60 s of Bifrost and must not be reset by heartbeat lines, which come
+    about once a second even when the provider is silent.
+- *Streams that Bifrost ends (CT-09, CT-26).* The relay reads the billed usage from every error event, whatever its
+  status, because an idle timeout carries usage but no status. A provider that is silent before the first chunk
+  gives HTTP 500 without usage; the hold is released.
+- *A success with zero usage (CT-05, CT-09)* also occurs when a provider goes silent after the finish reason. It is
+  unknown usage, never a free request.
+- *Worker (CT-07, CT-10, CT-13, CT-25).*
+  - A log row was readable at most about 5 s after the answer. A crash of the gateway loses the rows of the last
+    seconds, and the dropped-log counter does not show that loss: it starts at zero again after every restart.
+    Core has to store the last value and treat a decrease as an unknown loss.
+  - A 401 on a valid session can mean that the gateway's database is down, so a new login needs a back-off.
+  - An `attempt_id` is never used twice, not even after an unknown outcome: a duplicate can overwrite a finished row.
+- *Holds left over from Phase 1* and usage that Core refused as impossible, for example negative counts, need a
+  recovery rule. [BILLING_DESIGN.md](./BILLING_DESIGN.md) owns it.
+- *Queue (CT-27).* With the template, a full queue makes requests wait without a signal. Whether Bifrost should shed
+  them instead (`client.drop_excess_requests`) is for the owner to decide in this phase, together with the queue size.
+- *Staging.* The platform needs a restart policy for the gateway with an alert, and stop timeouts above 7 minutes for
+  Core and above 5.5 minutes for Bifrost (P1-07).
 
 **Exit criteria**
 
@@ -1254,6 +1371,26 @@ change to the gateway configuration needs a Bifrost restart.
 Until CT-17 has run against a real provider, only models routed to the mock upstream can satisfy the
 activation rule. Phase 4 can therefore be built and tested completely without a provider account, and no real
 model can become active by accident.
+
+**What the Phase 1 results change in this plan.** The results are in [section 7.5](#75-phase-1-results); each point
+that changes the design is a proposal in [section 12.3](#123-proposals-from-phase-1-that-await-the-owner).
+
+- *Drift check (CT-21).* A routable route is not enough. The check also compares what a restart does not repair:
+  the datasheet URLs in the gateway's effective configuration, and skills and prompt folders, which BDRouter does
+  not use.
+- *Change of the profile key (CT-21).* It is no longer a rotation with an overlap. Either Core and Bifrost switch
+  together under drain mode, or the configuration refers to a second variable while the first stays set. The
+  procedure is in section 10.5 of [SECURITY.md](./SECURITY.md).
+- *Drain mode (CT-13).* On a stop signal Bifrost finishes the requests in flight and writes their log rows; the
+  drain therefore needs a stop timeout that is longer than the longest request.
+- *Path-filtering proxy (CT-14).* It must exist before a built-in provider `openai` is declared. Its list of allowed
+  paths also closes the provider-native routes that an empty passthrough block leaves open.
+- *Catalog (CT-20).* A model whose sampling parameters the gateway removes silently needs a mark, so that Core can
+  refuse them. No output cap below 16 can be promised.
+- *Provider keys (CT-12).* Every further key of a provider allows one more upstream call per request, beyond
+  `max_retries`. The number of keys therefore belongs in the timeout formula.
+- *Datasheets.* The pinned copies are a sample of five models. The full files must be pinned and reviewed before a
+  real model is configured.
 
 **Exit criteria**
 
@@ -1684,6 +1821,8 @@ disposition, the owner approves or changes it, and the work that depends on the 
 would question the choice of gateway itself. ADR-04 keeps that option open: all knowledge of Bifrost sits in
 one adapter package, so replacing the gateway means writing another adapter.
 
+*Phase 1 result:* CT-06, CT-12, CT-13 and CT-18 of these nine failed, each with a proposed disposition.
+
 CT-22 is a mixed case. Its row in [section 7.2](#72-dispositions) covers only its cancel-evidence part. A
 failure of its privacy part (content found in a log row) or of its log-metadata part (the `x-bf-lh-*` values
 missing from the log row, on which the exclusion of platform-initiated calls from R3b and their inclusion in
@@ -1701,6 +1840,47 @@ breaking changes (BF-05, Docs-only). The unreleased version 3.0.0 on `main` cont
 4. The Bifrost facts, their labels and any affected decision are updated in
    [ARCHITECTURE.md](./ARCHITECTURE.md).
 5. From Phase 4 on, the upgrade is rolled out by a restart under drain mode.
+
+A disposition is bound to the observed value. If a new release behaves differently, also better, the suite fails
+until the entry is reviewed.
+
+### 7.5 Phase 1 results
+
+Results of the full run on 2026-12-24 against the digest of
+[section 1.3](#13-verification-labels-for-statements-about-bifrost), on a developer machine. The run in CI is
+outstanding. **A test with a deviation is a failure, also when it has a disposition.**
+
+*Passed (14):* CT-01, CT-02, CT-03, CT-04, CT-05, CT-07, CT-08, CT-11, CT-19, CT-23, CT-24, CT-25, CT-27, CT-28. CT-02
+and CT-04, which would have questioned the choice of the gateway, are among them.
+
+*Failed with a disposition (11 tests, 20 deviations).* The basis "predefined" means the row of
+[section 7.2](#72-dispositions) applies as written. "Proposed" means that the owner still has to approve it. The exact
+texts are in `tests/contract/dispositions.json`.
+
+| Test | What deviated | Consequence | Basis |
+|---|---|---|---|
+| CT-06, CT-18 | An error passed on from a provider names no fault domain (`extra_fields.error_type` is absent) | Core derives the domain from the status and from the fields that are present | Proposed |
+| CT-09, CT-26 | A stream that ends on the request deadline carries no billed usage | Only Core's backstop path remains and the cost is absorbed. The deadline ends a stream only before the provider's headers, so nothing was delivered | Predefined |
+| CT-09, CT-26 | A stream that ends on the idle timeout carries the usage, but no status. A stream that is silent before its first chunk ends as HTTP 500 | Core reads the usage from every error event and does not depend on the status | Proposed |
+| CT-10 | A duplicate request id can overwrite the tokens of a finished log row | Uniqueness is enforced in Core only | Predefined |
+| CT-12 | With the template, a refused platform key gives 502 and not the provider's status. With two keys, one request made three upstream calls although `max_retries` is 1 | Both error forms are a platform fault. One key per provider at first; the number of keys enters the timeout formula | Proposed |
+| CT-13 | A non-streamed answer with a negative prompt or completion count, or an embeddings answer with a negative prompt count, ends the whole gateway process | Restart policy, alert, and a decision about the plugin that causes it (P1-05) | Proposed |
+| CT-14 | `/chatgpt_passthrough` ignores the empty passthrough block once a built-in provider `openai` is declared | The path-filtering proxy becomes mandatory | Predefined; its timing is P1-03 |
+| CT-20 | Output caps below 16 reach the provider as 16, without a report | The guarantee of ADR-08 starts at 16. Excluding the provider, as predefined, would exclude every provider with this converter | Proposed |
+| CT-20 | For a reasoning model of the built-in OpenAI provider, sampling parameters are removed without a report | The catalog marks such models and Core refuses the parameters | Proposed |
+| CT-21 | A changed profile key has no cooldown; a key value rotated through the API stays; a wrong prefix is noticed only when a cooldown ends; changed datasheet URLs stay | ADR-06 and ADR-29 are kept with extra rules, instead of provisioning keys through the API (P1-04) | Proposed |
+| CT-22 | Two fragments are stored although content logging is off: the text of a provider's error and the names of called functions | Stop and review (P1-02). "No content at rest" cannot be claimed without these exceptions | Proposed |
+
+*Settings derived from the measurements:*
+
+| Measured | Value | Used for |
+|---|---|---|
+| Answer until its log row is readable (CT-07) | At most 5.0 s, median 3.0 s | Evidence grace period; the provisional 10 minutes in Core leave a wide margin |
+| Disconnect until the upstream call is cancelled (CT-08) | At most about 0.5 s | `cancel`, if OD-02 allows it |
+| Oldest log row lost in a crash (CT-13) | About 3 s old, with a batch interval of 5 s | Size of the evidence gap after a crash |
+| Start of the gateway after a stop or a crash (CT-13) | Below 1 s, with an existing database | Length of a drain |
+| Timers of the template (CT-26) | 120 s per call and 60 s idle, both before Core's 300 s | Timeout hierarchy. It holds for one provider key |
+| Health answer while PostgreSQL hangs (CT-27) | About 10 s | Timeout of the health probe |
 
 ---
 
@@ -1802,8 +1982,8 @@ is evaluated and tested in development and on staging; nobody is paged by it.
 
 | Phase | Observability and alerting work |
 |---|---|
-| 1 | The metrics endpoint, structured logs without content, and the readiness signal with its authenticated canary |
-| 2 | Alerts for a failed ledger invariant, a hold past its expiry, an overage, a negative balance, a success with zero usage, a tripped gateway guard, a gateway misconfiguration, a reported dropped cap parameter or converted request type, and a rising dropped-log counter |
+| 1 | The metrics endpoint, structured logs without content, and the readiness signal with its authenticated canary. The alerts of the skeleton are a log line and a counter; nothing evaluates them yet |
+| 2 | Alerts for a failed ledger invariant, a hold past its expiry, an overage, a negative balance, a success with zero usage, a tripped gateway guard, a gateway misconfiguration, a reported dropped cap parameter or converted request type, and a rising dropped-log counter; from the staging milestone, a restart of the gateway process (CT-13) |
 | 3 | Alerts for a failed verification of the audit chain and for staff login anomalies |
 | 4 | Alerts for a stale exchange rate, a route that stopped being routable (the drift check), the per-provider spend rate, and a change of the guard-rail percentage or of the single-operator daily cap; the gateway-health view for staff |
 | 5 | Alert delivery to a person (paging) in place before the private beta. The tool and the channel are chosen together with the hosting decision (OD-11); none is assumed here |
@@ -1855,7 +2035,9 @@ This section lists risks to the *order and feasibility of the work*. Risks to th
 
 | Risk | Effect on the plan | Response |
 |---|---|---|
-| Bifrost facts were read, not run; `main` differs from the release | A contract test may fail and change a decision | Phase 1 runs the suite first; dispositions are agreed in advance ([section 7.2](#72-dispositions)) |
+| Bifrost facts were read, not run; `main` differs from the release | A contract test may fail and change a decision | Phase 1 has run the suite: 11 of 25 tests deviate, none in a way that questions the gateway ([section 7.5](#75-phase-1-results)). The next release can deviate again |
+| Most dispositions are proposals | Phase 2 and Phase 4 rest on rules that the owner has not approved | The owner answers [section 12.3](#123-proposals-from-phase-1-that-await-the-owner) at the Phase 1 review |
+| One faulty answer of a provider can end the gateway process (CT-13) | Every request in flight fails, and the evidence of the last seconds is lost | Restart policy and alert; proposal P1-05 |
 | A failure in a test without a predefined disposition, especially CT-02 or CT-04 | The gateway choice itself may be reopened | Stop-and-review rule; the anti-corruption layer limits the cost of a change |
 | The mock upstream encodes our belief about providers | A green suite says nothing about a real provider | CT-17 per launch model before activation |
 | Providers that do not speak the OpenAI wire format are Unverified | The set of launch models may be narrower than the owner wishes | CT-17 early, as soon as one provider account exists |
@@ -1942,12 +2124,34 @@ sense of the OD list, but each needs an answer at a review gate.
 | Where is the pinned Bifrost image mirrored? | Proposed: `ghcr.io/<repository owner>/bdrouter-bifrost`, private (work package 1.5). It needs no new external account. Awaits the owner's confirmation | Phase 1 |
 | How are the pinned datasheet copies served to Bifrost in Compose and CI? | Answered in Phase 1: as files on a read-only mount, with `file:///` URLs. The original proposal was the `mock-upstream` container | Phase 1 |
 | Which tables form the minimal schema of the walking skeleton? | Answered in Phase 1: the subset in work package 1.8, which the migrations create | Phase 1 |
-| Where does the Phase 1 report live, and what is it called? | A document under `docs/` | Phase 1 review |
+| Where does the Phase 1 report live, and what is it called? | Answered in Phase 1: [PHASE1_REPORT.md](./PHASE1_REPORT.md) | Phase 1 review |
 | What happens when a contract test without a predefined disposition fails? | Stop and review ([section 7.3](#73-tests-without-a-predefined-disposition)) | Phase 1 |
-| In which phase is the `cancel` disconnect policy built? | Phase 2, and only if CT-08, CT-19 and CT-22 pass and OD-02 allows it | Phase 2 |
+| In which phase is the `cancel` disconnect policy built? | Phase 2, and only if OD-02 allows it. The evidence it needs was observed (CT-08, CT-19 and the cancel part of CT-22) | Phase 2 |
 | In which phase are write-offs of negative balances built? | Phase 6, with wallet adjustments, refunds and goodwill credits | Phase 5 review |
 | When is the authorisation of a manual `refund_payout`, of a system-caused `reversal` and of a system-recorded `chargeback` fixed? | At the start of Phase 6, before refunds are built (Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md)); the gateway-driven `payout` and `refund_payout` postings follow in Phase 7, with R5 | Phase 6 start |
 | In which phase are invoices and receipts built? | Phase 5 or 6, once OD-05 defines their format | When OD-05 is answered |
 | Does a private beta open before Phase 6? | Either a small beta with low balances, or Phase 6 first | Phase 5 review |
 | Who performs the security review of Phase 9? | The owner's choice | Phase 9 start |
 | What are the exit criteria of Phases 2 to 9? | The criteria proposed in [section 5](#5-phases-2-to-9) | Each review gate |
+
+### 12.3 Proposals from Phase 1 that await the owner
+
+Phase 1 raised points that only the owner can settle. **None of them is decided.** They carry local ids, P1-01 to
+P1-09, and no new OD id: the list OD-01 to OD-17 in [PRD.md](./PRD.md) is fixed, and most of these points approve a
+disposition or refine a decision that is already on it. "Today" says what the code does in the meantime.
+
+| Id | Proposal | Reason | Today | Answer needed |
+|---|---|---|---|---|
+| P1-01 | The smallest output cap is 16. A smaller customer value is raised to 16, as now; the alternative is to refuse it with 400 | CT-20: Bifrost raises it silently | Raised, and shown in `x-bdrouter-max-output-tokens` | Phase 1 review; before the API is published |
+| P1-02 | Accept two stored fragments in the gateway's log: up to 2,048 bytes of a provider's error text, which may quote the request, and the names of called functions. Name both in ADR-25 and in the privacy statement, treat database `bifrost` as one that can hold fragments of content, and keep `log_retention_days` as short as reconciliation allows. Relates to OD-14 | CT-22; no setting was found that prevents it. The alternative is to put another gateway or a filter in this place | Stored for 30 days in development, with mock data only | Phase 1 review; at the latest before real customer data |
+| P1-03 | Build the path-filtering proxy, which CT-14 makes mandatory, before the first built-in provider is declared, hence before CT-17. In addition, limit the outbound traffic of Bifrost to the hosts of the configured providers | CT-14: `/chatgpt_passthrough` uses the stored OpenAI key and ignores `base_url` | No proxy. The template declares only the custom mock provider, for which the route is refused | Before the first built-in provider |
+| P1-04 | Keep `config.json` as the authority and static profile keys (ADR-06, ADR-29). Add rules: the runbook forbids the API route that rotates a key; the key changes under drain mode or through a second variable; the canary runs periodically; the drift check compares what a restart does not repair | CT-21. The predefined alternative is to provision keys through the management API | Core refuses a key without the prefix; the canary follows readiness polls. The drift check is Phase 4 | Phase 1 review |
+| P1-05 | Disable the telemetry plugin of Bifrost, which ends the process on a negative token count, and report the defect to the Bifrost project | CT-13: with the plugin off, the process kept running. The price is Bifrost's own `/metrics`, which BDRouter does not use | Plugin on; Docker restarts the process. Nothing has been reported | Before the staging milestone |
+| P1-06 | One key per provider at first. The configuration lint compares the timeouts, the retries and the number of keys with Core's limit | CT-12: a further key allows a further upstream call | One key in the template; the lint does not compare yet | Before a provider gets a second key |
+| P1-07 | A deployment platform waits more than 7 minutes before it kills Core and more than 5.5 minutes for Bifrost, and it restarts the gateway with an alert. Otherwise the owner accepts that a restart can cut long requests | Core's own limits; CT-13 | Set in the development Compose file | With OD-11 |
+| P1-08 | Approve the error mapping of the adapter, the refusal of sampling parameters for marked reasoning models, and the reading of billed usage from every error event | CT-06, CT-09, CT-12, CT-18, CT-20, CT-26 | The error mapping is built; the other two belong to Phases 2 and 4 | Phase 1 review |
+| P1-09 | Set a limit on the number of messages in one request | None is specified. A body within the size limit with millions of empty messages is refused, but takes several hundred megabytes of memory first | No limit | Before real customers have keys |
+
+Open since work package 1.5 and 1.1, and not repeated above: the location of the image mirror, the licence (OD-10)
+and the repository settings on GitHub. Whether output above the cap is charged in full, as now, or held for
+review is a question for OD-03.

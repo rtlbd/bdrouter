@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -198,6 +199,96 @@ func TestF_CT13_RestartAndCrash(t *testing.T) {
 		unknown := fHasRow(t, s, harness.NewID(), time.Second)
 		r.Control("an_unknown_request_has_no_row", !unknown, "no row", unknown)
 	})
+
+	t.Run("negative token count", func(t *testing.T) {
+		t.Parallel()
+		fNegativeTokenCount(t, r)
+	})
+}
+
+// fNegativeTokenCount is the part of CT-13 about a crash that a provider causes: an
+// answer with a negative number of tokens.
+func fNegativeTokenCount(t *testing.T, r *harness.Recorder) {
+	const running, panicked = "running", "panic: counter cannot decrease in value"
+	negative := int64(-10)
+	counts := map[string]mockupstream.Usage{
+		"prompt": {Prompt: &negative}, "completion": {Completion: &negative}, "cached": {Cached: &negative}, "reasoning": {Reasoning: &negative},
+	}
+	s := harness.New(t, harness.Options{})
+	request := func(kind, id string, usage mockupstream.Usage) harness.Request {
+		d := mockupstream.Directive{ID: id, Usage: &usage}
+		switch kind {
+		case "stream":
+			return harness.Request{Body: harness.StreamBody(d)}
+		case "embedding":
+			return harness.Request{Path: "/v1/embeddings", Body: harness.EmbeddingBody(d)}
+		}
+		return harness.Request{Body: harness.ChatBody(d)}
+	}
+	// send does not look at the answer: whether one arrives before the process stops is
+	// a matter of timing. It returns the id for the log.
+	send := func(req harness.Request) string {
+		req.ID = harness.NewID()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		_, _ = s.TrySend(ctx, req)
+		return req.ID
+	}
+	// after says what became of the process, and starts it again if it is gone. The
+	// logs of a container go on after a new start.
+	panics := 0
+	after := func() string {
+		t.Helper()
+		code, exited := 0, false
+		if !harness.Eventually(2*time.Second, func() bool { code, exited = s.Bifrost.Exited(t); return exited }) {
+			return running
+		}
+		outcome := fmt.Sprintf("exit code %d", code)
+		if n := strings.Count(s.Bifrost.Logs(t), panicked); n > panics {
+			outcome, panics = outcome+", "+panicked, n
+		}
+		s.Bifrost.Start(t)
+		return outcome
+	}
+
+	zero := int64(0)
+	normal := s.Send(t, request("unary", "ct13-zero", mockupstream.Usage{Prompt: &zero, Completion: &zero}))
+	r.Control("the_process_goes_on_after_counts_of_zero", normal.Status == http.StatusOK && after() == running, "200, and the process runs", normal.Answer())
+
+	// One request with a bad count, and another one of somebody else beside it.
+	other := fSend(t, s, fSlow("ct13-negative-other", time.Minute, false), time.Minute)
+	fArrived(t, s, "ct13-negative-other")
+	bad := send(request("unary", "ct13-negative", counts["prompt"]))
+	outcome := after()
+	seen := object{"process": outcome, "other_request_in_flight": object{"status": "running"}, "row_of_the_request": fHasRow(t, s, bad, 8*time.Second)}
+	select {
+	case ended := <-other:
+		seen["other_request_in_flight"] = ended.seen()
+	default:
+	}
+	r.Expect("a_negative_token_count_does_not_stop_the_process", outcome == running && seen["row_of_the_request"] == true, "the process and the other request go on, and the request has a row", seen)
+	r.Equal("the_gateway_works_again_after_a_new_start", http.StatusOK, s.Send(t, eChat("ct13-negative-after", nil)).Status)
+
+	// Which counts and which kinds of request do it.
+	matrix := object{}
+	for _, kind := range []string{"unary", "stream", "embedding"} {
+		for _, count := range slices.Sorted(maps.Keys(counts)) {
+			if kind == "embedding" && count != "prompt" {
+				continue
+			}
+			id := "ct13-negative-" + kind + "-" + count
+			send(request(kind, id, counts[count]))
+			fArrived(t, s, id)
+			matrix[kind+"_"+count] = after()
+		}
+	}
+	r.Observe("process_after_a_negative_count", matrix)
+
+	// The counter that fails belongs to the built-in Prometheus plugin.
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{harness.Replace("/plugins", []any{object{"name": "telemetry", "enabled": false}})}})
+	quiet := s.Send(t, request("unary", "ct13-negative-quiet", counts["prompt"]))
+	r.Observe("negative_prompt_count_without_the_telemetry_plugin", object{"process": after(), "status": quiet.Status, "usage.prompt_tokens": quiet.Get("usage.prompt_tokens"),
+		"log_status": s.Admin(t).Log(t, quiet.ID, quiet.SentAt).Get("status")})
 }
 
 // TestF_CT27_Overload establishes how Bifrost sheds load, and what /health says

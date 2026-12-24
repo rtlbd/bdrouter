@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const deployDir = "../../deploy/bifrost/"
@@ -37,6 +39,53 @@ func TestComposeUsesThePin(t *testing.T) {
 	image := pin["BIFROST_IMAGE_REPOSITORY"] + ":" + pin["BIFROST_VERSION"] + "@" + pin["BIFROST_IMAGE_DIGEST"]
 	if !strings.Contains(string(readFile(t, "../../deploy/compose/docker-compose.dev.yml")), "image: "+image+"\n") {
 		t.Errorf("the Compose file does not use %s", image)
+	}
+}
+
+// TestStopGracePeriods compares how long Docker waits for a process to stop with how
+// long a request in flight may take. Docker kills a process that is slower, and the
+// requests with it.
+func TestStopGracePeriods(t *testing.T) {
+	compose := string(readFile(t, "../../deploy/compose/docker-compose.dev.yml"))
+	grace := func(service string) time.Duration {
+		_, block, _ := strings.Cut(compose, "\n  "+service+":\n")
+		// The next line with the indentation of a service ends the block.
+		if end := regexp.MustCompile(`(?m)^ {0,2}\S`).FindStringIndex(block); end != nil {
+			block = block[:end[0]]
+		}
+		match := regexp.MustCompile(`(?m)^    stop_grace_period: (\S+)$`).FindStringSubmatch(block)
+		if match == nil {
+			t.Fatalf("the service %s has no stop_grace_period", service)
+		}
+		period, err := time.ParseDuration(match[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return period
+	}
+	units := map[string]time.Duration{"Second": time.Second, "Minute": time.Minute}
+	constant := func(file, name string) time.Duration {
+		pattern := regexp.MustCompile(`(?m)\b` + name + `\s*= (?:(\d+) \* )?time\.(Second|Minute)$`)
+		match := pattern.FindStringSubmatch(string(readFile(t, "../../apps/core/internal/"+file)))
+		if match == nil {
+			t.Fatalf("%s has no constant %s as this test reads it", file, name)
+		}
+		factor := 1
+		if match[1] != "" {
+			factor, _ = strconv.Atoi(match[1])
+		}
+		return time.Duration(factor) * units[match[2]]
+	}
+
+	request := constant("inference/inference.go", "maxRequestDuration")
+	const bifrostCleanUp = 30 * time.Second // transports/bifrost-http/server/server.go at v2.9.2
+	if got, limit := grace("bifrost"), request+bifrostCleanUp; got <= limit {
+		t.Errorf("bifrost is killed after %s, but a request and the clean-up take up to %s", got, limit)
+	}
+	// This is shutdownGrace of cmd/bdrouter/serve.go.
+	limit := constant("platform/httpserver/surface.go", "BodyReadTimeout") + request + constant("inference/inference.go", "leaseMargin")
+	if got := grace("core"); got <= limit {
+		t.Errorf("core is killed after %s, but waits up to %s for its requests", got, limit)
 	}
 }
 

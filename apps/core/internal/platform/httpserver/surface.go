@@ -19,8 +19,8 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 )
 
-// bodyReadTimeout bounds how long a caller may take to send a request body.
-const bodyReadTimeout = 60 * time.Second
+// BodyReadTimeout bounds how long a caller may take to send a request body.
+const BodyReadTimeout = 60 * time.Second
 
 // unmatched is the route label of a request that no route serves. The requested path
 // is caller-supplied text, so neither the log nor the metrics carry it.
@@ -49,7 +49,7 @@ type Surface struct {
 // Handler returns the HTTP handler of the surface.
 func (s Surface) Handler() http.Handler {
 	if s.bodyReadTimeout == 0 {
-		s.bodyReadTimeout = bodyReadTimeout
+		s.bodyReadTimeout = BodyReadTimeout
 	}
 	mux := http.NewServeMux()
 	for _, route := range s.Routes {

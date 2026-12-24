@@ -191,6 +191,11 @@ fails the test, and so does an entry that no longer applies.
 - For a secret given as `env.NAME`, the database holds the reference and not a
   ciphertext, although `encryption_status` says "encrypted".
 - Routing rules apply although the request names its provider and model.
+- Under `source_of_truth: "config.json"` a section decides only when it is in the file. The
+  template declares the unused ones as empty, so use `Add` or `Replace` to fill one.
+- A negative prompt or completion count in a non-streamed answer ends the process (CT-13).
+- `s.DB(t)`, and with it `s.QueryStrings`, keeps a connection open until the end of the test,
+  and PostgreSQL allows about 100. Do not call it in a loop; put the questions into one query.
 - Changes to the client settings through `/api/config` need the complete
   `client_config`. An admin password set through the API needs an upper-case letter and
   a digit.

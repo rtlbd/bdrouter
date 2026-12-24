@@ -337,6 +337,30 @@ func TestOutputCap(t *testing.T) {
 	}
 }
 
+// TestReasoningTokensAreInsideTheCompletion: a cap never leaves more reasoning
+// tokens than completion tokens. A script that asks for the contradiction gets it.
+func TestReasoningTokensAreInsideTheCompletion(t *testing.T) {
+	srv := start(t, Options{})
+	for name, tc := range map[string]struct {
+		usage                 Usage
+		extra                 object
+		completion, reasoning int64
+	}{
+		"cap below the reasoning":    {Usage{Completion: ptr[int64](50), Reasoning: ptr[int64](30)}, object{"max_completion_tokens": 4}, 4, 4},
+		"cap above the reasoning":    {Usage{Completion: ptr[int64](50), Reasoning: ptr[int64](30)}, object{"max_completion_tokens": 40}, 40, 30},
+		"no cap":                     {Usage{Completion: ptr[int64](50), Reasoning: ptr[int64](30)}, nil, 50, 30},
+		"scripted contradiction":     {Usage{Completion: ptr[int64](5), Reasoning: ptr[int64](30)}, nil, 5, 30},
+		"completion left to default": {Usage{Reasoning: ptr[int64](30)}, nil, 30, 30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := mustOK(t, chat(t, srv, Directive{Usage: &tc.usage}.String(), tc.extra)).Usage
+			if u.Completion != tc.completion || u.CompletionDetails.Reasoning != tc.reasoning || u.Total != u.Prompt+tc.completion {
+				t.Errorf("usage = %+v", u)
+			}
+		})
+	}
+}
+
 func TestMissingUsage(t *testing.T) {
 	srv := start(t, Options{})
 	d := Directive{Scenario: MissingUsage}.String()
@@ -801,6 +825,29 @@ func TestStaticEndpoints(t *testing.T) {
 	}
 	if r := get(t, start(t, Options{}).URL+"/datasheets/pricing.json"); r.status != 404 {
 		t.Errorf("datasheets without a directory: %d", r.status)
+	}
+}
+
+// TestUncleanPathsAreRecorded: what a client really sent is recorded and answered,
+// not redirected to a clean path.
+func TestUncleanPathsAreRecorded(t *testing.T) {
+	srv := start(t, Options{})
+	paths := []string{"//v1/chat/completions", "/v1/./chat/completions", "/v1/x/../chat/completions", "/v1//files", "//_mock/requests", "/_mock/../v1/files"}
+	for _, path := range paths {
+		// http.Client sends the path as it is, and would follow a redirect.
+		if r := send(t, srv.URL+path, chatBody("hello", nil)); r.status != http.StatusNotFound || !strings.Contains(r.body, "Unknown endpoint") {
+			t.Errorf("%s: %d %s", path, r.status, r.body)
+		}
+	}
+	var got []string
+	for _, rec := range records(t, srv, "").Requests {
+		if rec.Method != http.MethodPost || rec.Body == "" {
+			t.Errorf("record = %+v", rec)
+		}
+		got = append(got, rec.Path)
+	}
+	if !slices.Equal(got, paths) {
+		t.Errorf("recorded %q, want %q", got, paths)
 	}
 }
 

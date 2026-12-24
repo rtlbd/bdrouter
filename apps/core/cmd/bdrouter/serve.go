@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -19,12 +18,20 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/logging"
 )
 
-// shutdownGrace is how long running requests may take to finish after a stop signal.
-const shutdownGrace = 30 * time.Second
+// shutdownGrace is how long running requests may take to finish after a stop signal: as long
+// as the other limits let a request take from its first byte to its settlement. A request
+// that is cut off is lost for the customer and leaves its hold open. Without such requests
+// the process stops at once. The platform that runs the container must wait longer than this
+// before it kills the process.
+const shutdownGrace = httpserver.BodyReadTimeout + inference.HoldLease
 
 // serve runs every listener in one process until ctx ends.
 func serve(ctx context.Context, env environment) error {
 	cfg, err := config.LoadServe(env.getenv)
+	if err != nil {
+		return fmt.Errorf("invalid configuration:\n%w", err)
+	}
+	gateway, err := newGateway(cfg.Gateway)
 	if err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
 	}
@@ -40,7 +47,6 @@ func serve(ctx context.Context, env environment) error {
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	metrics := httpserver.NewMetrics(registry)
 
-	gateway := newGateway(cfg.Gateway)
 	ready := health.New(log, health.Check{Name: "postgres", Probe: pool.Ping}, health.GatewayCheck(gateway))
 	completions := inference.New(pool, cfg.APIKeyPepper, gateway, log, registry)
 

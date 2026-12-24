@@ -8,7 +8,8 @@ which runs unmodified behind a private network and is spoken to over HTTP only.
 > **There is no production environment.** No server, domain, hosting account, payment gateway or AI provider
 > account exists. This repository runs on a developer machine and in CI, against a mock provider. The
 > project is in Phase 1 of the [roadmap](docs/DEVELOPMENT_ROADMAP.md): foundation, gateway verification
-> and a walking skeleton. It is not usable as a service.
+> and a walking skeleton. It bills one kind of request, non-streaming chat, against the mock provider. It is not
+> usable as a service.
 
 ## Requirements
 
@@ -69,9 +70,14 @@ make test-integration # Core tests against PostgreSQL (needs Docker)
 make test-adapter     # Core's gateway adapter against the pinned image (needs Docker)
 make test-contract    # gateway contract tests against the pinned image (needs Docker)
 make test-e2e         # end-to-end test of the walking skeleton (needs Docker)
+make dev-check        # isolation, roles, gateway recovery, restart, reset on a throwaway stack (needs Docker)
 ```
 
 `make help` lists every target. CI runs the same targets on every pull request and needs no secret.
+
+The contract tests do not all pass. Of 25 tests, 14 pass and 11 fail with a recorded consequence, most of which await
+the owner's approval. `make test-contract` succeeds as long as every deviation is one of the recorded ones; the
+[Phase 1 report](docs/PHASE1_REPORT.md) explains each.
 
 ## Repository layout
 
@@ -85,7 +91,8 @@ make test-e2e         # end-to-end test of the walking skeleton (needs Docker)
 | `tests` | Mock upstream, gateway contract tests, end-to-end tests, configuration lint |
 | `docs` | Product, architecture, database, API, billing and security design |
 
-Start reading with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Start reading with the [Phase 1 report](docs/PHASE1_REPORT.md) for the current state, or with
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## Contributing, security, licence
 

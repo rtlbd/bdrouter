@@ -150,7 +150,7 @@ seed: .env ## Load the development seed and print a new API key once
 	$(COMPOSE) run --rm seed
 
 .PHONY: dev-check
-dev-check: ## Check isolation, database roles, restart and reset on a throwaway stack
+dev-check: ## Check isolation, database roles, gateway recovery, restart and reset on a throwaway stack
 	./scripts/check-dev-stack.sh
 
 # --- Images --------------------------------------------------------------------

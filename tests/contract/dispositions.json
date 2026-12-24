@@ -119,7 +119,21 @@
       "basis": "proposed"
     }
   ],
-  "CT-13": [],
+  "CT-13": [
+    {
+      "check": "a_negative_token_count_does_not_stop_the_process",
+      "outcome": "fail",
+      "observed": {
+        "other_request_in_flight": {
+          "error": "connection"
+        },
+        "process": "exit code 2, panic: counter cannot decrease in value",
+        "row_of_the_request": false
+      },
+      "consequence": "Not covered by B.3. A non-streamed answer of a provider with a negative prompt or completion count makes the built-in telemetry plugin panic, and the whole gateway process ends. One faulty or hostile provider therefore interrupts the requests of every customer, and the log rows of the last seconds are lost. A stream and negative cached or reasoning counts do not stop it (observed). Done in the development environment: a restart policy, which brings the gateway back but not the requests. Proposed: every deployment restarts the process and raises an alert when it ends; Core never charges a negative count; switch the plugin off with {\"name\": \"telemetry\", \"enabled\": false} under plugins, which keeps the process running (observed) and gives up the gateway's own /metrics, once the owner agrees; report the defect to the Bifrost project; and check every new release with this test.",
+      "basis": "proposed"
+    }
+  ],
   "CT-14": [
     {
       "check": "refused_chatgpt",
@@ -215,16 +229,6 @@
       "basis": "proposed"
     },
     {
-      "check": "added_routing_rule_is_pruned",
-      "outcome": "fail",
-      "observed": {
-        "rules": 1,
-        "upstream_model": "mock-embed-1"
-      },
-      "consequence": "Re-evaluate ADR-29 (B.3). A section that the file does not name is not authoritative: a routing rule added through /api survives every restart and redirects explicit provider/model requests. Proposed: declare \"routing_rules\": [] under governance in the template, which prunes it (observed), require it in the configuration lint, and review every other section the template leaves out; a pricing override added through /api survives a restart as well (observed).",
-      "basis": "proposed"
-    },
-    {
       "check": "both_values_work_during_the_cooldown",
       "outcome": "fail",
       "observed": {
@@ -232,6 +236,16 @@
         "old": 401
       },
       "consequence": "Re-evaluate ADR-06 and ADR-29 (B.3). Bifrost stores the env reference, not the value, so a changed variable is no rotation and vk_rotation_cooldown has no effect: the old value stops working at the start. Proposed: switch Core and Bifrost together under drain mode; or refer to a second variable while the first stays set, which does give a cooldown (observed).",
+      "basis": "proposed"
+    },
+    {
+      "check": "edited_datasheet_sources_are_reverted",
+      "outcome": "fail",
+      "observed": {
+        "model_parameters_url": "https://getbifrost.ai/datasheet/model-parameters",
+        "pricing_url": "https://getbifrost.ai/datasheet"
+      },
+      "consequence": "Re-evaluate ADR-29 (B.3). The section framework.pricing is in the file and still not authoritative: Bifrost compares only a hash of the file values, so an edit through /api stays in force after every restart. It redirects the datasheets, which decide what Bifrost logs as cost and how it handles parameters, to a source that BDRouter did not review. The network of the gateway has no route to the vendor, and Core computes prices itself. Proposed: the drift check compares framework_config of GET /api/config with the template; the recovery is a start with another value in the section, for example live_models_sync_interval, and then the reviewed file again (observed), because the API refuses a file:// URL.",
       "basis": "proposed"
     },
     {

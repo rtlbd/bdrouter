@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,9 @@ func expectedCharge(input, output int64) int64 {
 }
 
 type object = map[string]any
+
+// marker is what the provider sends and no customer may see.
+const marker = "must-not-reach-the-customer"
 
 type reply struct {
 	status int
@@ -206,12 +210,24 @@ func settled(t *testing.T, r reply, before wallet, input, output int64) {
 	invariants(t)
 }
 
+// onlyDocumentedHeaders checks that every header is written by Core: those of
+// docs/API_SPECIFICATION.md section 3.10 and the general ones of an HTTP answer.
+func onlyDocumentedHeaders(t *testing.T, r reply) {
+	t.Helper()
+	allowed := []string{"X-Request-Id", "X-Bdrouter-Max-Output-Tokens", "Retry-After",
+		"Cache-Control", "Content-Length", "Content-Type", "Date", "X-Content-Type-Options"}
+	for name, values := range r.header {
+		if !slices.Contains(allowed, name) || strings.Contains(strings.Join(values, " "), marker) {
+			t.Errorf("header %s: %q", name, values)
+		}
+	}
+}
+
 // The cases run in order, because they share the one seeded wallet.
 func TestSkeleton(t *testing.T) {
 	var first, failedID string // a settled and a released request, for the replay
 
 	t.Run("canonical request", func(t *testing.T) {
-		const marker = "must-not-reach-the-customer"
 		before, cost := theWallet(t), 0.5
 		r := post(t, chat(mockupstream.Directive{
 			ID: "canonical", Usage: usage(1000, 500), UsageCost: &cost, Headers: map[string]string{"X-Custom": marker, "Openai-Organization": marker},
@@ -234,11 +250,7 @@ func TestSkeleton(t *testing.T) {
 		equal(t, "answer", string(got), `{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"mock-1 mock-2 mock-3 ","role":"assistant"}}],`+
 			`"id":"chatcmpl-`+r.id()+`","model":"mock-chat-1","object":"chat.completion","usage":{"completion_tokens":500,"prompt_tokens":1000,"total_tokens":1500}}`)
 		equal(t, "x-bdrouter-max-output-tokens", r.header.Get("X-Bdrouter-Max-Output-Tokens"), "4096")
-		for name, values := range r.header {
-			if strings.HasPrefix(name, "X-Bifrost") || name == "X-Custom" || strings.Contains(strings.Join(values, ""), marker) {
-				t.Errorf("header %s: %v", name, values)
-			}
-		}
+		onlyDocumentedHeaders(t, r)
 		observe(t, object{"status": r.status, "headers": r.header, "body": json.RawMessage(r.body), "wallet_before": before, "wallet_after": theWallet(t)})
 	})
 
@@ -285,17 +297,17 @@ func TestSkeleton(t *testing.T) {
 			http.StatusUnauthorized:        {http.StatusServiceUnavailable, "service_unavailable", "platform_error"},
 			http.StatusInternalServerError: {http.StatusBadGateway, "upstream_error", "upstream_error"},
 		} {
-			const secret = "text-of-the-provider"
 			before, id := theWallet(t), fmt.Sprintf("error-%d", status)
-			r := post(t, chat(mockupstream.Directive{ID: id, Status: status, ErrorMessage: secret}, nil), want.status)
+			r := post(t, chat(mockupstream.Directive{ID: id, Status: status, ErrorMessage: marker, Headers: map[string]string{"X-Custom": marker}}, nil), want.status)
 			equal(t, "error code", r.errorCode(), want.code)
 			failedID = r.id()
 			if n := upstream(t, id); n == 0 {
 				t.Error("the request did not reach the provider")
 			}
-			if strings.Contains(r.body, secret) || strings.Contains(strings.ToLower(r.body), "bifrost") {
+			if strings.Contains(r.body, marker) || strings.Contains(strings.ToLower(r.body), "bifrost") {
 				t.Errorf("text of the provider or the gateway: %s", r.body)
 			}
+			onlyDocumentedHeaders(t, r)
 			equal(t, "request", one[string](t, env.db, "SELECT status || ' ' || outcome FROM inference_requests WHERE id = $1", r.id()), "released "+want.outcome)
 			equal(t, "reservation", one[string](t, env.db, "SELECT concat_ws(' ', status, captured_micros) FROM wallet_reservations WHERE request_id = $1", r.id()), "released")
 			equal(t, "usage records and ledger transactions", one[int64](t, env.db, `SELECT (SELECT count(*) FROM usage_records WHERE request_id = $1)
@@ -439,5 +451,29 @@ func TestSkeleton(t *testing.T) {
 		// What is left covers a smaller request.
 		settled(t, post(t, chat(mockupstream.Directive{}, object{"max_tokens": 16}), http.StatusOK), before, 20, 10)
 		observe(t, object{"balance_micros": before.Balance, "status": r.status, "body": json.RawMessage(r.body)})
+	})
+
+	// docs/BILLING_DESIGN.md section 7.1. This is the last case, because Phase 1 has no worker
+	// that would settle these requests: their holds stay.
+	t.Run("success without usage is not free", func(t *testing.T) {
+		seen := object{}
+		for name, d := range map[string]mockupstream.Directive{
+			"missing": {ID: "usage-missing", Scenario: mockupstream.MissingUsage},
+			"zero":    {ID: "usage-zero", Usage: usage(0, 0)},
+		} {
+			before := theWallet(t)
+			r := post(t, chat(d, object{"max_tokens": 16}), http.StatusOK)
+			if strings.Contains(r.body, `"usage"`) || !strings.Contains(r.body, `"content":"mock-1`) {
+				t.Errorf("%s: %s", name, r.body)
+			}
+			equal(t, "request", one[string](t, env.db, "SELECT concat_ws(' ', status, outcome, http_status) FROM inference_requests WHERE id = $1", r.id()), "settling 200")
+			equal(t, "reservation", one[string](t, env.db, "SELECT status FROM wallet_reservations WHERE request_id = $1", r.id()), "held")
+			equal(t, "usage records", one[int64](t, env.db, "SELECT count(*) FROM usage_records WHERE request_id = $1", r.id()), 0)
+			hold := one[int64](t, env.db, "SELECT amount_micros FROM wallet_reservations WHERE request_id = $1", r.id())
+			equal(t, "wallet", theWallet(t), wallet{before.Balance, before.Reserved + hold})
+			invariants(t)
+			seen[name] = object{"held_micros": hold, "body": json.RawMessage(r.body)}
+		}
+		observe(t, seen)
 	})
 }

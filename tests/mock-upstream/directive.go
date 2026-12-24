@@ -110,7 +110,9 @@ type Directive struct {
 // Usage is the scripted token usage. Absent fields keep their defaults: 20
 // prompt tokens, 10 completion tokens, no cached and no reasoning tokens.
 // Except in the ignores_cap scenario, the completion count never exceeds the
-// cap of the request.
+// cap of the request. Reasoning tokens are a part of the completion tokens: a cap
+// limits them too, and a completion count that is absent is never below them. Only
+// a script that sets both counts can report more reasoning than completion tokens.
 type Usage struct {
 	Prompt     *int64 `json:"prompt,omitempty"`
 	Completion *int64 `json:"completion,omitempty"`

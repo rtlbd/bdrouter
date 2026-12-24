@@ -14,9 +14,12 @@ request is priced, how a wallet balance is reserved before a request is sent to 
 charge is settled exactly once, how the ledger records it, how customers add money, and how the platform
 proves afterwards that its books agree with what actually happened. It is a design document. Phase 1 created the
 database tables that pricing, holds, the ledger and usage need, with their constraints
-([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), and a development seed. No customer money exists, no
-payment gateway has been chosen, no provider account exists, and every price, exchange rate and amount shown is
-marked ILLUSTRATIVE.
+([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), a development seed, and the inline path: estimate,
+hold, settlement and release of non-streaming chat requests. Deferred settlement, evidence, the sweeper,
+reconciliation, payments and streaming are not built. Paragraphs marked **Phase 1** say what the code does
+today; the choices they describe await the owner's review. No customer money exists, no payment gateway has
+been chosen, no provider account exists, and every price, exchange rate and amount shown is marked
+ILLUSTRATIVE.
 
 Topics that belong to other documents are summarised in two or three sentences and linked: the component
 design and the full request lifecycle are in [ARCHITECTURE.md](./ARCHITECTURE.md), table definitions are in
@@ -133,9 +136,16 @@ of owner decisions is in [PRD.md](./PRD.md), and phase ordering is in
 
 Bifrost has its own governance features (virtual keys, budgets, rate limits) and computes a cost for every
 request. BDRouter deliberately uses neither for customer money. The reasons are facts about Bifrost that were
-established by reading its source code at release v2.9.2 ("the tag") and on its main branch. **Nothing was
-built or run**: "Verified" below always means "read in source", and each fact that billing relies on is
-covered by a contract test before implementation depends on it.
+established by reading its source code at release v2.9.2 ("the tag") and on its main branch. "Verified" below
+always means "read in source", and each fact that billing relies on is covered by a contract test before
+implementation depends on it.
+
+The tests of Phase 1 ran on 2026-12-24 against the pinned image `maximhq/bifrost:v2.9.2`, digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, with a mock in place of a provider. A
+fact that they confirmed or contradicted keeps its label and gains a note with the test (CT-xx). A test with one
+deviation counts as a fail; its disposition says what follows for the design, and is a proposal to the owner
+unless the roadmap had fixed it in advance. The results are in section 7.5 of
+[DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 Verification labels used in this document:
 
@@ -153,7 +163,7 @@ Verification labels used in this document:
 |---|---|---|---|
 | BF-32 | Budgets are caps in USD stored as 64-bit floating point, with no currency field and no BDT. Enforcement is a pre-check `usage >= limit` on usage that has already been recorded; usage is added after the response in an asynchronous routine and flushed to the database every 10 s. There is no reservation or hold and no estimate of the incoming request, so concurrent requests overshoot. The idempotency of Bifrost's own accounting is in memory with a 5-minute lifetime. Rate limits behave the same way. A crash can lose about 10 s of counters. | Verified (main; identifier present at tag) | A Bifrost budget cannot be a prepaid BDT wallet: wrong currency, floating point, no hold, overshoot under concurrency, counters that can be lost. Core therefore keeps its own wallet and reservation in PostgreSQL. Bifrost budgets and rate limits are not used for customers at all. |
 | BF-40 | Bifrost does **not** return its computed cost to the caller: there is no cost header and no cost in the `extra_fields` object of a response. A `usage.cost` field appears in a response only when the upstream provider reported one. Bifrost's computed cost (floating-point USD, from a price sheet it synchronises from the vendor's site) goes only to its logs table, its governance counters, its Prometheus metrics and its traces. | Verified (main; identifier present at tag) | Core could not use Bifrost's cost at request time even if it wanted to, and that cost is floating point computed from a vendor-maintained sheet that BDRouter does not control. Core computes cost and charge itself (P2). Bifrost's logged cost is used only as a cross-check in reconciliation level R3. |
-| BF-48 | A provider-reported `usage.cost` greater than zero overrides Bifrost's catalog pricing unless `ignore_provider_cost=true`, and the shared OpenAI-compatible handler copies `usage.cost` from any upstream. Custom providers get no catalog pricing by inheritance. | Verified (main; identifier present at tag) | Any cost figure travelling in a response is under the upstream's control. Core never reads `usage.cost` for pricing, and the deployment profile sets `ignore_provider_cost: true` on custom and OpenAI-compatible upstreams so that the evidence cross-check is not distorted either. |
+| BF-48 | A provider-reported `usage.cost` greater than zero overrides Bifrost's catalog pricing unless `ignore_provider_cost=true`, and the shared OpenAI-compatible handler copies `usage.cost` from any upstream. Custom providers get no catalog pricing by inheritance (CT-07: the log rows of the custom provider carry no cost, or 0 for a stream). | Verified (main; identifier present at tag) | Any cost figure travelling in a response is under the upstream's control. Core never reads `usage.cost` for pricing, and the deployment profile sets `ignore_provider_cost: true` on custom and OpenAI-compatible upstreams so that the evidence cross-check is not distorted either. |
 | BF-41 | Usage tokens **are** returned inline in the response, with a documented structure (section 4.1). | Verified (main; identifier present at tag) | This is what makes Core-side pricing possible: Core needs token counts from the gateway, not money figures. |
 | BF-45 | Bifrost's log rows can be read over HTTP (`GET /api/logs/{id}`, `GET /api/logs`) and contain tokens, a cost breakdown, status, retries and the fallback index. Log writes are asynchronous, batched (5 s by default) and can be dropped; rows can be re-priced in place, bulk deleted, and expire by retention. | Verified (tag) for the routes; the remaining behaviour Verified (main) | Bifrost logs are evidence, not a ledger. They can be late, missing or rewritten, so they are never the system of record. |
 | BF-61 | Outbound webhooks exist only for asynchronous-job events. There is no per-request usage webhook. | Verified (main; identifier present at tag) | Core cannot be notified of usage by Bifrost; it reads usage inline and, when needed, polls evidence. |
@@ -382,7 +392,9 @@ agrees with the wrong price. The controls are therefore placed on the change its
 3. **Fail closed.** Core refuses a request with HTTP 503 and code `pricing_unavailable` when, for the model
    being called, no valid provider price version, model price version or FX rate is in force, or when the FX
    rate in force is older than `system_settings.fx_max_age`. An FX rate therefore cannot silently stay in
-   force for ever; somebody has to renew it.
+   force for ever; somebody has to renew it. **Phase 1** refuses when a version is missing and raises an alert.
+   It does not check the age yet: `system_settings` does not exist, and no value has been chosen (Q20 in section
+   18.2).
 4. **Detection.** Reconciliation level R6 flags requests and days whose charge, at the mid rate, is below
    total provider cost (charged plus absorbed). R4 compares the same total with provider invoices.
 
@@ -401,6 +413,14 @@ Core reads token counts from the usage object that Bifrost returns inline.
 |---|---|---|
 | BF-41 | For chat and text: `usage` with `prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_tokens_details` (including `cached_read_tokens`, `cached_write_tokens`, `cached_tokens`) and `completion_tokens_details` (including `reasoning_tokens`). `prompt_tokens` is **gross**: it includes cache-read and cache-write tokens. Reasoning tokens are billed inside output. | Verified (main; identifier present at tag) |
 | BF-42 | When streaming, for OpenAI-wire providers Bifrost forces `stream_options.include_usage=true` upstream and emits one final synthetic chunk carrying `usage`. A normally completed stream whose provider sent no usage yields a final chunk with zero tokens, so `total_tokens == 0` on success means "usage unknown", not "free". | Verified (tag) for the forced usage option and the stream framing; Verified (main) for the zero-token final chunk, which contract test CT-05 exercises before anything relies on it. The converters of providers that do not use the OpenAI wire format (Anthropic, Gemini, Bedrock and others) are **Unverified** for usage handling. |
+
+Observed on the pinned image with OpenAI-wire providers, custom and built-in (CT-04 and CT-05, both pass): the
+prompt count is gross, reasoning tokens are inside the completion count, and Bifrost forces the usage option
+whatever the caller asked for. Missing usage arrives as a null `usage` in a non-streaming answer and as
+`total_tokens` 0 in the last chunk of a stream, in both cases with status 200 and a log row marked as a success.
+`cached_read_tokens` and `cached_tokens` are two names for the same tokens, as are `cached_write_tokens` and
+`cache_write_tokens`; `cached_read_tokens` is absent when it is zero. Core must read one name of each pair and
+never add them up.
 
 Because the non-OpenAI-wire converters are Unverified, a model may be listed only after a real-provider smoke
 test (CT-17) has confirmed, for that model, the usage shape on streaming and non-streaming calls, the gross
@@ -428,7 +448,10 @@ output         = completion_tokens          (reasoning tokens are already includ
 The `max(0, …)` clamp protects the arithmetic if a provider ever reports cached tokens that exceed the prompt
 count. If the clamp fires, the provider is not following the gross convention and the usage is suspect;
 recommended handling is to record it as an anomaly for reconciliation level R3 and to review the model's
-`usage_reliability`.
+`usage_reliability`. **Phase 1** charges such usage by the formula above and raises the alert `usage_anomaly`. It
+does the same when `total_tokens` differs from the sum of prompt and completion tokens, and when exactly one of the
+two counts is zero, because the provider then more likely left a count out. The charge does not change. Embeddings
+have no output, so this rule needs an exception for them before they are offered.
 
 ### 4.2 Formulas
 
@@ -450,7 +473,9 @@ charge_micros     = ceil(list_price_usd × fx_rate × 1,000,000)
 - A null `cached_read`, `cached_write` or `per_request` price means the dimension does not exist for that
   model. Recommended rule: a model with the prompt-caching capability must have both cached prices set, and
   cached tokens reported for a model without cached prices are treated as an anomaly for review rather than
-  silently priced at zero.
+  silently priced at zero. **Phase 1** leaves the tokens of a class without a price in the prompt count, so they
+  are charged at the ordinary input rate, neither free nor twice, and raises the alert `usage_anomaly` (Q11 in
+  section 18.2).
 - There is one rounding, the `ceil` in `charge_micros` (section 2.2).
 - For embeddings there is no output term.
 - A request whose computed charge is zero has a usage record but no ledger transaction.
@@ -687,6 +712,12 @@ family is opened to customers: calibrate `k_family` and the overheads against a 
 mixed and code prompts so that under-estimation is rare. An under-estimate does not lose the charge
 (section 6.7), but it can push a wallet negative.
 
+**Phase 1** computes `ceil(ascii_bytes / 3) + 2 × non_ascii_codepoints + 8 × text_parts` for every model. A message
+whose content is a string counts as one text part. Tools and images are refused, so their terms do not exist yet.
+The three numbers are starting values that nobody has measured. Text that is mostly digits, punctuation or rare
+characters may take several times more tokens than the formula gives. The snapshot keeps the three counts, so that
+the values can be calibrated from real requests (Q21 in section 18.2).
+
 For embeddings the same estimate is applied to the input strings; inputs given as token arrays are rejected,
 and the number of items and bytes per request is limited.
 
@@ -696,7 +727,7 @@ The output side of the worst case is bounded by a cap that Core computes and enf
 
 1. `effective_cap = min(customer value, provider_models.max_output_tokens, platform cap)`, where the customer
    value is `max_tokens` or `max_completion_tokens` if the customer sent one, and the platform cap is
-   `system_settings.platform_output_cap`.
+   `system_settings.platform_output_cap`. The result is never below **16** (provisional, see below).
 2. If the customer sent neither field, Core uses `provider_models.default_output_cap` (initial recommendation:
    4,096), which is set well below the model maximum so that default holds stay small.
 3. Core always sends exactly **one** token-limit field upstream, `max_completion_tokens`, carrying the
@@ -706,7 +737,13 @@ The output side of the worst case is bounded by a cap that Core computes and enf
 5. A model can be listed only when its cap has been proven to be honoured by the provider
    (`provider_models.cap_verified`, set per model by the real-provider test CT-17: a small cap produces
    `finish_reason = length` and no more completion tokens than the cap, reasoning tokens included). CT-20
-   separately proves, on the mock upstream, that the gateway forwards the cap unchanged.
+   separately tests, on the mock upstream, that the gateway forwards the cap unchanged. It does from 16 upwards.
+
+**The smallest cap is 16.** CT-20 failed for the caps 1 and 15: Bifrost sends 16 instead, for chat and for streams,
+with every compat flag off, and reports nothing. A hold computed from a smaller cap would not be an upper bound.
+Phase 1 therefore raises a smaller cap to 16 before it computes the hold, so the hold, the value sent upstream and
+the response header agree. A customer who asks for fewer tokens can be charged for up to 16. The alternative is to
+refuse a value below 16 with 400. **This is provisional; the owner decides** (Q18 in section 18.2).
 
 One Bifrost behaviour could silently defeat the cap, so it is closed off explicitly:
 
@@ -714,8 +751,17 @@ One Bifrost behaviour could silently defeat the cap, so it is closed off explici
 |---|---|---|---|
 | BF-63 | The compat plugin, which is on by default when its flags are omitted, may convert chat requests to another API shape, drop parameters that the vendor's model-parameters sheet marks unsupported (including `max_completion_tokens`) and rewrite parameter values. Drops and conversions are reported in the response metadata. | Verified (tag); behaviour not executed | The deployment profile sets every compat flag to false. In addition, if the gateway ever reports a dropped token-limit parameter or a converted request type, Core treats the attempt as a gateway fault: the hold is released, the customer is not charged, an alert fires and the route is disabled. CT-20 tests that the cap reaches the upstream unchanged. |
 
-If CT-20 fails for a provider, that provider is excluded and the guarantee of this section is restated before
-any launch.
+Observed on the pinned image (CT-20): with every flag off the plugin changes nothing. BF-63 is incomplete in two
+points. The minimum of 16 is applied outside the plugin; and for a reasoning model that Bifrost knows by name
+(observed for `o3`) it removes `temperature`, `top_p`, `logprobs` and `top_logprobs` without a report. The second point
+does not touch the cap or the hold; its treatment is in [API_SPECIFICATION.md](./API_SPECIFICATION.md). Bifrost
+does not report a dropped parameter when the provider answers with an error, so Core can detect a dropped cap only
+on a successful answer.
+
+The rule was: if CT-20 fails for a provider, that provider is excluded and the guarantee of this section is
+restated before any launch. By the source, every OpenAI-wire provider shares the converter with the minimum, so
+excluding would exclude all of them. The proposed disposition therefore restates the guarantee: the provider
+receives exactly the effective cap, which is never below 16. It awaits the owner's approval.
 
 ### 5.3 Hold formula
 
@@ -782,11 +828,15 @@ Every reservation carries two time limits, both assigned from the database clock
 | `lease_owner`, `lease_until` | Which Core process is actively handling the request, and until when that claim is valid. The owning process renews the lease while the request is live. A lapsed lease means the owner has probably died or lost the database. |
 | `expires_at` | `now() + max request duration + gateway retry budget + evidence grace`. After this instant, a hold that is still `held`, has no live lease and has no terminal evidence may be expired by the sweeper (section 6.5). |
 
+**Phase 1** sets the lease once, to 6 minutes, which covers the longest call (5 minutes) and the time to close the
+hold; it is not renewed yet. The hold expires after 20 minutes: 5 for the call, 5 for the retry budget and 10 for
+evidence. These are constants of the code until `system_settings` exists, and no job acts on them before Phase 2.
+
 The expiry is deliberately longer than anything that can legitimately keep a request alive. The timeouts are
 ordered so that the layer closest to the provider gives up first:
 
 ```
-Bifrost provider request timeout × (max_retries + 1) + backoff
+Bifrost provider request timeout × (max_retries + number of provider keys) + backoff
         <  Core max request duration (system_settings.max_request_duration)
         <  reservation expiry
 
@@ -798,13 +848,25 @@ Bifrost stream idle timeout  <  Core stream idle timeout
 | BF-65 | Defaults: provider request timeout 300 s, stream idle timeout 120 s, `max_retries` 0. The request timeout does not bound a stream's total duration. | Verified (tag) |
 | BF-46 (timeouts) | When Bifrost itself ends a stream at its deadline (504 `request_timed_out`) or idle timeout, the caller is still connected and the error carries `billed_usage` inline. Unary (non-streaming) cancels and timeouts record no usage. | Verified (tag) |
 
-With this ordering Bifrost times out first. When it ends a stream, the 504 carries `billed_usage` inline and
-Core captures it (flagged if the gateway marks it estimated). When it times out a non-streaming request, no
-usage is recorded: the hold is released and any provider cost is absorbed and visible only in R4. Core's own
-timeouts are backstops. If Core's timer fired first, Bifrost would see a client disconnect instead, and the
-usage would be available only as weaker evidence. The explicit timeout values are part of the Bifrost
-deployment profile in [ARCHITECTURE.md](./ARCHITECTURE.md); CT-09 and CT-26 test the behaviour (streams: 504
-with inline billed usage; non-stream: nothing recorded). Because Bifrost's request timeout
+Observed on the pinned image (CT-09, CT-12 and CT-26, each a fail with dispositions):
+
+- **Order.** Bifrost's timers fired in time, 120 s per call and 60 s without data, before Core's 300 s.
+- **Idle timeout of a stream.** The error event does carry `billed_usage`, but it has no status 504 and no error
+  type. Proposed: Core reads `billed_usage` from every error event and does not depend on the status.
+- **Request timeout of a stream.** It ends a stream only while the provider has sent no response headers. The
+  answer is a 504 without usage, and nothing was delivered. When headers came but no chunk, the answer is a 500
+  without type and usage. In both cases the hold is released.
+- **Number of calls.** After a refused key Bifrost tries another one in addition to `max_retries`, so a provider
+  with n keys can be called `max_retries` + n times (3 calls were seen with 2 keys and one retry). The formula above
+  uses that number. With 120 s per call and one retry, one key stays below 300 s and two keys do not. Proposed:
+  one key per provider at first.
+
+With this ordering Bifrost times out first. When its idle timer ends a stream, the error event carries
+`billed_usage` inline and Core captures it (flagged if the gateway marks it estimated). When it times out a
+non-streaming request, no usage is recorded: the hold is released and any provider cost is absorbed and visible
+only in R4. Core's own timeouts are backstops. If Core's timer fired first, Bifrost would see a client disconnect
+instead, and the usage would be available only as weaker evidence. The explicit timeout values are part of the
+Bifrost deployment profile in [ARCHITECTURE.md](./ARCHITECTURE.md). Because Bifrost's request timeout
 does not bound the total duration of a stream, a stream that keeps producing output is bounded by the output
 cap and, as a backstop, by Core's maximum request duration.
 
@@ -1013,12 +1075,24 @@ gets there first or whether two of them try at once.
 
 | Layer | Runs in | Handles | `closed_by` |
 |---|---|---|---|
-| 1. Inline settle | The `bdrouter edge` process that served the request | The normal case: usage arrived inline, or the outcome is terminal with nothing to charge. A bounded in-process retry covers short PostgreSQL interruptions. | `inline` |
+| 1. Inline settle | The `bdrouter edge` process that served the request | The normal case: usage arrived inline, or the outcome is terminal with nothing to charge. A bounded in-process retry covers short PostgreSQL interruptions (see below). | `inline` |
 | 2. Deferred settlement worker | `bdrouter worker` | Requests explicitly parked in `settling` because usage was not available inline: success with zero or absent usage, a cancelled stream on an opted-in model, a Core backstop timeout. It also handles holds that are still `held` after their lease has lapsed (Core crashed mid-request, or PostgreSQL was unavailable at settlement for longer than the in-process retry): it fetches evidence by `attempt_id`, then captures or releases. | `worker` |
 | 3. Sweeper | `bdrouter worker` | Holds past `expires_at` with no live lease and no terminal evidence: expires them and opens a reconciliation item. The only layer that may expire a hold. | `sweeper` |
 
 A late capture (chargeable evidence, section 7.1, that arrives after the sweeper expired a hold) is performed
 by the worker and is the only transition out of `expired`.
+
+**Phase 1 has only layer 1.** Every close is `inline`. A parked request keeps its hold until the worker and the
+sweeper of Phase 2 exist, and so does a request whose process died. No outbox event is written, because the table
+does not exist yet.
+
+**In-process retry (Phase 1).** Settle, release and park are repeated when the database refuses or drops the
+connection, times out, or reports a temporary error. The first pause is 250 ms, each further one is twice as long,
+and the last try starts at most 10 s after the first. This bridges a refusal of about 7.75 s. One try may take
+5 s, so a request can wait about 15 s in the worst case. The retry is safe because of the gate: when the answer to
+a commit was lost and the next try finds the hold closed by it, the first try had succeeded. An answer from the
+model is sent after its settlement. If the settlement fails in the end, the customer still gets the answer, the
+hold stays, and an alert is raised.
 
 **Deferred settlement.** The transaction that parks a request sets status `settling` and `settle_after`. The
 worker claims due rows with `FOR UPDATE SKIP LOCKED`, so several worker instances never process the same
@@ -1045,6 +1119,17 @@ by querying PostgreSQL.
 | BF-44 | The `x-request-id` supplied by the caller becomes Bifrost's request id and the primary key of its log row. Duplicate ids are silently dropped. | Verified (tag) |
 | BF-45 | The `token_usage` JSON of a log row is the complete usage record; the denormalised token columns are lossy. Log writes are asynchronous, batched (5 s by default) and can be dropped. | Verified (tag) for the routes; the remaining behaviour Verified (main) |
 | BF-67 | A log row is written only after the request completes. "No row" can mean not finished, dropped, or never arrived. A row in status `processing` is not evidence. A counter of dropped log rows is available at `GET /api/logs/dropped`. | Verified (tag) for the routes; field contents read on main |
+
+Observed on the pinned image:
+
+- **BF-45, BF-67** (CT-07, CT-13 and CT-25): all 60 rows of the test were readable within 10 s of the answer, the
+  slowest after about 5 s. An unknown id, and a request that still runs, give 404. When the process is killed, the
+  rows of the last seconds are lost; an orderly stop loses none. The counter of dropped rows starts at zero again
+  after a restart, so a reader must keep the previous value.
+- **BF-44** (CT-10, a fail with a disposition fixed in advance): a duplicate is not always dropped. When a request
+  ends after the row of another request with the same id was written, its token counts replace those of the
+  finished row. Uniqueness therefore rests on Core alone: **an `attempt_id` is never used twice**, not even for a
+  new try after an error whose outcome is unknown.
 
 Because Core generates a fresh `attempt_id` for every upstream call and sends it as `x-request-id`, the
 evidence row of a request can be fetched by key, and a customer can never collide with or overwrite it.
@@ -1081,6 +1166,15 @@ section 4.4):
 A charge based on an **estimated** usage source is treated differently: it is capped by the hold and can
 never create an overage (section 7.1).
 
+**Absurd usage.** Reported counts are text from a provider, and rule 1 charges whatever they say. Phase 1 refuses
+only counts that no request can have: a negative one, or one above 2,147,483,647. It charges nothing for them and
+parks the request (section 7.1). Everything below that limit is captured in full, also when the output is far above
+the cap that Core sent; Core then raises the alert `output_above_cap` and, when the hold is exceeded, `overage`. One
+wrong count can therefore take a wallet deep below zero: 2,147,483,647 output tokens at the ILLUSTRATIVE price and
+rate of section 4.3 come to about 2.68 million BDT. Proposed: output above the cap is not captured but parked for
+review, because a provider that honours the cap cannot report it. That changes rule 1, so **the owner decides**
+(Q19 in section 18.2).
+
 ### 6.8 How every dispatched request ends
 
 Every dispatched request ends in exactly one of: capture, release, or deferred settlement (which itself ends
@@ -1096,9 +1190,13 @@ the money view.
 | Provider error with no usage | Release | Inline |
 | Gateway policy refusal (a Bifrost guard tripped or is misconfigured) | Release; alert | Inline |
 | Gateway reports a dropped cap parameter or a converted request type | Release; alert; route disabled | Inline |
-| Bifrost-ended deadline or idle timeout on a stream (504 with inline billed usage) | Capture that usage (flagged if the gateway marks it estimated) | Inline |
+| Stream ended by Bifrost's idle timeout (error event with inline billed usage; no status, CT-09) | Capture that usage (flagged if the gateway marks it estimated) | Inline |
+| Stream ended by Bifrost's request timeout, or silent before its first chunk (504 or 500 without usage, CT-09) | Release; nothing was delivered; provider cost, if any, absorbed and visible only in R4 | Inline |
 | Bifrost-side timeout on a non-streaming request (no usage recorded) | Release; provider cost, if any, absorbed and visible only in R4 | Inline |
 | Success with zero or absent usage | Park in `settling`; evidence, then Core estimate (flagged); model alerted for delisting | Deferred |
+| Success with an impossible count (negative, or above 2,147,483,647) | Park in `settling`; alert. How it is settled after that is open (Q22) | Deferred |
+| Success with an output above the cap | Capture in full; alert (section 6.7; Q19) | Inline |
+| The gateway's answer was lost or unreadable after dispatch | Park in `settling` with cause `gateway_connection_lost`; the customer gets 502. Proposed: settled like a Core backstop timeout | Deferred |
 | Customer disconnect, drain | Core keeps reading; capture exact usage; outcome `client_cancelled` | Inline |
 | Customer disconnect, cancel (opted-in models only) | Shrink the hold, park in `settling`; capture from evidence or estimate, never above the shrunken hold | Deferred |
 | Core backstop timeout | Park in `settling`; capture only from provider-reported usage found in gateway evidence (`gateway_reported`); evidence that carries only an estimate, or no evidence → release with a reconciliation item (cost absorbed) | Deferred |
@@ -1113,6 +1211,9 @@ Before Core itself closes an upstream connection (cancel policy, backstop timeou
 `inference_requests.termination_cause` durably. Gateway evidence alone cannot tell who ended a call: a Core
 crash, a network drop and a customer cancel all look the same in Bifrost's log. The recorded cause is what
 lets the worker apply the right charging rule later.
+
+**Phase 1** implements the inline rows for non-streaming requests. "Deferred" stops at the parked request: the hold
+stays, and nothing releases it yet (section 6.5).
 
 ---
 
@@ -1173,15 +1274,34 @@ inline from its inline `billed_usage`; when the gateway marks that usage estimat
 `total_tokens` is zero or whose usage object is absent. Such a response is never settled as "free". It goes to
 deferred settlement, and the model is flagged for delisting, because a model that does not report usage
 reliably must not be listed (`provider_models.usage_reliability`; contract test CT-05 and, per launch model,
-CT-17). If CT-05 shows that a provider yields zero usage, that provider's models are not listable.
+CT-17). If CT-05 shows that a provider yields zero usage, that provider's models are not listable. CT-05 passed:
+usage that the provider reports arrives, and missing usage can be recognised.
+
+**Phase 1** settles inline only from usage that the provider reported. It parks a successful request, keeps the hold
+and raises an alert in three cases:
+
+| Reported usage | Alert |
+|---|---|
+| Absent, `total_tokens` zero, or prompt and completion count both zero | `usage_unknown` |
+| Marked as estimated by the gateway | `usage_unknown` |
+| A count that is negative or above 2,147,483,647 | `usage_invalid` |
+
+The customer gets the answer without a `usage` object. Core does not check `usage_reliability` when it chooses a
+route yet.
 
 ### 7.2 What Bifrost does when a caller disconnects
 
 | Fact | What Bifrost does | Label |
 |---|---|---|
-| BF-46 | Bifrost detects a client disconnect and by default cancels the upstream call, then records a 499 `request_cancelled` error whose `billed_usage` holds the provider-reported usage topped up by a local tokenizer estimate (flagged as an estimate). A disconnected caller can only see this through the logs. The estimate needs the logging plugin, covers chat, text and responses streams only, and counts the first choice only. It is skipped when the vendor's sheet marks the model's cancel billing as none and when no chunk had been received; it uses OpenAI tokenizers unless others are configured. A cancelled-stream evidence row may therefore carry no tokens. Unary cancels and timeouts, and streams that the provider itself failed, record no usage. | Verified (tag) for the cancel and timeout path, the estimator and the per-provider disconnect setting. Whether the estimate still works when content logging is disabled is **not confirmed** (contract test CT-22). |
+| BF-46 | Bifrost detects a client disconnect and by default cancels the upstream call, then records a 499 `request_cancelled` error whose `billed_usage` holds the provider-reported usage topped up by a local tokenizer estimate (flagged as an estimate). A disconnected caller can only see this through the logs. The estimate needs the logging plugin, covers chat, text and responses streams only, and counts the first choice only. It is skipped when the vendor's sheet marks the model's cancel billing as none and when no chunk had been received; it uses OpenAI tokenizers unless others are configured. A cancelled-stream evidence row may therefore carry no tokens. Unary cancels and timeouts, and streams that the provider itself failed, record no usage. | Verified (tag) for the cancel and timeout path, the estimator and the per-provider disconnect setting. The estimate also works when content logging is disabled (observed: CT-08 and CT-22). |
 | BF-42 | For OpenAI-wire streams the usage arrives only in one final chunk after the content. | Verified (tag) |
 | BF-43 | Errors on streams that Bifrost ended carry `billed_usage` in `extra_fields` when the placement of extra fields is the response body; with header placement `billed_usage` is dropped. | Verified (tag) |
+
+Observed on the pinned image: CT-08 and CT-19 pass. The upstream call was cancelled within 2 s and the row was
+readable within 10 s. In streams that were cut off in mid-answer, the flagged estimate was 1 to 22 tokens above the
+output that had been delivered. Usage that the provider had already reported is kept exactly. A disconnect before
+the first chunk, or during a non-streaming call, leaves a cancelled row without tokens, while a drained request
+gives exact usage.
 
 Three consequences drive the policy:
 
@@ -1194,8 +1314,9 @@ Three consequences drive the policy:
   disconnect just before the usage chunk.
 
 BDRouter disables content logging in Bifrost and stores no prompt or response content (ADR-25, no content is
-persisted). Whether Bifrost's cancel estimate works at all in that configuration is exactly what CT-22 must
-establish.
+persisted). Bifrost's cancel estimate works in that configuration (CT-22). The same test failed on another
+point: Bifrost still stores the text of a provider's error and the names of called functions, which is a privacy
+question for the owner ([SECURITY.md](./SECURITY.md)), not a billing one.
 
 ### 7.3 Disconnect policy (ADR-16): drain by default
 
@@ -1220,7 +1341,8 @@ such as editor completions or a "stop" button: without it, each cancelled stream
 worst-case hold until evidence arrives, and the customer would see 402 with money in the wallet.
 
 If the contract tests for cancel evidence (CT-08, CT-19, CT-22) fail, `cancel` is never enabled and the
-platform runs drain only.
+platform runs drain only. Their checks of cancel evidence passed, so the option stays open; it still needs OD-02
+and a verified provider. Phase 1 drains every request.
 
 ### 7.4 The trade-off the owner must decide (OD-02)
 
@@ -1270,7 +1392,9 @@ Notes on individual rows:
 - **Retry inside Bifrost.** Bifrost retries a failed upstream call on the same provider, possibly with another
   platform key, and one customer request can therefore cause several upstream calls (BF-47; the default of
   zero retries is Verified (tag), the remaining retry behaviour Verified (main)). BDRouter's deployment sets a
-  small retry count (1 recommended). The customer is charged once, for the attempt that served the response.
+  small retry count (1 recommended). A provider with n keys can be called `max_retries` + n times (CT-12). The
+  customer is charged once, for the attempt that served the response; CT-12 observed that Bifrost reports the
+  usage of that attempt only.
   The retry detail exists only in Bifrost's logs, so any provider cost of the failed attempts is visible only
   through evidence (R3) and provider invoices (R4).
 - **Stream truncated by the provider.** The customer received a partial answer through no fault of their own.
@@ -1281,9 +1405,9 @@ Notes on individual rows:
   estimate-only evidence or none, the hold is released or expired, the cost is absorbed and a reconciliation
   item is opened.
 - **Bifrost timeouts.** Bifrost attaches `billed_usage` only from usage accumulated on a stream (BF-46,
-  Verified (tag)). A stream that Bifrost ends on its deadline or idle timeout therefore returns 504 with
-  inline `billed_usage`, which is charged; a non-streaming request that Bifrost times out records no usage
-  and is not charged.
+  Verified (tag)). A stream that Bifrost ends on its idle timeout carries inline `billed_usage` in its error event,
+  which is charged. A stream that it ends before any output, and a non-streaming request that it times out, carry
+  no usage and are not charged (CT-09; section 5.5).
 - **Customer retries.** v1 does not de-duplicate retries of inference calls. If a customer's client retries a
   request that in fact succeeded, both requests are charged. This is documented to customers; an inference
   `Idempotency-Key` is planned later.
@@ -1304,7 +1428,9 @@ All balance-changing events are recorded in an append-only, double-entry ledger.
 - A **ledger entry** (`ledger_entries`) is one line of a transaction: an account, a direction (`debit` or
   `credit`) and a positive amount in micros with its currency.
 - **Invariant I1:** within one transaction and currency, the sum of debits equals the sum of credits. The
-  database checks this at commit with a deferred constraint trigger.
+  database checks this at commit with a deferred constraint trigger. It also refuses an entry for a ledger
+  transaction that another database transaction wrote, so a posted transaction is complete (migration
+  `0006_ledger_and_price_guards.sql`).
 - Each **account** (`ledger_accounts`) has a `kind` and a normal side. Per-wallet and per-payment-provider
   accounts are distinguished by `wallet_id` or `ref`; the combination `(kind, wallet_id, ref, currency)` is
   unique, with null values treated as equal (`UNIQUE NULLS NOT DISTINCT`), so a racing code path cannot
@@ -1479,7 +1605,8 @@ from a gateway dispute, are authorised.
 
 - The runtime database role (`bdrouter_app`) has no `UPDATE` or `DELETE` privilege on `ledger_transactions`
   and `ledger_entries`, and a trigger blocks such statements as a second barrier. The trigger also blocks
-  `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`).
+  `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`). Migration `0006`
+  protects `ledger_accounts` in the same way.
 - `ledger_transactions.idempotency_key` is unique, so replaying an operation cannot post twice.
 - A mistake is never edited away. It is corrected by a new `reversal` or `adjustment` transaction that
   references what it corrects, so the history of what was believed at each moment stays intact.
@@ -1596,7 +1723,9 @@ closed with a `writeoff` against `bad_debt_expense`, approved under kind `wallet
 A wallet in status `frozen` admits no new holds and no refunds. A request against a frozen or closed wallet
 is refused before a hold is placed with 403 `wallet_inactive` (section 5.6). Requests that are already in
 flight still settle: settlement never depends on the wallet status, otherwise a freeze would turn valid
-charges into lost ones. A wallet is frozen when a chargeback arrives and can be frozen by staff during a
+charges into lost ones. The runtime role cannot change `wallets.status` yet; the migration that brings the freeze
+function grants it ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 4.6). A wallet is frozen when a chargeback
+arrives and can be frozen by staff during a
 payment dispute or a fraud investigation; unfreezing is a staff action recorded in the audit log. Suspending
 an organization for abuse is a separate control on the organization itself ([SECURITY.md](./SECURITY.md)).
 
@@ -1979,6 +2108,10 @@ exit criterion of the money-core phase in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT
 | T15 | Clock skew | An application host clock that is wrong by minutes changes no expiry and no price selection. |
 | T16 | Hot-wallet load | Latency and throughput of reserve and settle for one wallet at the target concurrency. |
 
+Phase 1 has tests for the inline part only: T1 without the wallet states at authentication, T3, the arithmetic of
+T14 with the canonical example as a fixed vector, and the in-process retry of T11, including a lost commit answer.
+Everything that needs the worker, the sweeper, refunds, top-ups or Valkey is open.
+
 ---
 
 ## 14. Reconciliation
@@ -1990,7 +2123,7 @@ should agree and turns every disagreement into a tracked item.
 
 | # | Invariant | Enforced by | Verified by |
 |---|---|---|---|
-| I1 | Per ledger transaction and currency, the sum of debits equals the sum of credits | Deferred constraint trigger | R1 |
+| I1 | Per ledger transaction and currency, the sum of debits equals the sum of credits | Deferred constraint trigger; entries only together with their header | R1 |
 | I2 | `wallets.balance_micros` equals the net of all ledger entries on the wallet's `customer_wallet` account | Same-transaction update | R1: incrementally from balance-after values and checkpoints, fully in the daily job |
 | I3 | `wallets.reserved_micros` equals the sum of `amount_micros` of the wallet's `held` reservations | Same-transaction update behind the reservation gate | R1 |
 | I4 | Every request in status `settled` has exactly one usage record; a `released` request has none, or a zero-charge one | Settle transaction; primary key | R2 |
@@ -1998,7 +2131,7 @@ should agree and turns every disagreement into a tracked item.
 | I6 | Every payment intent that is verified and `succeeded` has exactly one `topup` ledger transaction, and every `topup` references exactly one such intent | Credit transaction; ledger key | R5 (see the note in section 14.2) |
 | I7 | Every usage record with a charge greater than zero has exactly one `usage_capture` ledger transaction of the same amount, and vice versa | Settle transaction; ledger key | R1 |
 | I8 | `non_refundable_micros` is never negative; refunds never exceed the refundable balance | Check constraint; conditional update | R1 (recommended) |
-| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved approval request. Customer-claim top-ups are covered by I6. | Posting code; approval reference | R1 |
+| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved approval request. Customer-claim top-ups are covered by I6. | Posting code; approval reference; a constraint trigger that checks at commit that a named approval is approved and of the right kind | R1 |
 
 ### 14.2 Reconciliation levels
 
@@ -2039,7 +2172,7 @@ daily review, until R5 automates it.
 |---|---|
 | R3 is not independent of Core's own usage: the inline usage and the log row come from the same Bifrost parse of the same provider response. | R3 catches lost, duplicated or mis-attributed requests and transport errors. It cannot catch a systematic mis-normalisation of a provider's token counts. Only R4 can. |
 | Bifrost's logged cost is computed from the vendor's price sheet, not from BDRouter's price book. | It is a plausibility cross-check with a tolerance, never an authority. A difference prompts a look at Core's provider price version. |
-| Gateway evidence is lossy: log writes are asynchronous and droppable, and rows expire by retention (BF-45 and BF-67; labels in section 6.6). | Missing evidence is recorded as unverified. The dropped-log counter bounds how much is missing per window. R3 windows must run within the configured log retention. |
+| Gateway evidence is lossy: log writes are asynchronous and droppable, and rows expire by retention (BF-45 and BF-67; labels in section 6.6). | Missing evidence is recorded as unverified. The dropped-log counter bounds how much is missing per window, except across a restart: it then starts at zero, and rows lost by a killed process are not counted (CT-13, CT-25). A window that contains a restart is therefore `evidence_incomplete` too (proposed). R3 windows must run within the configured log retention. |
 | Retries inside Bifrost are visible only in its logs (BF-47; the default of zero retries is Verified (tag), the remaining retry behaviour Verified (main)). | The provider cost of failed attempts appears in R3 as extra evidence and in R4 as a difference, not on the customer's usage record. |
 | R1, R2 and R6 compare Core with itself. | They prove internal consistency, not that the inputs (prices, FX, token counts) were right. That is why price and FX changes are controlled at the source (section 3.6). |
 
@@ -2084,7 +2217,7 @@ estimates from evidence, to have been incurred for a request that was not charge
 | Failed attempts retried inside Bifrost | The customer pays for the serving attempt only | Not known per request at settlement time; visible in R3 evidence and in R4 |
 | Hold expired with no evidence | Nobody knows what the provider billed | Reconciliation item; R4 |
 | Estimated charge below the provider's real bill (cancel policy) | Estimate blind spots | R4 |
-| Probes, canaries and drift checks | Platform-initiated calls through the gateway with no customer, and therefore no request row and no usage record. Where such a call reaches a real provider, its cost is a platform expense. | Each call carries the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (BF-55, Verified (main; identifier present at tag); presence in the log row to be confirmed by CT-22). R3b excludes these rows; their evidence is summed per provider as platform expense, included in the spend-rate alarm (section 15.4) and expected in R4 |
+| Probes, canaries and drift checks | Platform-initiated calls through the gateway with no customer, and therefore no request row and no usage record. Where such a call reaches a real provider, its cost is a platform expense. | Each call carries the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (BF-55, Verified (main; identifier present at tag); its presence in the log row was observed by CT-22). The canary of Phase 1 never reaches a provider and costs nothing (Q15). R3b excludes these rows; their evidence is summed per provider as platform expense, included in the spend-rate alarm (section 15.4) and expected in R4 |
 
 The two cost columns of a usage record are disjoint. `provider_cost_usd` is the provider cost of the usage
 that was charged to the customer; `absorbed_cost_usd` is provider cost known or evidenced for the request and
@@ -2188,11 +2321,11 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 |---|---|---|---|---|
 | F1 | **Double spend on reservation**: concurrent requests admitted against the same money | Single conditional `UPDATE` as the only admission gate; no read-then-write; not dependent on Valkey | R1 (I3); admission race test T1 | Low. Limited to a defect in that one statement, which is covered by tests. |
 | F2 | **Double settlement**: a request charged twice, or released and then charged with a double decrement of the reserved amount | Reservation compare-and-set as the single gate; `usage_records` primary key; ledger key `usage:<request_id>` | R1 (I7); property test T2 | Low. Three independent barriers. |
-| F3 | **Lost settlement**: a dispatched request is never closed (crash, database outage) | Lease, deferred worker, sweeper; outbox inside the transaction | R2 (I4, I5) | Low. A hold may stay in place until expiry, which temporarily reduces the customer's available balance. |
+| F3 | **Lost settlement**: a dispatched request is never closed (crash, database outage) | Lease, deferred worker, sweeper; outbox inside the transaction | R2 (I4, I5) | Low. A hold may stay in place until expiry, which temporarily reduces the customer's available balance. Until Phase 2 builds the worker and the sweeper, such a hold stays for good, so no customer may use the platform before then. |
 | F4 | **Unbilled dispatch**: the provider billed, Core charged nothing (expiry without evidence, release on a fault) | Evidence lookup before release or expiry; late capture; drain policy | R3 and R3b items; R4 | Medium until R4 exists. Bounded by rate and concurrency limits and by the output cap. |
-| F5 | **Estimator shortfall**: real input tokens exceed the estimate, the charge exceeds the hold, the balance goes negative | Upper-bound estimate; worst-case rates; safety margin; block while available ≤ 0 | `overage_micros` metric and alert | Medium for Bangla and mixed-script prompts until the estimator is calibrated per model family. Loss per request is bounded by the context window. |
-| F6 | **Missing or zero usage**: a successful response without usage is treated as free | `usage_reliability` gate before listing; "usage unknown" predicate; deferred settlement; flagged estimate | R3; delisting alert | Low to medium. Depends on per-provider verification (CT-05, CT-17). |
-| F7 | **Output cap not honoured**: the provider generates beyond the cap and the hold is exceeded | `cap_verified` before listing; all compat flags off; gateway fault if a cap parameter is reported dropped; CT-20 | R6; overage metric | Low for verified models. Converters for providers outside the OpenAI wire format are unverified until CT-17 runs for each. |
+| F5 | **Estimator shortfall**: real input tokens exceed the estimate, the charge exceeds the hold, the balance goes negative | Upper-bound estimate; worst-case rates; safety margin; block while available ≤ 0 | `overage_micros` metric and alert | Medium for Bangla and mixed-script prompts, and for prompts of digits, punctuation or rare characters, until the estimator is calibrated per model family (Q21). Loss per request is bounded by the context window. |
+| F6 | **Missing or zero usage**: a successful response without usage is treated as free | `usage_reliability` gate before listing; "usage unknown" predicate; deferred settlement; flagged estimate | R3; delisting alert | Low to medium. CT-05 passed with the mock; what remains depends on per-provider verification (CT-17). |
+| F7 | **Output cap not honoured**: the provider generates beyond the cap and the hold is exceeded | `cap_verified` before listing; all compat flags off; gateway fault if a cap parameter is reported dropped; never a cap below 16, which the gateway would raise without a report (CT-20, provisional, Q18) | R6; overage metric; alert `output_above_cap` | Low for verified models. Converters for providers outside the OpenAI wire format are unverified until CT-17 runs for each. |
 | F8 | **Disconnect abuse**: a customer disconnects to avoid the charge while the provider still bills | Drain by default; non-streaming and pre-first-chunk always drained; cancel only per verified model, with estimates capped and flagged | Absorbed-cost trend; ratio of cancelled requests per organization (recommended metric) | Low under drain. Under cancel: the difference between estimate and provider bill. |
 | F9 | **Forged or replayed payment callback** (later) | Status only from server-side `Query`; events stored and de-duplicated; browser return never credits | R5 | Low once implemented. Depends on the capabilities of the gateway chosen, which are not yet evaluated. |
 | F10 | **Manual top-up fraud**: a false claim, or one bank or MFS transaction claimed twice or by another organization | Unique transaction reference; staff verification against the statement; rate-limited claims | Daily review; I6; matching `gateway_clearing` (`manual`) to the bank statement | Medium. Rests on the diligence of the reviewer; a statement can be misread. |
@@ -2204,16 +2337,18 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 | F16 | **Billing dimension not in the price book** (tiers, modalities, tools, service tiers) | Five fixed dimensions; request allow-list; models whose bill cannot be reproduced are not listed | R4 | Low to medium. A provider can introduce a new dimension for an already listed model. |
 | F17 | **Refund or chargeback abuse**: goodwill credit turned into cash; refund racing usage; refund followed by a chargeback | Refundable rule; non-refundable balance consumed first; one cap per intent shared by refunds and chargebacks; wallet freeze | R5; negative-balance report | Low for refunds. Chargebacks are unknown until a gateway is evaluated. |
 | F18 | **Negative balance not recovered** | Block new requests; alert; freeze on chargeback | Daily negative-balance report | Low per account (bounded by one request's overage or one payment). Higher if many accounts are created to exploit it; no free credit in v1 limits that. |
-| F19 | **Retries inside Bifrost billed upstream** | `max_retries` kept at 1; absorbed cost recorded where known | R3; R4 | Low. Bounded by the configured retry count and the number of platform keys Bifrost may rotate through. |
+| F19 | **Retries inside Bifrost billed upstream** | `max_retries` kept at 1; absorbed cost recorded where known | R3; R4 | Low. Bounded by the configured retry count plus the number of platform keys Bifrost may rotate through (CT-12). |
 | F20 | **Evidence loss**: Bifrost drops or expires log rows | Inline usage is the primary source; evidence is only the fallback | Dropped-log counter; windows marked `evidence_incomplete` | Medium for the deferred paths: zero usage and cancel fall back to flagged estimates; a Core crash or backstop timeout falls back to release or expiry with the cost absorbed and a reconciliation item. |
 | F21 | **Upstream-controlled cost figures** (`usage.cost`) influence the charge | Core never reads cost from a response; `ignore_provider_cost: true` for custom upstreams | R3 cross-check | Negligible for the charge. |
-| F22 | **Vendor price or parameter sheet changes gateway behaviour** (the content of Bifrost's vendor-synchronised sheets drives its parameter handling and cancel billing: BF-72, Verified (main; identifier present at tag)) | Sheets pinned to BDRouter-held copies; updates gated by contract tests | Contract tests; R3 | Low once pinned. Pinning is pending contract test CT-01. |
+| F22 | **Vendor price or parameter sheet changes gateway behaviour** (the content of Bifrost's vendor-synchronised sheets drives its parameter handling and cancel billing: BF-72, Verified (main; identifier present at tag)) | Sheets pinned to BDRouter-held copies; updates gated by contract tests | Contract tests; R3 | Low. Pinning works (CT-01, pass). An address that somebody changes through the gateway's management API survives a restart (CT-21), so the drift check must compare it. |
 | F23 | **Cache loss or corruption (Valkey)** affects money | Valkey holds no amounts and takes no money decisions | Test T12 | Negligible for money. Rate limiting degrades to a conservative in-process limiter. |
 | F24 | **Clock skew** expires holds early or selects the wrong price version | Database clock for every deadline and effective date | Test T15 | Negligible. |
 | F25 | **Customer retries charged twice** (no inference idempotency in v1) | Documented to customers; Core never retries a dispatched request on its own | Support cases | Accepted in v1. Removed when inference `Idempotency-Key` is built. |
 | F26 | **Hot-wallet contention** slows or fails settlement for a busy organization | Short transactions; one wallet update per settlement; lowered fill factor | Load test T16; settlement latency metric | Unknown until measured. Scale path documented, not built. |
 | F27 | **Traffic reaches the gateway without Core** (leaked gateway credential): provider cost with no customer | Gateway never exposed; credentials restricted ([SECURITY.md](./SECURITY.md)) | R3b; provider spend-rate alarm | Low. |
 | F28 | **Tax treatment decided late** | Tax fields and account present from the start | — | Open (OD-05). Tax at consumption would need a schema change. |
+| F29 | **Absurd usage**: a provider reports a count that is possible but wrong by orders of magnitude, and the wallet is charged for it | Impossible counts are never charged; new requests are blocked while available ≤ 0. Proposed: output above the cap is parked instead of charged (Q19) | Alerts `output_above_cap` and `overage`; R4 | Medium until Q19 is decided. The charge can be corrected by an approved `adjustment`, but the customer is blocked until then. |
+| F30 | **One bad answer stops the gateway**: a non-streamed answer with a negative token count ends the Bifrost process (CT-13), and every request in flight loses its answer while its provider may bill it | Core keeps the holds of requests whose outcome is unknown; the gateway is restarted. Proposed: switch off the plugin that fails ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3) | Alert when the process ends; R3, R4 | Medium until the plugin is off: the cost of the interrupted requests is absorbed when no evidence was written. |
 
 ---
 
@@ -2242,19 +2377,25 @@ the recommendation and what depends on the decision.
 
 ### 18.2 Open design points
 
-These are not owner decisions. They are details this document deliberately leaves open, or settles only as a
-recommendation, and that must be fixed in the schema or the API specification before implementation. Points
+Except where a row says "owner", these are not owner decisions. They are details this document deliberately
+leaves open, or settles only as a recommendation, and that must be fixed in the schema or the API specification
+before implementation. Points
 Q1 to Q6, Q9, Q10, Q12, Q14 and Q15 have been settled and are listed in section 18.3; the numbers are kept so
 that references to them stay valid.
 
 | # | Open point | Recommendation |
 |---|---|---|
-| Q7 | The exact set of values for `termination_cause` | Must distinguish at least customer disconnect, Core backstop timeout, lost gateway connection and Core shutdown, because the charging rule differs. |
+| Q7 | The exact set of values for `termination_cause` | Must distinguish at least customer disconnect, Core backstop timeout, lost gateway connection and Core shutdown, because the charging rule differs. Phase 1 writes two provisional values, `core_backstop_timeout` and `gateway_connection_lost`. It clears the value when the request is closed inline after all. |
 | Q8 | Ledger idempotency key formats other than `usage:<request_id>` and `topup:<intent_id>` | Fix one format per ledger type in the schema document. Still open: the development seed writes `goodwill_credit:<approval_request_id>`, which does not fix the format. |
-| Q11 | Handling of cached tokens reported for a model that has no cached prices, and of the uncached-input clamp firing | Record as a usage anomaly for R3; review the model's listing. |
+| Q11 | Handling of cached tokens reported for a model that has no cached prices, and of the uncached-input clamp firing | Record as a usage anomaly for R3; review the model's listing. Phase 1 raises an alert and charges cached tokens without a price as ordinary input (sections 4.1 and 4.2). To confirm: that this price is right for the customer, and whether such a model must be taken off the list at once. |
 | Q13 | Frequencies of R2 and R3, and tolerances for R3, R4 and R6 | Set when volume data exists; R3 windows must stay within Bifrost's log retention. |
 | Q16 | How a manual refund payout made before a gateway exists (`refund_payout`), and a system-caused `reversal` after a failed payout or a `chargeback` recorded by the system from a gateway dispute, are authorised | `payout` and `refund_payout` are bookkeeping of the gateway phase (R5) and their approval path is decided then. For the time before a gateway exists, recommended: finance staff record the payout against the approved refund with the bank or MFS reference of the outgoing transfer, and it appears in the daily review list. Invariant I9 lists `reversal` and `chargeback`, so such a system posting must either reference an approval or be excluded from I9 explicitly. Fix both before refunds are built. |
 | Q17 | Whether a change of the guard-rail percentage or of `single_operator_daily_cap_micros` must itself go through approval, so that a single operator cannot widen a limit and then approve their own request (section 11.2) | v1: every change of these two settings is audited, shown in the daily review list and raises an alert. The stronger control is tied to OD-17 and is tracked in [SECURITY.md](./SECURITY.md) section 20.2. |
+| Q18 | **Owner:** what happens to an output cap below 16, which the gateway raises to 16 without a report (CT-20, section 5.2) | Raise it to 16 and show the effective cap in the response header, as Phase 1 does. The alternative, 400 for a value below 16, is stricter but refuses clients that send a very small value, for example as a test call. The same question is P1-01 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3. |
+| Q19 | **Owner:** whether reported usage that contradicts the request is charged, in particular an output above the cap (section 6.7) | Do not capture it; park the request and raise an alert, so that staff decide. Phase 1 captures it in full. Relates to OD-03. |
+| Q20 | The value of `fx_max_age`, and the phase that enforces it (section 3.6) | Enforce it when `system_settings` exists, at the latest before the first real price. The value follows from how often the rate is renewed, so it belongs to OD-01. |
+| Q21 | Calibration of the input estimate: `k_family`, the ASCII divisor and the overhead per text part (section 5.1) | Measure against a corpus and the first real provider (CT-17), then store the values per model family. Needed before a customer uses the platform. |
+| Q22 | How a request with impossible counts is settled after it was parked (section 7.1). Its evidence row, if there is one, comes from the same answer and has the same counts. | Treat it as usage unknown: Core estimate, flagged and at most the hold, if the owner accepts that under OD-03; otherwise release and absorb the cost. |
 
 ### 18.3 Design points settled in this document
 
@@ -2270,4 +2411,4 @@ that references to them stay valid.
 | Q10 | Rounding of the stored USD reporting columns and of `fx_rates.rate` | Settled. `fx_rates.rate` is rounded half up to ten decimal places once, when the version is created (section 3.5); the three USD reporting columns are stored rounded half up to ten decimal places and never feed a charge (section 2.3). |
 | Q12 | Whether a guard-rail breach on a price or FX change can ever be approved in single-operator mode | Settled (section 3.6): never; a change beyond the configured percentage needs a second, different staff user. That a single operator could change the percentage itself is the separate open point Q17. |
 | Q14 | Charging a Bifrost-ended stream timeout whose inline `billed_usage` is marked estimated | Settled: it is charged, flagged estimated, as the third case in which an estimate may be charged (section 7.1, rule 1). After a Core crash or a Core backstop timeout an estimate is never charged. The charging-policy row itself is confirmed by the owner under OD-03. |
-| Q15 | The marker that identifies platform-initiated gateway calls in gateway evidence | Settled: the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (section 15.2). These calls have no request row and no usage record. Presence of the value on the log row is to be confirmed by CT-22 (BF-55, Verified (main; identifier present at tag)). What remains is the exact route of the per-profile canary, chosen in Phase 1; it must be authenticated with the profile key and need no real provider account. |
+| Q15 | The marker that identifies platform-initiated gateway calls in gateway evidence | Settled: the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (section 15.2). These calls have no request row and no usage record. The value is present on the log row (observed: CT-22; BF-55, Verified (main; identifier present at tag)). Phase 1 chose the route of the per-profile canary: a chat request, sent with the profile key, for a model that the key does not allow. Only the refusal of that model counts as success. The request never reaches a provider and costs nothing. |

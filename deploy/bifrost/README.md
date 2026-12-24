@@ -28,7 +28,7 @@ the pinned image.
 | Variable | If it is missing or wrong |
 |---|---|
 | `BIFROST_ENCRYPTION_KEY` | Starts. Secrets are stored in plaintext, without a warning. The key cannot be changed after the first start. |
-| `BIFROST_VK_MANAGED_DEFAULT` | Missing: exits on a first start; with an existing database it starts, skips the key with a warning, and Core gets 401. Without the `sk-bf-` prefix: starts, and replaces the value by a generated one with a warning. |
+| `BIFROST_VK_MANAGED_DEFAULT` | Missing: exits on a first start; with an existing database it starts, skips the key with a warning, and Core gets 401. Without the `sk-bf-` prefix: starts, and replaces the value by a generated one with a warning. If the database already has the key, the wrong value works until `vk_rotation_cooldown` ends, one hour in the template, and is refused after that. |
 | `BIFROST_SETUP_TOKEN` | Starts, without a warning |
 | `MOCK_UPSTREAM_API_KEY` | Starts, without a warning. Requests to the provider fail. |
 | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` | Exits on a first start |
@@ -49,6 +49,40 @@ the pinned image.
 
 Development values, to be replaced with the hosting target: the database host, `ssl_mode: "disable"`, and the
 provider `mock-upstream` with `allow_private_network: true` (the mock has a private address).
+
+## What the file decides
+
+With `"source_of_truth": "config.json"`, Bifrost corrects a section at every start, but only a section that is in the
+file. An entry that somebody adds through the management API to an absent section survives every restart: a routing
+rule redirects requests, a proxy or an exporter sends them elsewhere. The template therefore declares every section
+of which BDRouter uses nothing as empty. **Do not remove these lines**; the lint requires them, and CT-21 shows for
+each one that an addition survives without it and is gone after a restart with it:
+
+- under `governance`: `routing_rules`, `pricing_overrides`, `model_configs`, `providers`, `teams`, `customers`,
+  `budgets`, `rate_limits`;
+- at the top level: `plugins`, `mcp`, `model_routers`, `agents`, `relays`, `webhooks`, `datasheet_overrides`,
+  `proxy_config`.
+
+A feature flag in the file is locked: the API answers 409. A value of `null` counts as absent.
+
+Not covered, observed on the pinned image:
+
+- **`framework.pricing`** is in the file, but Bifrost only compares a hash of the file values. Datasheet URLs that were
+  changed through the API stay after a restart. The start then uses the rows of the last import, because the network
+  has no way to the vendor. To recover, start once with another value in the section, for example
+  `"live_models_sync_interval": 7200`, and then with the reviewed file.
+- **A key value rotated through the API** stays; see CT-21.
+- **Skills and prompt folders** survive. The template has no section that removes them, and BDRouter does not use them.
+
+## Restart and stop
+
+| Setting in Compose | Value | Reason |
+|---|---|---|
+| `restart` | `on-failure` | The known defect below |
+| `stop_grace_period` | 5 min 40 s | On SIGTERM Bifrost takes no new connections and finishes the requests in flight, without a limit of its own. Core waits at most 5 min for a request. The clean-up afterwards, which writes the last log rows, takes at most 30 s. Docker's default of 10 s would cut both off. |
+
+A stop is quick when nothing is in flight. A deployment needs the same two settings, under whatever name its
+platform has for them.
 
 ## Providers
 
@@ -73,11 +107,18 @@ profile.
 
 ## Known defect: a negative token count stops the process
 
-Observed on the pinned image: when a provider reports a negative `prompt_tokens`, the telemetry plugin panics
-(`counter cannot decrease in value`) outside any recovery, and the whole process exits with code 2. Every request
-in flight loses its answer. Core then keeps their holds and answers 502, and it answers 503 until the gateway runs
-again. Nothing restarts the gateway in the development environment: run `make dev-up`. A production deployment
-needs a restart policy, and an alert on it.
+Observed on the pinned image (CT-13): when a non-streamed answer of a provider has a negative `prompt_tokens` or
+`completion_tokens`, the built-in telemetry plugin panics (`counter cannot decrease in value`) outside any recovery,
+and the whole process exits with code 2. Every request in flight loses its answer, and the log rows that were not
+written yet are lost. Core keeps the holds of these requests, and it answers 503 until the gateway runs again. A
+stream, and a negative count of cached or reasoning tokens, do not stop the process.
+
+In the development environment Docker starts the process again; `make dev-check` tests it. A production deployment
+needs a restart policy too, and an alert on it, because one faulty provider can repeat this with every answer.
+
+Proposal, owner to confirm: declare `"plugins": [{"name": "telemetry", "enabled": false}]`. With it the process went
+on in CT-13. The gateway then has no `/metrics`, which BDRouter does not use, and passes the negative count on, which
+Core refuses. The lint would then have to require this entry instead of an empty list.
 
 ## Signature status
 

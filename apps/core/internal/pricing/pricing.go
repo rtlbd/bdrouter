@@ -104,6 +104,10 @@ func (v Versions) Anomaly(u aigateway.Usage) string {
 		return "cached_tokens_without_price"
 	case u.TotalTokens != u.InputTokens+u.OutputTokens:
 		return "total_differs_from_sum"
+	case u.InputTokens == 0 || u.OutputTokens == 0:
+		// Every request has input, and hardly an answer has no output. More likely the
+		// provider left the count out, and that part of the call is not charged.
+		return "input_or_output_is_zero"
 	default:
 		return ""
 	}

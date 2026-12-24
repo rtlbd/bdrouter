@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/health"
 )
 
 const (
@@ -115,6 +120,61 @@ func TestCanaryIsRemembered(t *testing.T) {
 	f.set(respond(403, keyAccepted))
 	age(-1)
 	health(true, 4)
+}
+
+// inProcess answers requests without a network, which the fake clock of synctest needs.
+type inProcess struct{ http.Handler }
+
+func (h inProcess) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+// The canary is no check of the start only. A key can pass for an hour and then stop
+// working, while Bifrost goes on calling itself healthy (CT-21).
+func TestKeyThatStopsWorkingTurnsReadinessOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 10 * time.Second // of the health check in the Compose file
+		f := &fakeBifrost{}
+		f.set(respond(403, keyAccepted))
+		c := clientFor(t, "http://gateway")
+		c.http.Transport = inProcess{f}
+		ready := health.New(slog.New(slog.DiscardHandler), health.GatewayCheck(c))
+		poll := func() int {
+			time.Sleep(interval)
+			w := httptest.NewRecorder()
+			ready.Ready(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+			return w.Code
+		}
+		// until polls up to that answer and returns the time it took.
+		until := func(code int) time.Duration {
+			start := time.Now()
+			for poll() != code {
+				if time.Since(start) > time.Hour {
+					t.Fatalf("no answer %d within an hour", code)
+				}
+			}
+			return time.Since(start)
+		}
+
+		for start := time.Now(); time.Since(start) < time.Hour; {
+			if code := poll(); code != http.StatusOK {
+				t.Fatalf("not ready while the key works: %d", code)
+			}
+		}
+		if n, want := f.canaries.Load(), int64(time.Hour/(passedFor+interval)); n < want {
+			t.Errorf("%d canaries in an hour, want at least %d", n, want)
+		}
+		f.set(respond(401, keyUnknown))
+		if took := until(http.StatusServiceUnavailable); took > passedFor+interval {
+			t.Errorf("not ready only after %s", took)
+		}
+		f.set(respond(403, keyAccepted))
+		if took := until(http.StatusOK); took > failedFor+interval {
+			t.Errorf("ready again only after %s", took)
+		}
+	})
 }
 
 // A poll that gives up must not mark the gateway as failed for the next one.

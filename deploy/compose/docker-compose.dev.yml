@@ -120,6 +120,11 @@ services:
       - ../bifrost/datasheets:/app/datasheets:ro
     tmpfs: [/tmp]
     networks: [gw-net, db-net]
+    # An answer of a provider can end the process (deploy/bifrost/README.md, known defect).
+    restart: on-failure
+    # On SIGTERM Bifrost finishes the requests in flight, for as long as Core waits for them
+    # (5 min), and then cleans up for up to 30 s. An idle gateway stops within a second.
+    stop_grace_period: 5m40s
     depends_on:
       postgres-init: { condition: service_completed_successfully }
     healthcheck:
@@ -173,8 +178,9 @@ services:
       retries: 5
       start_period: 60s
       start_interval: 1s
-    # Longer than Core's own shutdown grace period of 30 s.
-    stop_grace_period: 40s
+    # Longer than Core's own shutdown grace period of 7 min (shutdownGrace in
+    # apps/core/cmd/bdrouter/serve.go). Without requests in flight Core stops at once.
+    stop_grace_period: 7m20s
     <<: *hardened
 
   # Not started by `up`. `make seed` runs it once and prints a new API key.

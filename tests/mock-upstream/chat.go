@@ -116,15 +116,22 @@ func (c *chatCall) usage(d Directive) (object, string) {
 		limit = c.MaxTokens
 	}
 	prompt, completion := valueOr(u.Prompt, defaultPromptTokens), valueOr(u.Completion, defaultCompletionTokens)
+	// Reasoning tokens are a part of the completion tokens. Only a script that sets
+	// both numbers itself can report more of them.
+	reasoning := valueOr(u.Reasoning, 0)
+	if u.Completion == nil {
+		completion = max(completion, reasoning)
+	}
 	finishReason := "stop"
 	switch {
 	case limit == nil:
 	case d.Scenario == IgnoresCap:
 		if u.Completion == nil {
-			completion = 2 * *limit
+			completion = max(2**limit, reasoning)
 		}
 	case completion > *limit:
 		completion, finishReason = *limit, "length"
+		reasoning = min(reasoning, completion)
 	}
 	promptDetails := object{"cached_tokens": valueOr(u.Cached, 0), "audio_tokens": 0}
 	if u.CacheWrite != nil {
@@ -135,7 +142,7 @@ func (c *chatCall) usage(d Directive) (object, string) {
 		"completion_tokens":         completion,
 		"total_tokens":              prompt + completion,
 		"prompt_tokens_details":     promptDetails,
-		"completion_tokens_details": object{"reasoning_tokens": valueOr(u.Reasoning, 0), "audio_tokens": 0},
+		"completion_tokens_details": object{"reasoning_tokens": reasoning, "audio_tokens": 0},
 	}
 	if d.UsageCost != nil {
 		usage["cost"] = *d.UsageCost

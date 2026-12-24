@@ -13,12 +13,17 @@ type plain struct{}
 // shape of each value.
 type named struct{ member any }
 
+// empty is the shape of a list that must be there without entries. The check is
+// emptySections in the rules.
+type empty struct{}
+
 // profile lists every key the reviewed configuration uses, level by level: an
-// object for an object, a list with one shape for a list of objects, and plain{}
-// for a setting. Everything else fails, whatever its value: a feature nobody
-// reviewed, a misspelled key, which the gateway ignores, and a key in another
-// letter case, which the gateway obeys. When some values of a new key are unsafe,
-// add a check of the value to the rules together with the key.
+// object for an object, a list with one shape for a list of objects, plain{} for a
+// setting, and empty{} for a section of which BDRouter uses nothing. Everything else
+// fails, whatever its value: a feature nobody reviewed, a misspelled key, which the
+// gateway ignores, and a key in another letter case, which the gateway obeys. When
+// some values of a new key are unsafe, add a check of the value to the rules
+// together with the key.
 var profile = object{
 	"$schema":         plain{},
 	"version":         plain{},
@@ -43,7 +48,7 @@ var profile = object{
 		"compat":                                     settings(compatFlags...),
 	},
 	"feature_flags": object{
-		"flags": object{"warp": settings("enabled")},
+		"flags": object{"warp": settings("enabled"), "phrase-suggestions": settings("enabled")},
 	},
 	"framework": object{
 		"pricing": settings("pricing_url", "model_parameters_url", "mcp_library_sync_interval"),
@@ -60,7 +65,23 @@ var profile = object{
 				settings("provider", "allowed_models", "key_ids"),
 			},
 		}},
+		"routing_rules":     empty{},
+		"pricing_overrides": empty{},
+		"model_configs":     empty{},
+		"providers":         empty{},
+		"teams":             empty{},
+		"customers":         empty{},
+		"budgets":           empty{},
+		"rate_limits":       empty{},
 	},
+	"plugins":             empty{},
+	"mcp":                 object{"client_configs": empty{}, "virtual_mcps": empty{}},
+	"model_routers":       empty{},
+	"agents":              empty{},
+	"relays":              empty{},
+	"webhooks":            empty{},
+	"datasheet_overrides": empty{},
+	"proxy_config":        settings("enabled"),
 	"providers": named{object{
 		"keys": []any{
 			settings("id", "name", "value", "models", "weight"),
@@ -123,6 +144,7 @@ func (c *checker) compare(path string, value, shape any) {
 		for i, item := range list {
 			c.compare(path+"["+strconv.Itoa(i)+"]", item, shape[0])
 		}
+	case empty:
 	default:
 		if !isPlain(value) {
 			c.fail(7, path, "must be a plain value or a list of plain values")

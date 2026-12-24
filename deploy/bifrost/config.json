@@ -1,0 +1,123 @@
+{
+  "$schema": "https://raw.githubusercontent.com/maximhq/bifrost/transports/v2.9.2/transports/config.schema.json",
+  "version": 2,
+  "source_of_truth": "config.json",
+  "setup_token": "env.BIFROST_SETUP_TOKEN",
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "config_store": {
+    "enabled": true,
+    "type": "postgres",
+    "config": {
+      "host": "postgres",
+      "port": "5432",
+      "user": "bifrost",
+      "password": "env.BIFROST_DB_PASSWORD",
+      "db_name": "bifrost",
+      "ssl_mode": "disable"
+    }
+  },
+  "logs_store": {
+    "enabled": true,
+    "type": "postgres",
+    "config": {
+      "host": "postgres",
+      "port": "5432",
+      "user": "bifrost",
+      "password": "env.BIFROST_DB_PASSWORD",
+      "db_name": "bifrost",
+      "ssl_mode": "disable"
+    }
+  },
+  "client": {
+    "enforce_auth_on_inference": true,
+    "allow_direct_keys": false,
+    "extra_fields_placement": "body",
+    "enable_logging": true,
+    "disable_content_logging": true,
+    "allow_per_request_content_storage_override": false,
+    "allow_per_request_raw_override": false,
+    "allowed_origins": [],
+    "max_request_body_size_mb": 10,
+    "vk_rotation_cooldown": "1h",
+    "usage_estimation_tokenizers": [],
+    "log_retention_days": 30,
+    "compat": {
+      "convert_text_to_chat": false,
+      "convert_chat_to_responses": false,
+      "should_drop_params": false,
+      "should_convert_params": false,
+      "azure_deepseek": false,
+      "force_reasoning_only_models_to_responses": false,
+      "convert_decision_to_responses": false
+    }
+  },
+  "feature_flags": {
+    "flags": {
+      "warp": { "enabled": false }
+    }
+  },
+  "framework": {
+    "pricing": {
+      "pricing_url": "file:///app/datasheets/pricing.json",
+      "model_parameters_url": "file:///app/datasheets/model-parameters.json",
+      "mcp_library_sync_interval": 0
+    }
+  },
+  "governance": {
+    "auth_config": {
+      "admin_username": "env.BIFROST_ADMIN_USERNAME",
+      "admin_password": "env.BIFROST_ADMIN_PASSWORD",
+      "is_enabled": true
+    },
+    "virtual_keys": [
+      {
+        "id": "managed-default",
+        "name": "managed-default",
+        "description": "Gateway profile that Core uses for platform-key traffic",
+        "value": "env.BIFROST_VK_MANAGED_DEFAULT",
+        "is_active": true,
+        "provider_configs": [
+          {
+            "provider": "mock-upstream",
+            "allowed_models": ["mock-chat-1", "mock-embed-1"],
+            "key_ids": ["mock-upstream-key"]
+          }
+        ]
+      }
+    ]
+  },
+  "providers": {
+    "mock-upstream": {
+      "keys": [
+        {
+          "id": "mock-upstream-key",
+          "name": "mock-upstream-key",
+          "value": "env.MOCK_UPSTREAM_API_KEY",
+          "models": ["mock-chat-1", "mock-embed-1"],
+          "weight": 1
+        }
+      ],
+      "network_config": {
+        "base_url": "http://mock-upstream:8080",
+        "allow_private_network": true,
+        "default_request_timeout_in_seconds": 120,
+        "stream_idle_timeout_in_seconds": 60,
+        "max_retries": 1,
+        "retry_backoff_initial": 500,
+        "retry_backoff_max": 2000
+      },
+      "on_client_disconnect": { "unary": "cancel", "stream": "cancel" },
+      "passthrough": { "allowed_routes": [] },
+      "ignore_provider_cost": true,
+      "openai_config": { "disable_store": true },
+      "custom_provider_config": {
+        "base_provider_type": "openai",
+        "allowed_requests": {
+          "chat_completion": true,
+          "chat_completion_stream": true,
+          "embedding": true
+        }
+      }
+    }
+  }
+}

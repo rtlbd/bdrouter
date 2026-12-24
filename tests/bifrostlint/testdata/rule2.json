@@ -1,0 +1,16 @@
+[
+  {"name": "provider key", "path": "providers.mock-upstream.keys[0].value", "patch": {"providers": {"mock-upstream": {"keys": [{"id": "mock-upstream-key", "name": "mock-upstream-key", "value": "literal-value"}]}}}},
+  {"name": "empty provider key", "path": "providers.mock-upstream.keys[0].value", "patch": {"providers": {"mock-upstream": {"keys": [{"id": "mock-upstream-key", "name": "mock-upstream-key", "value": ""}]}}}},
+  {"name": "reference with trailing text", "path": "providers.mock-upstream.keys[0].value", "patch": {"providers": {"mock-upstream": {"keys": [{"id": "mock-upstream-key", "name": "mock-upstream-key", "value": "env.NAME and more"}]}}}},
+  {"name": "nested key configuration", "path": "providers.mock-upstream.keys[0].oauth_key_config.client_secret", "patch": {"providers": {"mock-upstream": {"keys": [{"id": "k", "name": "k", "oauth_key_config": {"client_secret": "literal-value"}}]}}}},
+  {"name": "extra header", "path": "providers.mock-upstream.network_config.extra_headers.x-example", "patch": {"providers": {"mock-upstream": {"network_config": {"extra_headers": {"x-example": "literal-value"}}}}}},
+  {"name": "credentials in a URL", "path": "providers.mock-upstream.network_config.base_url", "patch": {"providers": {"mock-upstream": {"network_config": {"base_url": "http://user:pass@mock-upstream:8080"}}}}},
+  {"name": "virtual key", "path": "governance.virtual_keys[0].value", "patch": {"governance": {"virtual_keys": [{"id": "p", "name": "p", "value": "literal-value", "provider_configs": [{"provider": "mock-upstream", "allowed_models": ["m"], "key_ids": ["k"]}]}]}}},
+  {"name": "admin user name", "path": "governance.auth_config.admin_username", "patch": {"governance": {"auth_config": {"admin_username": "literal-value"}}}},
+  {"name": "admin password", "path": "governance.auth_config.admin_password", "patch": {"governance": {"auth_config": {"admin_password": "literal-value"}}}},
+  {"name": "setup token", "path": "setup_token", "patch": {"setup_token": "literal-value"}},
+  {"name": "encryption key", "path": "encryption_key", "patch": {"encryption_key": "literal-value"}},
+  {"name": "password of the configuration store", "path": "config_store.config.password", "patch": {"config_store": {"config": {"password": "literal-value"}}}},
+  {"name": "password of the log store", "path": "logs_store.config.password", "patch": {"logs_store": {"config": {"password": "literal-value"}}}},
+  {"name": "credential that is not a string", "path": "logs_store.config.password", "patch": {"logs_store": {"config": {"password": 12345}}}}
+]

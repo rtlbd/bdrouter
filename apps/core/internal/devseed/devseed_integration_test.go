@@ -1,0 +1,114 @@
+//go:build integration
+
+package devseed_test
+
+import (
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
+	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
+	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
+)
+
+var pepper = config.NewSecret("dev-only-test-pepper")
+
+func value[T any](t *testing.T, conn *pgx.Conn, sql string, args ...any) (v T) {
+	t.Helper()
+	if err := conn.QueryRow(t.Context(), sql, args...).Scan(&v); err != nil {
+		t.Fatalf("%v in %s", err, sql)
+	}
+	return v
+}
+
+func TestSeed(t *testing.T) {
+	roles := migrationstest.New(t)
+	// Runs at the same time share one set of fixtures, and each gets a key of its own.
+	const runs = 4
+	keys := make([]apikeys.Key, runs)
+	errs := make([]error, runs)
+	var wg sync.WaitGroup
+	for i := range runs {
+		conn := migrationstest.Connect(t, roles.App)
+		wg.Go(func() { keys[i], errs[i] = devseed.Run(t.Context(), conn, pepper) })
+	}
+	wg.Wait()
+	db := migrationstest.Connect(t, roles.Owner)
+
+	for i, key := range keys {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		var hash []byte
+		var last4 string
+		var version int
+		if err := db.QueryRow(t.Context(), `
+			SELECT secret_hash, last4, pepper_version FROM api_keys JOIN organizations o ON o.id = org_id
+			 WHERE key_prefix = $1 AND o.slug = 'dev-seed'`, key.Prefix()).Scan(&hash, &last4, &version); err != nil {
+			t.Fatal(err)
+		}
+		if !key.Matches(pepper, hash) || last4 != key.Last4() || version != apikeys.PepperVersion {
+			t.Error("the stored key does not verify")
+		}
+	}
+	for table, want := range map[string]int{
+		"organizations": 1, "staff_users": 1, "wallets": 1, "api_keys": runs, "providers": 1, "provider_models": 1,
+		"models": 1, "model_routes": 1, "provider_price_versions": 1, "model_price_versions": 1, "fx_rates": 1,
+		"approval_requests": 3, "ledger_transactions": 1, "ledger_entries": 2,
+	} {
+		if got := value[int](t, db, "SELECT count(*) FROM "+table); got != want {
+			t.Errorf("%d rows in %s, want %d", got, table, want)
+		}
+	}
+
+	for name, check := range map[string]string{
+		"approvals": `
+			SELECT string_agg(kind, ' ' ORDER BY kind) = 'fx_change goodwill_credit price_change'
+			       AND bool_and(status = 'approved' AND single_operator) FROM approval_requests`,
+		"canonical charge: 1,000 input and 500 output tokens cost 937,500 micros": `
+			SELECT ceil((1000 * input_usd_per_mtok + 500 * output_usd_per_mtok) / 1000000 * rate * 1000000) = 937500
+			  FROM model_price_versions, fx_rates`,
+		"canonical hold: 1,200 input tokens and a cap of 4,096 need 5,769,750 micros": `
+			SELECT ceil((1200 * input_usd_per_mtok + default_output_cap * output_usd_per_mtok) / 1000000 * rate * 1.05 * 1000000)
+			       = 5769750
+			  FROM model_price_versions, fx_rates, provider_models`,
+		"wallet balance equals the ledger (I2)": `
+			SELECT balance_micros = (
+			           SELECT sum(CASE direction WHEN 'credit' THEN amount_micros ELSE -amount_micros END)
+			             FROM ledger_entries JOIN ledger_accounts a ON a.id = account_id WHERE a.wallet_id = w.id)
+			       AND balance_micros = (SELECT max(wallet_balance_after_micros) FROM ledger_entries)
+			       AND balance_micros > 0 AND reserved_micros = 0
+			  FROM wallets w`,
+		"the active route leads to the mock upstream": `
+			SELECT m.slug = 'mock-chat-1' AND m.status = 'active' AND g.name = 'managed-default'
+			       AND p.gateway_provider_name || '/' || pm.upstream_model_id = 'mock-upstream/mock-chat-1'
+			  FROM model_routes r JOIN models m ON m.id = r.model_id
+			  JOIN provider_models pm ON pm.id = r.provider_model_id JOIN providers p ON p.id = pm.provider_id
+			  JOIN gateway_profiles g ON g.id = r.gateway_profile_id
+			 WHERE r.status = 'active'`,
+	} {
+		if !value[bool](t, db, check) {
+			t.Errorf("wrong: %s", name)
+		}
+	}
+
+	// The secret is nowhere in the database.
+	secret := strings.Split(keys[0].Reveal(), "_")[3]
+	rows, err := db.Query(t.Context(), "SELECT oid::regclass::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		if value[bool](t, db, "SELECT EXISTS (SELECT FROM "+table+" t WHERE strpos(t::text, $1) > 0)", secret[:43]) {
+			t.Errorf("table %s contains the secret of a key", table)
+		}
+	}
+}

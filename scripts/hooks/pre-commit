@@ -1,0 +1,6 @@
+#!/bin/sh
+# Blocks a commit whose staged changes contain a secret. Enabled by `make hooks`.
+# It runs the same scanner and configuration as CI, and fails if the scanner cannot run.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+exec make --no-print-directory secret-scan-staged

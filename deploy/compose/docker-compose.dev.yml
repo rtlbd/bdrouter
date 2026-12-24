@@ -1,0 +1,277 @@
+# The development environment (docs/ARCHITECTURE.md section 12). It is not a deployment.
+#
+#   make dev-up      start and wait until healthy
+#   make dev-down    stop and keep the data
+#   make dev-reset   stop and delete the data
+#   make seed        create a development organization and print its API key
+#
+# Without make, from the repository root:
+#   docker compose --env-file .env -f deploy/compose/docker-compose.dev.yml up --build --wait
+#
+# Needs Docker Engine 28 or newer: older engines do not know the network mode "isolated".
+# scripts/check-dev-stack.sh tests the isolation, the database roles and the volumes.
+
+name: bdrouter-dev
+
+x-unprivileged: &unprivileged
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-hardened: &hardened
+  <<: *unprivileged
+  read_only: true
+
+x-core-build: &core-build
+  context: ../../apps/core
+  dockerfile: ../../deploy/docker/core.Dockerfile
+
+services:
+  # --- Data stores --------------------------------------------------------------
+
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    networks: [db-net]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      # Over TCP: while the image initialises a new volume, its server listens on the socket only.
+      test: ["CMD", "pg_isready", "--quiet", "--host", "127.0.0.1", "--username", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+
+  postgres-init:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    entrypoint: ["psql", "--no-psqlrc", "--file", "/init.sql"]
+    user: postgres
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      BDROUTER_OWNER_PASSWORD: ${BDROUTER_OWNER_PASSWORD:?}
+      BDROUTER_APP_PASSWORD: ${BDROUTER_APP_PASSWORD:?}
+      BDROUTER_RO_PASSWORD: ${BDROUTER_RO_PASSWORD:?}
+      BIFROST_DB_PASSWORD: ${BIFROST_DB_PASSWORD:?}
+    volumes:
+      - ./postgres/init.sql:/init.sql:ro
+    # The image declares a data volume, which this client does not need.
+    tmpfs: [/var/lib/postgresql/data]
+    networks: [db-net]
+    depends_on:
+      postgres: { condition: service_healthy }
+    <<: *hardened
+
+  valkey:
+    image: valkey/valkey:8-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+    # The eviction policy is ADR-18. It has no effect without a memory limit.
+    command: ["valkey-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - valkey-data:/data
+    networks: [cache-net]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+  # --- AI gateway ---------------------------------------------------------------
+
+  mock-upstream:
+    build:
+      context: ../../tests
+      dockerfile: mock-upstream/Dockerfile
+    networks: [gw-net]
+    healthcheck:
+      test: ["CMD", "/mock-upstream", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+    <<: *hardened
+
+  bifrost:
+    # The same version and digest as deploy/bifrost/VERSION.
+    image: docker.io/maximhq/bifrost:v2.9.2@sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e
+    # No `ports` here, ever. Core is the only client.
+    environment:
+      # Bifrost can report healthy without several of these, so an empty value stops the start.
+      BIFROST_ENCRYPTION_KEY: ${BIFROST_ENCRYPTION_KEY:?}
+      BIFROST_SETUP_TOKEN: ${BIFROST_SETUP_TOKEN:?}
+      BIFROST_ADMIN_USERNAME: ${BIFROST_ADMIN_USERNAME:?}
+      BIFROST_ADMIN_PASSWORD: ${BIFROST_ADMIN_PASSWORD:?}
+      BIFROST_DB_PASSWORD: ${BIFROST_DB_PASSWORD:?}
+      BIFROST_VK_MANAGED_DEFAULT: ${BIFROST_VK_MANAGED_DEFAULT:?}
+      MOCK_UPSTREAM_API_KEY: ${MOCK_UPSTREAM_API_KEY:?}
+    volumes:
+      - bifrost-data:/app/data
+      - ../bifrost/config.json:/app/data/config.json:ro
+      - ../bifrost/datasheets:/app/datasheets:ro
+    tmpfs: [/tmp]
+    networks: [gw-net, db-net]
+    depends_on:
+      postgres-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # The first start runs Bifrost's own database migrations.
+      start_period: 120s
+      start_interval: 1s
+    <<: *hardened
+
+  # --- Core ---------------------------------------------------------------------
+
+  migrate:
+    build: *core-build
+    command: ["migrate"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The owner credential is given to this one-shot service only.
+      MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?}
+    networks: [db-net]
+    depends_on:
+      postgres-init: { condition: service_completed_successfully }
+    <<: *hardened
+
+  core:
+    build: *core-build
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
+      DATABASE_URL: ${DATABASE_URL:?}
+      API_KEY_PEPPER: ${API_KEY_PEPPER:?}
+      GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
+      GATEWAY_PROFILE_KEY_MANAGED_DEFAULT: ${GATEWAY_PROFILE_KEY_MANAGED_DEFAULT:?}
+      # The *_LISTEN_ADDR defaults of the image match the container ports below.
+    ports:
+      - "127.0.0.1:${INFERENCE_PORT:-8080}:8080"
+      - "127.0.0.1:${MANAGEMENT_PORT:-8081}:8081"
+      - "127.0.0.1:${ADMIN_PORT:-8082}:8082"
+    networks: [app-net, gw-net, db-net, cache-net]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      bifrost: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/bdrouter", "healthcheck"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    # Longer than Core's own shutdown grace period of 30 s.
+    stop_grace_period: 40s
+    <<: *hardened
+
+  # Not started by `up`. `make seed` runs it once and prints a new API key.
+  seed:
+    profiles: [seed]
+    build:
+      context: ../../apps/core
+      dockerfile: ../../deploy/compose/devseed.Dockerfile
+    pull_policy: build
+    command: ["-dev"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+      API_KEY_PEPPER: ${API_KEY_PEPPER:?}
+    networks: [db-net]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    <<: *hardened
+
+  # --- Frontends ----------------------------------------------------------------
+  # Vite development servers. A change in src/ shows at once; any other change needs a rebuild,
+  # which `make dev-up` does.
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/web.Dockerfile
+    environment:
+      MANAGEMENT_API_BASE_URL: ${MANAGEMENT_API_BASE_URL:?}
+    volumes:
+      - ../../apps/web/src:/app/apps/web/src:ro
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:5173"
+    networks: [app-net]
+    depends_on: [core]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    <<: *unprivileged
+
+  admin:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/admin.Dockerfile
+    environment:
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:?}
+    volumes:
+      - ../../apps/admin/src:/app/apps/admin/src:ro
+    ports:
+      - "127.0.0.1:${ADMIN_WEB_PORT:-5174}:5174"
+    networks: [app-net]
+    depends_on: [core]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5174/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    <<: *unprivileged
+
+  # --- Development tools --------------------------------------------------------
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+    user: "65534:65534"
+    tmpfs: [/tmp]
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    networks: [app-net]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+    <<: *hardened
+
+networks:
+  # The only network with a route to the host and the internet.
+  app-net:
+
+  # Internal: no internet access. Isolated: the host has no address on the network either, so
+  # it cannot reach the containers by their IP address, which on Linux it otherwise can.
+  gw-net: &isolated
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  db-net: *isolated
+  cache-net: *isolated
+
+volumes:
+  pgdata:
+  valkey-data:
+  bifrost-data:

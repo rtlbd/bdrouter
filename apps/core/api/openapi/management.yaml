@@ -1,0 +1,91 @@
+openapi: 3.1.0
+info:
+  title: BDRouter Management API
+  version: 0.1.0
+  description: |
+    The API behind the customer console, under the path prefix `/api/v1`.
+
+    This file describes only what the server implements. It has no endpoint yet; endpoints are
+    added here together with their handlers, and a test compares the two. The server answers
+    every request with the problem details below until then.
+
+    Conventions:
+
+    - Callers will authenticate with a customer session cookie and a CSRF header, never with an API key.
+      The scheme is declared here when the first endpoint uses it.
+    - Bodies are JSON in UTF-8 with `snake_case` fields. An unknown request field is a
+      validation error.
+    - Ids are UUID version 7. Timestamps are RFC 3339 strings in UTC.
+    - Wallet amounts are integers in fields ending in `_micros`, next to a `currency` field.
+      1 currency unit is 1,000,000 micros. Prices and exchange rates are decimal strings.
+    - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
+    - Errors are problem details (RFC 9457). Clients branch on the HTTP status and on `code`.
+    - The parameters below define pagination and idempotency for the endpoints to come. No
+      endpoint uses them yet.
+servers:
+  - url: /
+    description: The origin configured as MANAGEMENT_API_BASE_URL. No domain has been chosen.
+paths: {}
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: The largest number of items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      description: The `next_cursor` of the previous page. Opaque, and valid only with the same filters.
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: Makes a `POST` request safe to repeat. An opaque string; a UUID is recommended.
+      schema:
+        type: string
+  headers:
+    XRequestId:
+      description: The id that BDRouter gave to the request.
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code, request_id]
+      properties:
+        type:
+          type: string
+          description: "The URN `urn:bdrouter:problem:<code>`, which names the problem and is not a link."
+          examples: ["urn:bdrouter:problem:not_found"]
+        title:
+          type: string
+          description: For humans. The text may change.
+        status:
+          type: integer
+          description: The HTTP status.
+        code:
+          type: string
+          description: A stable code. New codes can appear within an existing status.
+          examples: [not_found, request_too_large, internal_error]
+        request_id:
+          type: string
+          format: uuid
+          description: The value of the `x-request-id` response header.
+  responses:
+    Problem:
+      description: The request failed.
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"

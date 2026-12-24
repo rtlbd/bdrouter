@@ -1,0 +1,210 @@
+// Package config reads the settings of a process from environment variables.
+//
+// Errors name the variable and the rule it breaks. They never contain the value,
+// because a misplaced value may be a credential.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+const (
+	defaultMaxRequestBodyBytes = 10 << 20
+	minPepperBytes             = 16
+
+	// devPrefix marks a secret that is only valid on a developer machine.
+	devPrefix = "dev-only-"
+)
+
+// Serve holds the settings of "bdrouter serve".
+type Serve struct {
+	LogLevel            slog.Level
+	DatabaseURL         Secret // role bdrouter_app
+	InferenceAddr       string
+	ManagementAddr      string
+	AdminAddr           string
+	InternalAddr        string
+	MaxRequestBodyBytes int64
+	APIKeyPepper        Secret
+	Gateway             Gateway
+}
+
+// Gateway holds what Core needs to reach the AI gateway.
+type Gateway struct {
+	BaseURL           *url.URL
+	ManagedDefaultKey Secret // credential of the gateway profile "managed-default"
+}
+
+// Migrate holds the settings of "bdrouter migrate".
+type Migrate struct {
+	LogLevel    slog.Level
+	DatabaseURL Secret // role bdrouter_owner
+}
+
+// LoadServe reads the settings of "bdrouter serve" and reports every problem at once.
+func LoadServe(getenv func(string) string) (Serve, error) {
+	r := reader{getenv: getenv}
+	c := Serve{
+		LogLevel:            r.logLevel(),
+		DatabaseURL:         r.databaseURL("DATABASE_URL"),
+		InferenceAddr:       r.listenAddr("INFERENCE_LISTEN_ADDR", "127.0.0.1:8080"),
+		ManagementAddr:      r.listenAddr("MANAGEMENT_LISTEN_ADDR", "127.0.0.1:8081"),
+		AdminAddr:           r.listenAddr("ADMIN_LISTEN_ADDR", "127.0.0.1:8082"),
+		InternalAddr:        r.internalAddr(),
+		MaxRequestBodyBytes: r.positiveInt("MAX_REQUEST_BODY_BYTES", defaultMaxRequestBodyBytes),
+		APIKeyPepper:        r.pepper("API_KEY_PEPPER"),
+		Gateway: Gateway{
+			BaseURL:           r.origin("GATEWAY_BASE_URL"),
+			ManagedDefaultKey: r.secret("GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"),
+		},
+	}
+	// The owner role can disable every protection in the database, so a long-running
+	// process refuses to start while it can see that credential.
+	if getenv("MIGRATE_DATABASE_URL") != "" {
+		r.fail("MIGRATE_DATABASE_URL", "must not be given to a serving process; only \"bdrouter migrate\" uses it")
+	}
+	return c, r.err()
+}
+
+// LoadMigrate reads the settings of "bdrouter migrate".
+func LoadMigrate(getenv func(string) string) (Migrate, error) {
+	r := reader{getenv: getenv}
+	c := Migrate{LogLevel: r.logLevel(), DatabaseURL: r.databaseURL("MIGRATE_DATABASE_URL")}
+	return c, r.err()
+}
+
+// DevSeed holds the settings of the development seed.
+type DevSeed struct {
+	DatabaseURL  Secret // role bdrouter_app
+	APIKeyPepper Secret // the one of "bdrouter serve"
+}
+
+// LoadDevSeed reads the settings of the development seed. It refuses a pepper that is not
+// a development placeholder, because then the database may not be a development one.
+func LoadDevSeed(getenv func(string) string) (DevSeed, error) {
+	r := reader{getenv: getenv}
+	c := DevSeed{DatabaseURL: r.databaseURL("DATABASE_URL"), APIKeyPepper: r.pepper("API_KEY_PEPPER")}
+	if v := getenv("API_KEY_PEPPER"); v != "" && !strings.HasPrefix(v, devPrefix) {
+		r.fail("API_KEY_PEPPER", "must start with \""+devPrefix+"\": the seed is for development only")
+	}
+	return c, r.err()
+}
+
+// LoadInternalAddr reads the address of the internal listener, for the health check command.
+func LoadInternalAddr(getenv func(string) string) (string, error) {
+	r := reader{getenv: getenv}
+	return r.internalAddr(), r.err()
+}
+
+// reader collects the problems found while reading variables.
+type reader struct {
+	getenv func(string) string
+	errs   []error
+}
+
+func (r *reader) fail(name, rule string) {
+	r.errs = append(r.errs, fmt.Errorf("%s %s", name, rule))
+}
+
+func (r *reader) err() error { return errors.Join(r.errs...) }
+
+func (r *reader) required(name string) (string, bool) {
+	v := r.getenv(name)
+	if v == "" {
+		r.fail(name, "is required")
+	}
+	return v, v != ""
+}
+
+func (r *reader) secret(name string) Secret {
+	v, _ := r.required(name)
+	return NewSecret(v)
+}
+
+func (r *reader) pepper(name string) Secret {
+	v, ok := r.required(name)
+	if ok && len(v) < minPepperBytes {
+		r.fail(name, fmt.Sprintf("must be at least %d bytes long", minPepperBytes))
+	}
+	return NewSecret(v)
+}
+
+func (r *reader) databaseURL(name string) Secret {
+	v, ok := r.required(name)
+	if !ok {
+		return Secret{}
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" || u.Path == "" || u.Path == "/" {
+		r.fail(name, "must be a URL of the form postgres://user:password@host:port/database")
+		return Secret{}
+	}
+	return NewSecret(v)
+}
+
+func (r *reader) origin(name string) *url.URL {
+	v, ok := r.required(name)
+	if !ok {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		r.fail(name, "must be an http or https origin without credentials, path or query")
+		return nil
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}
+}
+
+func (r *reader) internalAddr() string {
+	return r.listenAddr("INTERNAL_LISTEN_ADDR", "127.0.0.1:9090")
+}
+
+func (r *reader) listenAddr(name, fallback string) string {
+	v := r.getenv(name)
+	if v == "" {
+		return fallback
+	}
+	_, port, err := net.SplitHostPort(v)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if err != nil {
+		r.fail(name, "must have the form host:port or :port")
+	}
+	return v
+}
+
+func (r *reader) positiveInt(name string, fallback int64) int64 {
+	v := r.getenv(name)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		r.fail(name, "must be a positive integer")
+	}
+	return n
+}
+
+func (r *reader) logLevel() slog.Level {
+	switch strings.ToLower(r.getenv("LOG_LEVEL")) {
+	case "debug":
+		return slog.LevelDebug
+	case "", "info":
+		return slog.LevelInfo
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		r.fail("LOG_LEVEL", "must be debug, info, warn or error")
+		return slog.LevelInfo
+	}
+}

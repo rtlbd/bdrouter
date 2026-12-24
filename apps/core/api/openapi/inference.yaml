@@ -1,0 +1,79 @@
+openapi: 3.1.0
+info:
+  title: BDRouter Inference API
+  version: 0.1.0
+  description: |
+    The OpenAI-compatible API that customer applications call, under the path prefix `/v1`.
+
+    This file describes only what the server implements. It has no endpoint yet; endpoints are
+    added here together with their handlers, and a test compares the two. The server answers
+    every request with the error object below until then.
+
+    Conventions:
+
+    - Requests carry a BDRouter API key: `authorization: Bearer <key>`.
+    - Bodies are JSON in UTF-8. An unknown request field is rejected, never ignored.
+    - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
+    - Every error message is written by BDRouter. Clients branch on the HTTP status and on `code`.
+servers:
+  - url: /
+    description: The origin configured as PUBLIC_INFERENCE_BASE_URL. No domain has been chosen.
+security:
+  - apiKey: []
+paths: {}
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: A BDRouter API key.
+  headers:
+    XRequestId:
+      description: The id that BDRouter gave to the request.
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code, param]
+          properties:
+            message:
+              type: string
+              description: For humans. The text may change.
+            type:
+              type: string
+              description: The class of the error, determined by the HTTP status.
+              enum:
+                - invalid_request_error
+                - authentication_error
+                - insufficient_balance
+                - permission_error
+                - not_found_error
+                - rate_limit_error
+                - api_error
+                - upstream_error
+            code:
+              type: string
+              description: |
+                A stable code. New codes can appear within an existing status and type; treat an
+                unknown code as the general case of its type.
+              examples: [not_found, request_too_large, internal_error]
+            param:
+              type: [string, "null"]
+              description: The request field that caused the error, if there is one.
+  responses:
+    Error:
+      description: The request failed.
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.woff2 binary
+
+go.sum linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
+packages/api-client/src/generated/** linguist-generated=true

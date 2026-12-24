@@ -1,0 +1,14 @@
+# Review ownership. It takes effect only when branch protection on the default branch
+# requires code-owner review, which is a repository setting.
+
+* @zamibd
+
+# Sensitive paths, listed explicitly so that they keep a designated owner if the
+# default above is ever split between more people.
+/.github/                     @zamibd
+/deploy/                      @zamibd
+/scripts/                     @zamibd
+/apps/core/migrations/        @zamibd
+/apps/core/internal/apikeys/  @zamibd
+/apps/core/internal/billing/  @zamibd
+/apps/core/internal/wallet/   @zamibd

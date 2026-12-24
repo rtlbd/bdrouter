@@ -1,0 +1,11 @@
+[
+  {"name": "log retention absent", "path": "client.log_retention_days", "patch": {"client": {"log_retention_days": null}}},
+  {"name": "body size absent", "path": "client.max_request_body_size_mb", "patch": {"client": {"max_request_body_size_mb": null}}},
+  {"name": "rotation cooldown absent", "path": "client.vk_rotation_cooldown", "patch": {"client": {"vk_rotation_cooldown": null}}},
+  {"name": "tokenizers absent", "path": "client.usage_estimation_tokenizers", "patch": {"client": {"usage_estimation_tokenizers": null}}},
+  {"name": "origins absent", "path": "client.allowed_origins", "patch": {"client": {"allowed_origins": null}}},
+  {"name": "wildcard origin", "path": "client.allowed_origins", "patch": {"client": {"allowed_origins": ["*"]}}},
+  {"name": "wildcard host among exact origins", "path": "client.allowed_origins", "patch": {"client": {"allowed_origins": ["https://a.example", "https://*.example"]}}},
+  {"name": "disable_store absent", "path": "providers.mock-upstream.openai_config.disable_store", "patch": {"providers": {"mock-upstream": {"openai_config": {"disable_store": null}}}}},
+  {"name": "disable_store off", "path": "providers.mock-upstream.openai_config.disable_store", "patch": {"providers": {"mock-upstream": {"openai_config": {"disable_store": false}}}}}
+]

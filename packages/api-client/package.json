@@ -1,0 +1,26 @@
+{
+  "name": "@bdrouter/api-client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./management": "./src/management.ts",
+    "./admin": "./src/admin.ts"
+  },
+  "scripts": {
+    "generate:management": "openapi-typescript ../../apps/core/api/openapi/management.yaml --output src/generated/management.ts",
+    "generate:admin": "openapi-typescript ../../apps/core/api/openapi/admin.yaml --output src/generated/admin.ts",
+    "generate": "pnpm run generate:management && pnpm run generate:admin",
+    "check": "pnpm run generate:management --check && pnpm run generate:admin --check",
+    "typecheck": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

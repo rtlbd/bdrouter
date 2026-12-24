@@ -31,14 +31,15 @@ answer.** Three matter most to the business:
 
 - **No real AI provider was used.** Every result comes from a mock provider. How real providers count tokens and
   respect limits is unknown.
-- **The test pipeline has not run on GitHub**, except the secret scan. All other results come from one developer
-  machine.
+- The test pipeline has passed **once** on GitHub, for the pull request. It has not run on `main`. The measured
+  values in this report come from one developer machine.
 - The gateway's price and model lists are the vendor's **sample of five models**.
 - The gateway image has **no signature** that could prove its origin, and BDRouter keeps **no mirror** (copy of its own).
 
-**Recommendation:** keep Bifrost and go on to Phase 2 with a changed plan, after a green run on GitHub and your
+**Recommendation:** keep Bifrost and go on to Phase 2 with a changed plan. Still needed are your
 answers to four proposals: P1-01, P1-02, P1-04 and P1-08 ([section 7.1](#71-owner-decisions)). Phase 1 is not
-closed until then.
+closed until then. The owner asked on 2026-12-24 to continue without waiting, so Phase 2 has started with the recommended
+values as working defaults. That is not an approval of the single proposals.
 
 ## Contents
 
@@ -78,14 +79,16 @@ closed until then.
 | Provider | The mock upstream of this repository, in the OpenAI wire format. No provider account exists |
 | Code | Commit `044a693` plus the changes that are committed together with this report |
 | Contract run | Two full runs of `make test-contract` on 2026-12-24, 13:45 to 13:50 and 14:29 to 14:33 UTC, on a developer machine. Every check had the same outcome in both. Measured values are from the first run; in the second, the slowest log rows took up to 0.04 s longer |
-| CI run | **None to cite.** `ci.yml`, which holds the contract, end-to-end and all other test jobs, has never run on GitHub. The secret scan has: it passed for every commit pushed so far, up to `044a693` (run 51594729191) |
+| CI run | [Run 51622301400](https://github.com/rtlbd/bdrouter/actions/runs/51622301400) of `ci.yml` on 2026-12-24, 16:12 to 16:18 UTC, for commit `2077859` of pull request #2. All nine jobs passed at the first attempt, the contract and end-to-end tests among them. The secret scan passed as well |
 
 **Limits of this basis.**
 
-- The roadmap asks this report to cite a CI run. It cannot do so yet, so that acceptance criterion is open.
-- The raw result files are not in the repository. In CI they would be kept as artefacts for 90 days; until a run
-  exists, the figures below can only be checked by running the suite again.
-- Both contract runs used the same machine, so they say nothing about how the results hold on another one.
+- The CI run confirms the outcomes, not the measured values. Its contract job fails on a test without a result, on a new
+  or changed deviation, and on a recorded deviation that no longer occurs, so a pass means the same 20 deviations. The
+  result files of that run were not compared one by one.
+- The raw result files are not in the repository. CI keeps those of its own run as artefacts for 90
+  days; the figures below are from the developer machine.
+- Both local contract runs used the same machine. The CI run is the only one on another.
 - Nothing here says anything about speed under load, about a hosted environment, or about providers that do not
   speak the OpenAI format.
 
@@ -316,7 +319,7 @@ Only the owner can change these. None was in place on 2026-12-24.
 
 | Item | Needed |
 |---|---|
-| A run of `ci.yml` on GitHub. It starts with the first pull request that contains it. Failures are possible: it has never run there | To close Phase 1 |
+| A green run of `ci.yml` on `main`, after the merge of the pull request | To close Phase 1 |
 | Mirror of the gateway image | After the owner's answer |
 | The full datasheets instead of the sample of five models | Before a real model is configured |
 | Route filter in front of the gateway | Before a built-in provider |
@@ -348,9 +351,9 @@ package, so another gateway remains possible.
 Proposed in addition: build the background worker first in Phase 2, because without it holds stay open and some served
 requests go uncharged.
 
-**Before Phase 2 starts:**
+**To close Phase 1:**
 
-1. Open a pull request, get a green run of `ci.yml`, and add the run to section 1 of this report.
+1. Done: a pull request with a green run of `ci.yml`, cited in section 1 of this report.
 2. The owner reviews this report, answers P1-01, P1-02, P1-04 and P1-08, and confirms that P1-05 to P1-07 can wait.
 3. The pull request is merged and `ci.yml` is green on `main`. That closes Phase 1.
 

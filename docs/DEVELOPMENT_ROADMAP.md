@@ -260,9 +260,10 @@ No implementation starts before this review.
 Phase 1 is named "Foundation, verification and a walking skeleton". It is the only phase planned in detail,
 because its results can change the plan for every later phase.
 
-**Status on 2026-12-24: in progress.** The code and the tests exist, and the suites pass on a developer machine.
-The phase is not closed: the pipeline has not run on GitHub, and the owner has not reviewed the
-[Phase 1 report](./PHASE1_REPORT.md) yet. [Section 4.7](#47-phase-1-exit-criteria) gives the state of each exit criterion. "In the
+**Status on 2026-12-24: in progress.** The code and the tests exist, and the suites pass on a developer machine
+and on GitHub. The phase is not closed: the owner has not answered the proposals of the
+[Phase 1 report](./PHASE1_REPORT.md) yet, and the pull request is not merged. At the owner's request Phase 2 has started
+meanwhile, with the recommended values as working defaults. [Section 4.7](#47-phase-1-exit-criteria) gives the state of each exit criterion. "In the
 repository" means that the deliverables exist, with the exceptions named. Choices that this plan left open and
 that Phase 1 has made are written under the work packages as "Phase 1 record".
 
@@ -278,8 +279,8 @@ that Phase 1 has made are written under the work packages as "Phase 1 record".
 | 1.8 Migration runner and minimal schema | In the repository, with the development seed |
 | 1.9 Gateway port and adapter | In the repository. Its error mapping follows proposed dispositions |
 | 1.10 Walking skeleton | In the repository. The end-to-end test passes on a developer machine |
-| 1.11 CI pipeline | Workflows in the repository. **Only the secret scan has run on GitHub**; `ci.yml` has not |
-| 1.12 Phase 1 report | Written: [PHASE1_REPORT.md](./PHASE1_REPORT.md). It cannot cite a CI run yet, and the owner has not reviewed it |
+| 1.11 CI pipeline | Workflows in the repository. Both have passed on GitHub for the pull request; `ci.yml` has not run on `main` |
+| 1.12 Phase 1 report | Written: [PHASE1_REPORT.md](./PHASE1_REPORT.md). It cites the first CI run. The owner's answers are open |
 
 ### 4.1 Objectives
 
@@ -513,7 +514,7 @@ The production topology is not designed here. It is decided together with the ho
   container by its address although no port is published. This needs Docker Engine 28 or newer.
 - Published ports are bound to `127.0.0.1`. PostgreSQL publishes none.
 - `make dev-check` tests the isolation, the roles, the recovery of the gateway, the restart and the reset on a
-  throwaway stack. The CI job for it exists and has not run yet (see 1.11).
+  throwaway stack, and so does a CI job (see 1.11).
 - **Restart and stop.** Docker starts Bifrost again when its process fails, because one answer of a provider can end
   it (CT-13, [section 7.5](#75-phase-1-results)). The stop limits are 5 min 40 s for Bifrost and 7 min 20 s for
   Core. A unit test compares them with the limits in Core's code.
@@ -962,8 +963,8 @@ repository owner and are listed in the Phase 1 report if they are not yet in pla
   artefacts for 90 days.
   `secret-scan.yml` runs on every push to any branch and on every pull request, over the full history. Its
   scope and limits are in section 15.2 of [SECURITY.md](./SECURITY.md).
-- On 2026-12-24 the secret scan had run on GitHub and passed. **`ci.yml` had not run,** because no pull request with it
-  existed yet and `main` does not contain it. Whether its jobs pass on a GitHub runner is therefore unknown.
+- On 2026-12-24 both workflows passed on GitHub for the pull request (run 51622301400 of `ci.yml`, all nine jobs at the
+  first attempt). `main` does not contain `ci.yml` yet, so it has not run there.
 - The proof with a planted credential is part of the scan: every run, on GitHub too, first plants random secrets
   in a throwaway repository and must find them all. A branch with a planted credential was not pushed.
 - The dependency scan covers the Go modules and the frontend packages. A cool-down of 7 days applies to newly
@@ -1105,15 +1106,15 @@ Phase 1 is complete when all of the following hold.
 
 | Criterion | State |
 |---|---|
-| 1. Contract suite | Done on a developer machine: 25 results, 14 pass, 11 fail with a disposition. **Open:** the owner's approval of the proposed dispositions, and a run in CI that the report can cite |
-| 2. Balanced ledger | The end-to-end test passes on a developer machine. **Open:** a run in CI, which the criterion asks for |
-| 3. CI green | **Open.** `ci.yml` has not run on GitHub |
+| 1. Contract suite | Done on a developer machine and in CI: 25 results, 14 pass, 11 fail with a disposition. **Open:** the owner's approval of the proposed dispositions |
+| 2. Balanced ledger | Done. The end-to-end test passes on a developer machine and in CI |
+| 3. CI green | Green for the pull request. **Open:** a green run on `main`, after the merge |
 | 4. No secret in the repository | The scan of the full history passed on GitHub for every commit pushed so far. It is repeated for the final state |
 | 5. Digest in `deploy/bifrost/VERSION` | Done. The mirror of the image is a separate open item (work package 1.5) |
-| 6. Documents updated | Done for the results of the run on the developer machine. A different result in CI, or an answer of the owner, would change them again |
-| 7. Report and review | The report is [PHASE1_REPORT.md](./PHASE1_REPORT.md). **Open:** the CI run it has to cite, and the owner's review |
+| 6. Documents updated | Done. An answer of the owner may change them again |
+| 7. Report and review | The report is [PHASE1_REPORT.md](./PHASE1_REPORT.md). It cites the CI run. **Open:** the owner's answers |
 
-What closes the phase, in this order: a pull request that makes `ci.yml` run, a green run, its entry in the report,
+The pull request, its green run and the entry in the report are done. What still closes the phase, in this order:
 the owner's review with answers to P1-01, P1-02, P1-04 and P1-08 of
 [section 12.3](#123-proposals-from-phase-1-that-await-the-owner), and the merge with a green run on `main`. The dispositions
 of CT-13 and of the additional calls in CT-12 rest on P1-05 to P1-07. Proposed: at the review the owner confirms that

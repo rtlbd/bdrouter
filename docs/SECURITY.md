@@ -1518,7 +1518,7 @@ Invariants:
 **Phase 1 status.** The development Compose file has the four networks. `gw-net`, `db-net` and `cache-net` have no
 internet access and use Docker's isolated mode, because otherwise a Linux host reaches the gateway by its
 container address although no port is published; this needs Docker Engine 28 or newer. `make dev-check` tests
-the isolation on a throwaway stack. The CI job for it exists and has not run yet (section 15.3).
+the isolation on a throwaway stack, and so does a CI job (section 15.3).
 
 **Open gap for separate processes.** Bifrost listens on every interface of its container (section 7.11) and is a
 member of `db-net`, so every other member of `db-net` can reach its port there. In development this adds no
@@ -2386,9 +2386,8 @@ owner can change them. Their state was read on 2026-12-24.
   mock upstream.
 
 **Phase 1 status.** Both workflows pin every action by commit SHA, declare a read-only token, do not keep the
-checkout credential and use no secret. On 2026-12-24 the secret scan had run on GitHub and passed. **`ci.yml`, which
-runs on pull requests and on `main`, had not run yet.** Every other check that this document mentions has so far
-passed on a developer machine only.
+checkout credential and use no secret. On 2026-12-24 the secret scan and `ci.yml` passed on GitHub
+for the first pull request. `ci.yml` has not run on `main` yet, because the branch does not contain it.
 
 ### 15.4 Dependencies and images
 
@@ -2601,7 +2600,7 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 - [ ] Security-relevant contract tests: CT-01, CT-02, CT-03, CT-11, CT-14, CT-20 to CT-25, CT-28 (all have run;
       CT-14, CT-20, CT-21 and CT-22 failed, and the owner has not approved the proposed consequences, section 7.13)
 - [x] Walking skeleton builds the upstream request from scratch and re-encodes the response (non-streaming chat)
-- [ ] `ci.yml` has run on GitHub and is green
+- [x] `ci.yml` has run on GitHub and is green (for the pull request; the run on `main` follows the merge)
 - [x] Phase 1 report records every contract-test result that changes a control in this document
       ([PHASE1_REPORT.md](./PHASE1_REPORT.md) sections 2 and 3; the owner's review is open)
 

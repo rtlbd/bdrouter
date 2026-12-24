@@ -963,8 +963,8 @@ Phase 1 needs none of it.
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
 
 Phase 1, which is in progress, has taken one entry off this list: the first application code with its
-configuration, `.gitignore` and README. It is not a usable service. The continuous-integration workflows exist too, but
-only the secret scan has run on GitHub; the main workflow has not.
+configuration, `.gitignore` and README. It is not a usable service. The continuous-integration workflows exist too
+and have passed on GitHub for the first pull request.
 
 ### 10.2 Fixed constraints
 

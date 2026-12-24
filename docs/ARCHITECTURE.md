@@ -3,13 +3,13 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning); Phase 1 is in progress |
-| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
+| **Phase** | 0 (architecture planning). Phase 1 and the money core of Phase 2 are built; the staging milestone of Phase 2 is not |
+| **Date** | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
 
-This document describes the system architecture of BDRouter, a unified AI model gateway and marketplace built by Route Technologies and aimed first at customers in Bangladesh who pay in Bangladeshi taka (BDT). It records what exists in the repository today, the architecture decisions taken in Phase 0, how the components fit together, how one customer request travels through the system, and how BDRouter integrates the open-source Bifrost gateway. It is a design document: apart from the Phase 1 foundation listed in [section 11.1](#111-proposed-layout), nothing described here has been built, no server, domain, hosting environment or payment gateway exists, and every statement about Bifrost is labelled with how it was verified.
+This document describes the system architecture of BDRouter, a unified AI model gateway and marketplace built by Route Technologies and aimed first at customers in Bangladesh who pay in Bangladeshi taka (BDT). It records what exists in the repository today, the architecture decisions taken in Phase 0, how the components fit together, how one customer request travels through the system, and how BDRouter integrates the open-source Bifrost gateway. It is a design document. What of it exists as code is listed in [section 1.1](#11-status), and the sections concerned say what is still design. No server, domain, hosting environment or payment gateway exists, nothing is deployed, and every statement about Bifrost is labelled with how it was verified.
 
 This document is the home of the repository analysis, the architecture decision records, the component design, the request lifecycle, the Bifrost integration and deployment profile, the Bifrost capability verification matrix and the Bifrost contract tests. Topics that belong to a sibling document are summarised in two or three sentences and linked.
 
@@ -44,7 +44,9 @@ This document is the home of the repository analysis, the architecture decision 
 
 Phase 0 found BDRouter at a clean start and produced seven documents and nothing else: no application code, no configuration, no dependency, no deployment. The architecture below is a proposal for the owner to review. Implementation at scale starts only after that review.
 
-Phase 1 has begun since then. Its foundation (commit `de56e7e`, 2026-12-24) adds the first code, configuration and development environment; [section 11.1](#111-proposed-layout) shows what exists. There is still no deployment. The contract tests of Appendix B and a first billed request, end to end but not streamed, followed (commit `044a693`, same date). Where Phase 1 settled or contradicted something in this document, the section concerned says so.
+Phase 1 followed. Its foundation (commit `de56e7e`, 2026-12-24) adds the first code, configuration and development environment; [section 11.1](#111-proposed-layout) shows what exists. There is still no deployment. The contract tests of Appendix B and a first billed request, end to end but not streamed, followed (commit `044a693`, same date). Where Phase 1 settled or contradicted something in this document, the section concerned says so.
+
+Phase 2 (same date) added the money core: streamed chat, settlement of every failure branch, deferred settlement and recovery, the sweeper, the outbox, reconciliation levels R1 and R2, the reader of gateway evidence, the settings of the money path in `system_settings`, and the processes `edge` and `worker`. Not built: rate limits and any use of Valkey by Core, embeddings, drain mode, probes and drift checks, the management and admin APIs, reconciliation levels R3 to R6, alert delivery and the staging milestone. Several Phase 2 rules rest on questions that the owner has not answered. They are marked "working default, awaiting the owner".
 
 The technology stack was fixed by the owner: a Go backend, Vue 3 with TypeScript for the frontends, PostgreSQL, Valkey (an open-source in-memory data store compatible with the Redis protocol), Bifrost OSS (the open-source edition of the Bifrost gateway) as the AI gateway, and Docker.
 
@@ -322,7 +324,7 @@ Each record gives the decision, the rationale, the consequences and, where alter
 - **Decision.** A Bifrost virtual key is a credential that Bifrost uses to decide which providers, models and stored provider keys a request may use. BDRouter uses one static profile in v1, named `managed-default`, declared in `config.json`. Customer identity, limits and attribution are Core concerns. Core sends attribution to Bifrost only as log metadata in `x-bf-lh-*` headers, and only as opaque ids plus, on platform-initiated calls, a fixed purpose marker (`x-bf-lh-purpose`); never email addresses or names.
 - **Rationale.** Creating one virtual key per customer would put customer state into a single-replica, in-memory store (BF-20 [Verified (main)]) and make Bifrost's admin API part of sign-up. Virtual-key values are stored reversibly and returned in plaintext by the admin API unless redaction is requested (BF-30 [Verified (tag)]).
 - **Consequences.** Bifrost provides no tenant isolation for stateful objects. Its object-ownership control scopes files, batches and similar objects to the virtual key that created them (BF-34 [Verified (main); not compared with the tag]), and all BDRouter customers share one virtual key. Therefore v1 exposes no files, batches, stored responses, asynchronous jobs, realtime sessions or passthrough routes.
-- **Contract results.** CT-03 confirms the static profile and its deny-by-default lists. CT-21 fails on the rotation of its value: Bifrost stores the environment reference, not the value, so a changed variable is no rotation and the cooldown has no effect; and a value rotated through `/api` survives restarts (BF-30). The predefined consequence is to re-evaluate this record (Appendix B.3). **Proposed, for the owner to decide:** keep the static profile in `config.json`, change its value in Core and Bifrost together under drain mode or by declaring a second variable while the first stays set, and never use the rotate route. Core refuses at its start a profile key without the `sk-bf-` prefix.
+- **Contract results.** CT-03 confirms the static profile and its deny-by-default lists. CT-21 fails on the rotation of its value: Bifrost stores the environment reference, not the value, so a changed variable is no rotation and the cooldown has no effect; and a value rotated through `/api` survives restarts (BF-30). The predefined consequence is to re-evaluate this record (Appendix B.3). **Working default, awaiting the owner:** keep the static profile in `config.json`, change its value in Core and Bifrost together under drain mode or by declaring a second variable while the first stays set, and never use the rotate route. Core refuses at its start a profile key without the `sk-bf-` prefix.
 
 ### ADR-07 — Core prices every request itself
 
@@ -335,7 +337,8 @@ Each record gives the decision, the rationale, the consequences and, where alter
 - **Decision.** Every billable request follows three steps in PostgreSQL: reserve an upper bound of its cost, dispatch it, then settle on actual usage. Core computes one effective output cap and always sends exactly one field upstream to enforce it, `max_completion_tokens`. The number of choices `n` is always 1. The adapter fails the attempt as a gateway fault if the gateway reports that it dropped a token-limit parameter or converted the request to another type. A model may be listed only if its cap has been verified against the real provider (`provider_models.cap_verified`, set by CT-17 and protected by CT-20).
 - **Rationale.** A prepaid wallet is only safe if the worst case of a request is known before it is sent. The output cap is what bounds the worst case. Bifrost's compatibility plugin is on by default and can drop `max_completion_tokens` or convert a chat request to another API (BF-63 [Verified (tag)]), which would silently remove the bound; the deployment profile switches it off and the adapter checks for it anyway.
 - **Consequences.** Customers always have an output cap, either their own or a default. A request whose worst case the wallet cannot cover is refused with HTTP 402 rather than sent. Models whose provider does not honour the cap cannot be offered.
-- **Contract results.** CT-20 fails. A cap of 16 or more reaches the provider unchanged, streamed or not. **A cap below 16 is raised to 16 without a report**, with every compatibility flag `false` (BF-63), so a hold computed from a smaller cap is not an upper bound. Excluding the provider, the predefined consequence, does not fit: by the source, all providers on the OpenAI wire format share this converter. **Proposed restatement, for the owner to decide:** the guarantee holds for an effective cap of at least 16, and a smaller customer value is either raised to 16 or refused with HTTP 400. Core at present raises it, in the cap, the hold and the `x-bdrouter-max-output-tokens` header alike. The adapter's check cannot replace this rule, because Bifrost reports neither this change nor a cap lowered by `should_convert_params`.
+- **Contract results.** CT-20 fails. A cap of 16 or more reaches the provider unchanged, streamed or not. **A cap below 16 is raised to 16 without a report**, with every compatibility flag `false` (BF-63), so a hold computed from a smaller cap is not an upper bound. Excluding the provider, the predefined consequence, does not fit: by the source, all providers on the OpenAI wire format share this converter. **Working default, awaiting the owner:** the guarantee holds for an effective cap of at least 16, and Core raises a smaller customer value to 16, in the cap, the hold and the `x-bdrouter-max-output-tokens` header alike. The alternative is to refuse it with HTTP 400. The adapter's check cannot replace this rule, because Bifrost reports neither this change nor a cap lowered by `should_convert_params`.
+- **Output above the cap.** A provider that honours the cap cannot report more output than it allows. Core does not capture such a count by itself: the request waits for a person ([section 8.5](#85-failure-branches), row 9a; Q19, working default, awaiting the owner).
 
 ### ADR-09 — Holds are not ledger entries
 
@@ -367,34 +370,34 @@ Each record gives the decision, the rationale, the consequences and, where alter
 - **Decision.** Core builds the upstream request from scratch. No customer header is forwarded. Body fields are validated against a per-endpoint allow-list and unknown fields are rejected with HTTP 400 `unsupported_parameter`. Content URLs must be `data:` URIs in v1; `http` and `https` content URLs are rejected. Responses are re-encoded by Core (ADR-04): `extra_fields`, `usage.cost`, `x-bifrost-*` headers and provider headers never reach customers, and error messages are written by Core.
 - **Rationale.** Many request headers and the body field `fallbacks` change gateway behaviour (BF-55 [Verified (main; identifier present at tag)]). Bifrost can fetch customer-supplied content URLs from its own network position (BF-66 [Verified (main; identifier present at tag)]), which would be a server-side request forgery surface inside the private network. A deny-list would miss whatever the next gateway release adds; an allow-list does not.
 - **Consequences.** New upstream parameters are unavailable until Core adds them. Customers cannot reference images by URL in v1. The per-endpoint allow-list is in the [API specification](./API_SPECIFICATION.md).
-- **Contract results.** CT-11 and CT-23 pass: a request with only Core's headers is sufficient, and each control header that was tried shows why customer headers must not pass. The list of such headers in BF-55 was incomplete, which is the case for an allow-list. Bifrost drops unknown body fields without a word, so Core must refuse them itself. For the answers a non-streamed chat can get, `make test-integration` sends recorded answers of the pinned image through the whole of Core and compares the complete body and header names; `make test-adapter` fails when the image sends something other than the recording. Streams and embeddings need the same test when Core offers them.
+- **Contract results.** CT-11 and CT-23 pass: a request with only Core's headers is sufficient, and each control header that was tried shows why customer headers must not pass. The list of such headers in BF-55 was incomplete, which is the case for an allow-list. Bifrost drops unknown body fields without a word, so Core must refuse them itself. For the answers a non-streamed chat can get, `make test-integration` sends recorded answers of the pinned image through the whole of Core and compares the complete body and header names; `make test-adapter` fails when the image sends something other than the recording. Streams have such tests since Phase 2: `TestStreamBytes` in `internal/inference` compares the bytes that Core writes, and `TestStreaming` in `tests/e2e` rebuilds each event of a streamed answer through the running system from the documented fields and compares it. Embeddings need the same test when Core offers them.
 
 ### ADR-14 — Explicit `provider/model`, no fallbacks
 
 - **Decision.** In v1 Core always sends an explicit `provider/model` and never sends `fallbacks`. Bifrost's same-provider retries stay enabled with a small `max_retries` (1 is recommended). Cross-provider fallback chains, authored by Core and priced by the route that actually served, are Later.
 - **Rationale.** A bare model name makes Bifrost choose a provider by weight and add fallbacks on its own (BF-33 [Verified (main; identifier present at tag)]). Different providers have different prices, so a request priced for one route could be served by another. One logical request can already cause several upstream calls through retries (BF-47 [default `max_retries` Verified (tag); remainder Verified (main)]).
 - **Consequences.** If the single route of a model is down, the model is down. Earlier attempts inside a Bifrost retry may be billed by the provider; that cost is absorbed and made visible in reconciliation.
-- **Contract results.** CT-24 passes: with an explicit provider only that provider is called, while a bare model name or the field `fallbacks` reaches a second one. CT-12 fails on the number of calls: Bifrost tries another key after a refused one in addition to `max_retries`, so a provider with n keys can be called `max_retries` + n times (3 calls observed with 1 retry and 2 keys). **Proposed:** one key per provider at first, as in the template; [section 8.4](#84-timeout-hierarchy) has the formula.
+- **Contract results.** CT-24 passes: with an explicit provider only that provider is called, while a bare model name or the field `fallbacks` reaches a second one. CT-12 fails on the number of calls: Bifrost tries another key after a refused one in addition to `max_retries`, so a provider with n keys can be called `max_retries` + n times (3 calls observed with 1 retry and 2 keys). **Working default, awaiting the owner:** one key per provider, as in the template. The configuration lint fails when the keys and retries of a provider no longer fit into Core's limit; [section 8.4](#84-timeout-hierarchy) has the formula.
 
 ### ADR-15 — Usage source hierarchy
 
 - **Decision.** Settlement uses the best available source of usage, in this order: `provider_reported` (usage returned inline) > `gateway_reported` (a Bifrost log row carrying provider usage) > `gateway_estimated` (Bifrost's tokenizer estimate) > `core_estimate` (Core's own estimate from what it relayed) > `none`. The source is stored on every usage record. An estimated source may be charged in three cases only: a customer-initiated termination; a success that arrives with zero usage; and a stream that Bifrost itself ended on its deadline or idle timeout and whose inline `billed_usage` is marked estimated (a charging-policy row the owner confirms under OD-03). An estimated charge is flagged `estimated = true` and is capped by the hold. After a Core crash or a Core backstop timeout a request may be captured only from provider-reported usage found in gateway evidence (`gateway_reported`); estimate-only evidence is never charged in these cases: the hold is released or expired, the cost is absorbed and a reconciliation item is opened.
 - **Rationale.** Inline usage is the provider's own count. Everything else is progressively weaker evidence, and a customer should be able to see when a charge rests on an estimate.
 - **Consequences.** Every usage record says where its numbers came from. Some provider cost is absorbed when no chargeable evidence exists.
-- **Contract results.** CT-04, CT-05, CT-07 and CT-18 confirm the inline usage and the log row. Of the two ways in which Bifrost ends a stream, **only the idle timeout carries `billed_usage`**; the request timeout, which this record calls the deadline, ends a stream only while the provider has sent no response headers, and then there is no usage (CT-09, CT-26, both fail; BF-46). A stream that falls silent after its finish reason ends as a *success* with `total_tokens` 0, which is the usage-unknown case, not a free answer. An impossible count, such as a negative one (BF-77), is refused by Core and never charged.
+- **Contract results.** CT-04, CT-05, CT-07 and CT-18 confirm the inline usage and the log row. Of the two ways in which Bifrost ends a stream, **only the idle timeout carries `billed_usage`**; the request timeout, which this record calls the deadline, ends a stream only while the provider has sent no response headers, and then there is no usage (CT-09, CT-26, both fail; BF-46). A stream that falls silent after its finish reason ends as a *success* with `total_tokens` 0, which is the usage-unknown case, not a free answer. An impossible count, such as a negative one (BF-77), is never charged as reported. Core treats such a success as usage unknown: evidence first, then its own estimate, flagged and at most the hold (Q22, working default, awaiting the owner). In a stream Core may not see a negative count: `make test-adapter` shows that Bifrost turned one into 0.
 
 ### ADR-16 — Disconnects: drain by default
 
 - **Decision.** Non-streaming requests, and streams before the first output chunk, are always drained: when the customer disconnects, Core keeps the gateway call open to completion (bounded by the output cap and the maximum duration) and settles on exact inline usage. For streams after the first chunk the policy is set per upstream model: `on_disconnect = drain` (the default) or `cancel`. `cancel` is an explicit per-model opt-in, allowed only when `provider_models.cancel_billing` has been verified as `partial` or `none`; the default `unknown` forces drain.
 - **Rationale.** When a caller disconnects, Bifrost records no usage for non-streaming calls and nothing for streams that had not yet produced a chunk, and its estimate for cancelled streams is conditional (BF-46 [Verified (tag); whether the estimate survives disabled content logging is Unverified]). Cancelling in those cases would let a customer cause provider cost and pay nothing.
-- **Consequences.** Drain bills output the customer did not receive; the amount is exact and bounded by the cap. Cancel bills an estimate. Which of the two the owner prefers per model is owner decision OD-02.
+- **Consequences.** Drain bills output the customer did not receive; the amount is exact and bounded by the cap. Cancel bills an estimate. Which of the two the owner prefers per model is owner decision OD-02. **Built in Phase 2:** drain, always, as the working default. `cancel` is not built, and no setting switches it on.
 - **Contract results.** CT-08, CT-19 and CT-22 confirm the reading, so both options remain technically possible. A cut-off non-streaming call, or a stream before its first chunk, leaves a row without tokens; draining gives exact usage. After the first chunk a cancel stops the upstream call within about 0.5 s and leaves a flagged estimate, also with content logging disabled. The estimate counts what Bifrost received, up to 22 tokens more than was delivered in the tests, so the rule that the charge never exceeds the shrunken hold is needed. Bifrost's own policy `on_client_disconnect: complete` keeps the upstream call alive and records exact usage; it would protect the evidence when Core crashes, but would rule out `cancel`. The template leaves it at `cancel`.
 
 ### ADR-17 — The reservation row is the single settlement gate
 
 - **Decision.** Every close of a reservation is one compare-and-set update on the reservation row. Only the transaction that wins the row may touch the wallet and the ledger. The allowed transitions are `held → captured`, `held → released`, `held → expired` (by the sweeper, when no terminal evidence exists) and `expired → captured` (a late capture). One request produces at most one capture: the usage record's primary key is the `request_id` and the ledger idempotency key is `usage:<request_id>`. Settlement is delivered by three layers in order: inline settlement, the deferred settlement worker, the sweeper. The worker performs deferred settlement, the recovery of holds whose lease has lapsed, and late captures; the sweeper only expires holds that are past `expires_at` with no terminal evidence.
 - **Rationale.** Several actors can try to close the same request: the request handler, the worker after a crash, the sweeper after expiry, and late evidence. A single conditional update makes the race harmless, because exactly one of them changes the row.
-- **Consequences.** Settlement is idempotent by construction. A property test over the interleavings of these actors is an exit criterion of Phase 2.
+- **Consequences.** Settlement is idempotent by construction. The tests are in `apps/core/internal/settlement/`: `TestEveryOrder` runs the orders of these actors, `TestRandomOrders` random ones and `TestRealConcurrency` parallel ones, against PostgreSQL; further tests end the process at each step. A trigger on `wallet_reservations` refuses every other transition in the database itself.
 
 Illustrative shape of the gate (not implementation code):
 
@@ -411,7 +414,7 @@ RETURNING *;
 
 - **Decision.** Valkey holds rate-limit counters, a sealed authentication cache (entries carry a message authentication code written by Core and live at most 30 seconds), concurrency leases and wake-up hints. Losing or corrupting Valkey must not lose or create money or grant access. The eviction policy is `maxmemory-policy volatile-lru`; every cache key has a time to live; concurrency slots are leases with an expiry that the owning request refreshes.
 - **Rationale.** An in-memory store can be flushed, evicted or poisoned. Anything that must be right goes to PostgreSQL.
-- **Consequences.** When Valkey is unavailable, Core falls back to a conservative in-process limiter and authenticates against PostgreSQL. Throughput drops; correctness does not.
+- **Consequences.** When Valkey is unavailable, Core falls back to a conservative in-process limiter and authenticates against PostgreSQL. Throughput drops; correctness does not. Core does not use Valkey yet: every key is looked up in PostgreSQL, and limits come in Phase 3.
 
 ### ADR-19 — PostgreSQL: one server, two databases, separate roles
 
@@ -424,12 +427,12 @@ RETURNING *;
 - **Decision.** One Bifrost instance. It is a single point of failure for inference; Core degrades cleanly by answering HTTP 503 and releasing holds. High-availability options are evaluated later, and each needs its own contract-test run: (a) several fully independent Bifrost instances, each with its own configuration and log database and an identical `config.json`, with Core recording which instance served a request (`gateway_instance`) and fetching evidence from that instance; (b) Bifrost Enterprise; (c) a different data plane behind the port of ADR-04.
 - **Rationale.** The open-source gateway does not synchronise state between processes (BF-20 [Verified (main)]). Clustering and high availability are Enterprise-only (BF-10 [Enterprise-only]).
 - **Consequences.** A Bifrost restart interrupts inference, which is why a drain mode exists (ADR-29).
-- **Contract results.** CT-13 fails: one answer of a provider with a negative token count ends the whole Bifrost process (BF-77). With a single replica that interrupts every customer. The development environment restarts the process. **Proposed:** every deployment does the same and raises an alert, and the telemetry plugin that fails is switched off once the owner agrees ([section 7.3](#73-deployment-hardening-profile)).
+- **Contract results.** CT-13 failed in Phase 1: one answer of a provider with a negative token count ends the whole Bifrost process (BF-77), which with a single replica interrupts every customer. The plugin that fails, telemetry, is now switched off in the template (working default, awaiting the owner; [section 7.3](#73-deployment-hardening-profile)), and CT-13 passes. Its control shows that the process still ends with the plugin on. The development environment also restarts a process that ended. **Proposed:** every deployment does the same and raises an alert.
 - **Rejected alternatives.** The vendor-documented multi-node mode with file-only configuration [Docs-only] is not usable, because running without a configuration store removes admin authentication from `/api` (BF-53 [Verified (tag)]).
 
 ### ADR-21 — Modular monolith
 
-- **Decision.** One Go module and one binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer management API and payment webhooks), `admin` (staff admin API on its own listener), `worker` (background jobs), `migrate`, `staff` (operator command line, for example `bdrouter staff create`) and `serve` (all listeners in one process, for development and early staging). No microservices in v1.
+- **Decision.** One Go module and one binary, `bdrouter`, with the subcommands `edge` (public inference ingress), `api` (customer management API and payment webhooks), `admin` (staff admin API on its own listener), `worker` (background jobs), `migrate`, `staff` (operator command line, for example `bdrouter staff create`) and `serve` (all listeners and the background jobs in one process, for development). No microservices in v1.
 - **Rationale.** The team starts from an empty repository. Wallet, ledger and usage must change in one database transaction, which is simplest inside one codebase. Subcommands let the processes be scaled and isolated separately without splitting the code.
 - **Consequences.** Module boundaries are enforced by package structure, not by network boundaries. The processes share one database schema and one release.
 - **Rejected alternatives.** Microservices in v1.
@@ -483,7 +486,7 @@ RETURNING *;
 - **Decision.** `deploy/bifrost/config.json`, containing environment references only, is the only place where providers, platform keys and virtual-key profiles are declared. It sets `source_of_truth: "config.json"`. The Bifrost dashboard and admin API are never used for writes, and Core never mutates Bifrost. Core's admin "provider management" edits the Core catalog only. A route cannot become `active` without a successful probe through the gateway, and a worker drift check verifies that every active route stays routable. Changing gateway configuration needs a Bifrost restart, performed under a drain mode (`system_settings.inference_drain`).
 - **Rationale.** Under the default `split` mode, edits made through the dashboard or admin API survive restarts and entries removed from the file are not removed from the database; under `config.json` mode the file is authoritative at each start (BF-64 [Verified (tag)]). A reviewed file in version control is the only way to know what the data plane is configured to do.
 - **Consequences.** Adding a provider, a model on an existing provider, or a rotated platform key is a reviewed file change plus a restart. The restart requirement is an accepted operational limit of v1. The runbook is in [section 7.5](#75-restart-and-drain-runbook).
-- **Contract results.** CT-21 fails. Confirmed: edits and additions to declared sections are reverted or pruned at the next start, also in the seventeen sections that the template now declares as empty. Without those declarations every addition survived, and an added proxy broke all requests. **The file is not authoritative for four things:** the datasheet URLs under `framework.pricing`, a key value rotated through `/api`, and skills and prompt folders, for which the template has no section (BF-64). The predefined consequence is to re-evaluate this record. **Proposed, for the owner to decide:** keep config-as-code; extend the drift check to these four; forbid the rotate route in the runbook.
+- **Contract results.** CT-21 fails. Confirmed: edits and additions to declared sections are reverted or pruned at the next start, also in the sections that the template declares as empty. Without those declarations every addition survived, and an added proxy broke all requests. The telemetry plugin that the file switches off can be switched on through `/api`, and a restart undoes that. **The file is not authoritative for four things:** the datasheet URLs under `framework.pricing`, a key value rotated through `/api`, and skills and prompt folders, for which the template has no section (BF-64). The predefined consequence is to re-evaluate this record. **Proposed, for the owner to decide:** keep config-as-code; extend the drift check to these four; forbid the rotate route in the runbook.
 
 ### ADR-30 — All hostnames and origins are configuration
 
@@ -516,17 +519,29 @@ Core is a modular monolith (ADR-21): one Go module that builds one binary, `bdro
 | `bdrouter edge` | Public inference ingress: the OpenAI-compatible API under `/v1` and the whole request lifecycle of section 8 | Public, behind the reverse proxy | `core-edge` |
 | `bdrouter api` | Customer management API under `/api/v1`, the public catalog endpoints, and (later) payment webhooks | Public, behind the reverse proxy | `core-api` |
 | `bdrouter admin` | Staff admin API under `/admin/v1` | Separate listener, not publicly routed by default | `core-admin` |
-| `bdrouter worker` | Background jobs: deferred settlement, recovery of holds whose lease has lapsed, late capture, the reservation sweeper, outbox consumers, usage rollups, reconciliation, partition maintenance, audit chain head export and verification, route probes (including those queued by the Admin API), gateway drift checks and evidence collection | None for customers | `core-worker` |
+| `bdrouter worker` | Background jobs. Built: deferred settlement, recovery of holds whose lease has lapsed, late capture, the reservation sweeper, the outbox consumer, reconciliation R1 and R2. Later: usage rollups, R3 to R6, partition maintenance, audit chain head export and verification, route probes (including those queued by the Admin API), gateway drift checks | None for customers | `core-worker` |
 | `bdrouter migrate` | Applies forward-only SQL migrations to database `bdrouter`, then exits | None | Runs as a one-shot job |
 | `bdrouter staff` | Operator command line, for example `bdrouter staff create` to create the first staff user | None | Run by an operator |
-| `bdrouter serve` | All listeners and the worker in one process, for development and early staging | All of the above | `core` in the development Compose file |
+| `bdrouter serve` | All listeners and the worker's jobs in one process, for development | All of the above | `core` in the development Compose file |
 | `bdrouter healthcheck` | Helper for container health checks, added in Phase 1: requests `GET /readyz` of the process in the same container, on the port of `INTERNAL_LISTEN_ADDR`, and exits non-zero unless the answer is 200. The runtime image has no shell and no HTTP client, so the binary brings its own. | None | Run inside the container of a serving process |
 
-At the foundation commit `serve`, `migrate` and `healthcheck` run. `edge`, `worker`, `api`, `admin` and `staff` are recognised and exit with a message that names the phase that delivers them (Phase 2 for `edge` and `worker`, Phase 3 for the others).
+`edge`, `worker`, `serve`, `migrate` and `healthcheck` run. `api`, `admin` and `staff` are recognised and exit with the message that they are not available until Phase 3. The three long-running processes differ as follows:
+
+| | `edge` | `worker` | `serve` |
+|---|---|---|---|
+| Listeners | Inference and internal | Internal only | Inference, management, admin and internal |
+| Background jobs | None | All that are built | All that are built |
+| Ready when | PostgreSQL answers and the gateway passes its canary | PostgreSQL answers. A gateway that is away is an alert (`evidence_unavailable`), not a reason to be unready | As `edge` |
+| Profile key of the gateway | Required | Not used today; probes will need it | Required |
+| Administrative credential of the gateway | **Refused: the process does not start with it** | Required | Required |
+
+**What a process refuses at its start.** None of the three accepts `MIGRATE_DATABASE_URL`, the credential that owns the schema. A secret that contains `dev-only-`, also inside a URL or percent-encoded, is refused unless `BDROUTER_ENVIRONMENT` is `development`. Only the development Compose file sets that. The check covers the secrets that Core itself reads, not those of PostgreSQL and Bifrost.
+
+**The jobs** run at fixed intervals, set by `SETTLEMENT_INTERVAL` (5 s), `SWEEPER_INTERVAL` (30 s), `OUTBOX_INTERVAL` (5 s) and `RECONCILIATION_INTERVAL` (5 min), each between 100 ms and 1 h. A job that ends early ends the process with an error, so that the platform restarts it.
 
 Every process exposes the internal endpoints `GET /healthz` (liveness), `GET /readyz` (readiness) and `GET /metrics`, none of which is routed publicly.
 
-The processes hold no durable state of their own. Durable state is in PostgreSQL; shared short-lived state (rate-limit counters, concurrency leases) is in Valkey; a small amount of approximate state (rejection counters, a fallback limiter) is held in process memory and is allowed to be lost.
+The processes hold no durable state of their own. Durable state is in PostgreSQL; shared short-lived state (rate-limit counters, concurrency leases) will be in Valkey, which Core does not use yet; a small amount of approximate state (rejection counters, a fallback limiter) is held in process memory and is allowed to be lost.
 
 ### 6.2 Packages
 
@@ -534,20 +549,21 @@ All packages live under `apps/core/internal/`. The table gives each package and 
 
 | Package | Responsibility |
 |---|---|
-| `platform` | Shared technical foundations: configuration, database access, Valkey access, logging, telemetry, cryptography helpers, HTTP helpers, the clock, id generation |
+| `platform` | Shared technical foundations: configuration, the settings in `system_settings`, database access, Valkey access, logging, telemetry, cryptography helpers, HTTP helpers, the clock, id generation |
 | `identity` | Customer users, sessions, optional multi-factor authentication, email tokens, organizations and memberships |
 | `staff` | Staff users, staff sessions, mandatory TOTP, the fixed roles |
 | `apikeys` | Creation, hashing, lookup, rotation and revocation of BDRouter API keys |
 | `catalog` | Providers, provider models, public models, gateway profiles, routes and route probes |
 | `pricing` | Provider price versions, model price versions, exchange-rate versions and price calculation |
 | `wallet` | Wallets, reservations and the double-entry ledger |
-| `billing` | Settlement and usage records |
+| `billing` | The transactions that close a request: capture, release, park, expire, late capture; usage records and outbox events |
+| `settlement` | The loops of the worker and the sweeper: they claim holds, read evidence and decide; `billing` moves the money |
 | `payments` | The `payments.Provider` port, the manual top-up flow and (later) gateway adapters |
 | `byok` | Customer provider credentials (later phase) |
 | `inference` | The public inference handlers and the lifecycle orchestrator of section 8 |
 | `ratelimit` | Request, token and concurrency limits |
 | `analytics` | Usage rollups and usage queries |
-| `reconciliation` | Reconciliation runs and items |
+| `reconciliation` | Reconciliation runs and items, balance checkpoints and the outbox consumer |
 | `approvals` | Maker-checker approval requests |
 | `audit` | The append-only audit log |
 | `notify` | The `notify.Mailer` port and its adapters |
@@ -569,25 +585,38 @@ The port is described here as a concept, not as code. It is the complete list of
 | Operation | Purpose | Input | Output |
 |---|---|---|---|
 | `Chat` | One non-streaming chat completion | A normalised request: route, messages, parameters, the single output cap, the `attempt_id` | A normalised response with `Usage`, `ServedRoute` and `FinishReason` |
-| `ChatStream` | One streaming chat completion | As above | A stream of normalised events ending with `Usage`, `ServedRoute` and `FinishReason` |
+| `ChatStream` | One streaming chat completion | As above | A stream of normalised events, see below |
 | `Embed` | One embeddings call | A normalised request | A normalised response with `Usage` and `ServedRoute` |
-| `FetchEvidence(attempt_id)` | Look up what the gateway recorded for one upstream call; used by deferred settlement | An `attempt_id` | An evidence record (tokens, status, retries, served route, the gateway's own cost) or "not found" or "still processing" |
+| `FetchEvidence(attempt_id)` | Look up what the gateway recorded for one upstream call; used by deferred settlement | An `attempt_id` | One of three states: not found, still processing, or terminal. A terminal record says whether the call succeeded, its usage, whether that usage is an estimate, the served route and the retries |
 | `ListEvidence(window)` | Pull evidence in bulk for a time window; used by reconciliation | A time window | A list of evidence records |
-| `EvidenceHealth()` | Report whether the gateway has dropped evidence | None | The dropped-log counter |
+| `EvidenceHealth()` | Report whether the gateway has dropped evidence | None | The number of dropped records |
 | `Health()` | Report whether the data plane can serve | None | Liveness plus the result of an authenticated canary per gateway profile |
 | `Probe(route)` | Prove that one catalog route is actually routable through the gateway | A route | Success, or the reason for failure |
 
-Failures are reported as one error type, `GatewayError`, with three properties:
+**The events of a stream.** `ChatStream` returns when the gateway begins to answer. The caller then reads one event at a time, and may close the stream at any point:
+
+| Event | How often | Meaning |
+|---|---|---|
+| `Delta` | Any number | Text for the customer: `Content` or `Refusal` |
+| `Progress` | Any number | The provider sent something that holds no text for the customer, for example while a model reasons. It shows that the provider is alive and resets Core's idle timer. Nothing is sent to the customer, and it does not count as the start of the answer. |
+| `Finish` | At most once | The finish reason and the served route |
+| `StreamUsage` | At most once | The usage |
+
+The normal end comes only after the gateway's own end marker. Every other end is a `GatewayError`: one that the gateway reported, or `outcome_unknown` when the stream breaks off without a word. If the final usage had arrived before the break, it is delivered before the error. Heartbeats are not events.
+
+Failures are reported as one error type, `GatewayError` (`aigateway.Error` in the code), with these properties:
 
 | Property | Values | Meaning |
 |---|---|---|
 | `FaultDomain` | `caller`, `policy`, `provider`, `gateway` | Who caused the failure: the request itself, a gateway policy, the AI provider, or the gateway |
+| `Reason` | optional | Refines the fault domain where Core treats failures differently: `context_length`, `content_filter`, `rate_limited`, `credentials`, `policy_limit`, `timeout`, `unreachable`, `cap_not_enforced`, `outcome_unknown` |
 | `Retryable` | yes or no | Whether the same request could succeed if sent again |
-| `BilledUsage` | optional | Usage that the gateway says the provider will bill despite the failure, if it reported any |
+| `BilledUsage` | optional | Usage that the gateway says the provider will bill despite the failure, if it reported any, and whether it is an estimate |
+| `UpstreamStatus` | optional | The HTTP status, for logs and the request row only |
 
 The names in the port are Core's own. They deliberately do not match Bifrost's: for example Bifrost's fault-domain prefix `bifrost_` becomes the port's `gateway`, so that another data plane could implement the same port.
 
-Phase 1 implements `Chat` and `Health()`; the comment of the package `internal/aigateway` names the phase of each other operation. The code adds a fourth property to `GatewayError`: a `Reason` that refines the fault domain where Core treats failures differently, for example `credentials`, `timeout`, `unreachable`, `cap_not_enforced` and `outcome_unknown`. The last one means that the request was sent and its result was lost or cannot be read; the provider may bill it, so Core keeps the hold.
+`Chat`, `ChatStream`, `FetchEvidence`, `EvidenceHealth()` and `Health()` are built. `Probe` follows in Phase 4, `Embed` in Phase 5 and `ListEvidence` in Phase 6. In the code the port is several small interfaces, so that each part of Core names only what it uses: `edge` never gets the evidence reader. The reason `outcome_unknown` means that the request was sent and its result was lost or cannot be read; the provider may bill it, so Core keeps the hold.
 
 ### 6.4 Naming glossary
 
@@ -625,7 +654,7 @@ Three ways exist to use Bifrost from a Go backend. BDRouter uses the first.
 
 ### 7.2 Routes and headers Core uses
 
-This is the complete surface of Bifrost that Core touches. Everything else Bifrost offers on the same listener is unused and, where possible, switched off.
+This is the complete surface of Bifrost that Core touches or will touch. Not called yet: `POST /v1/embeddings` (Phase 5), the bulk log query (Phase 6), probes and drift checks (Phase 4). Everything else Bifrost offers on the same listener is unused and, where possible, switched off.
 
 **Inference routes, from `bdrouter edge` (customer requests and the canary) and `bdrouter worker` (probes and drift checks)**
 
@@ -649,7 +678,7 @@ No other header is sent: a customer request carries every header above except `x
 | Item | Use | Fact and label |
 |---|---|---|
 | `usage` (prompt, completion, total and cached/reasoning details) | Settlement. `prompt_tokens` is gross: it includes cache-read and cache-write tokens. A detail field that is absent means 0. `usage: null` means that the provider reported none. | BF-41 [Verified (main; identifier present at tag)]; CT-04 |
-| Final usage chunk on a stream | Settlement of streams. It is the chunk that also carries the finish reason, and it comes right before `[DONE]`. A total of zero on a successful stream means "usage unknown", not "free". | BF-42 [forced usage reporting, heartbeat and `[DONE]` Verified (tag); zero-usage behaviour Verified (main); non-OpenAI-wire converters Unverified] |
+| Final usage chunk on a stream | Settlement of streams. It is the chunk that also carries the finish reason, and it comes right before `[DONE]`. When the connection breaks after this chunk and only `[DONE]` is missing, Core treats the stream as a success with that usage. A total of zero on a successful stream means "usage unknown", not "free". | BF-42 [forced usage reporting, heartbeat and `[DONE]` Verified (tag); zero-usage behaviour Verified (main); non-OpenAI-wire converters Unverified] |
 | `: heartbeat` comment lines on a stream | Dropped by Core's stream parser | BF-42 [Verified (tag)] |
 | `extra_fields.routing_info` | Which provider, model and key actually served; recorded as the served route | BF-43 [field placement Verified (tag); routing-info content Verified (main)] |
 | `extra_fields.error_type`, `error.type`, `is_bifrost_error`, the HTTP status, and `status_code` of an error event | Mapped to the port's fault domain, see below | BF-43 [Verified (tag)], contradicted in part by CT-06 and CT-18 |
@@ -658,7 +687,7 @@ No other header is sent: a customer request carries every header above except `x
 
 None of these fields is passed on to the customer (ADR-04, ADR-13).
 
-**How the adapter finds the fault domain.** Bifrost names the domain only for its own refusals and for exhausted provider keys. An error that it passes on from the provider, a failed connection, a timeout and a full queue have no `extra_fields.error_type` (CT-06, CT-09, CT-18, CT-27). The adapter applies these rules in order; they are what the Phase 1 code does for non-streamed chat, and the dispositions behind them await the owner (Appendix B.4).
+**How the adapter finds the fault domain.** Bifrost names the domain only for its own refusals and for exhausted provider keys. An error that it passes on from the provider, a failed connection, a timeout and a full queue have no `extra_fields.error_type` (CT-06, CT-09, CT-18, CT-27). The adapter applies these rules in order; they apply to answers and to error events of a stream alike, and the dispositions behind them await the owner (Appendix B.4). `billed_usage` whose counts are all zero counts as none.
 
 | Condition | Fault domain | Remark |
 |---|---|---|
@@ -668,9 +697,10 @@ None of these fields is passed on to the customer (ADR-04, ADR-13).
 | `error_type` is `provider_credentials_exhausted` | `provider`, reason `credentials` | Failure branch 4 |
 | `error.type` is `request_dropped` | `gateway`, reason `unreachable` | The queue is full; nothing was sent to the provider (BF-74) |
 | `error.type` is `request_timed_out` or `provider_connection_failed` | `provider` | The first has the reason `timeout` |
+| An error event of a stream with `is_bifrost_error` true and no status, no type and no `error_type` | `provider`, reason `timeout` | Bifrost's idle timeout after output began; `billed_usage` is read (CT-09) |
 | `is_bifrost_error` is true, or `extra_fields.routing_info` names no provider | `gateway` | Bifrost's own errors, among them its HTTP 400 for a request it cannot read and the HTTP 500 for a stream that is silent before its first chunk |
 | Otherwise, HTTP 401, 402 or 403 | `provider`, reason `credentials` | The raw form of an exhausted platform key, which comes through with `max_retries` 0 or when several keys are all refused (CT-12). It must not look like a bad customer key. |
-| Otherwise, HTTP 400, 409, 413 or 422 | `caller` | |
+| Otherwise, HTTP 400, 409, 413 or 422 | `caller` | `error.code` `context_length_exceeded` gives the reason `context_length`; `content_filter` and `content_policy_violation` give `content_filter` |
 | Otherwise | `provider` | Among them 429 (reason `rate_limited`), 5xx, and 404, because Core and not the customer chose the provider's model id |
 
 In a stream, `status_code` of the error event takes the place of the HTTP status. No rule reads the message, and none of its text is relayed or logged: Bifrost relays the provider's text in it.
@@ -679,17 +709,17 @@ In a stream, `status_code` of the error event takes the place of the HTTP status
 
 | Call | Purpose | Fact and label |
 |---|---|---|
-| `POST /api/session/login` | Log in once with the admin credential and reuse the session cookie; log in again on HTTP 401, after a check of `/health` and with backoff: while PostgreSQL is away a valid session also gets 401, and a new login gets 500 (BF-75). Basic authentication is not used on hot paths because it runs a bcrypt comparison on every request. | BF-69 [Verified (tag)] |
-| `GET /api/logs/{id}` | Evidence for one `attempt_id`, for deferred settlement. Until the request has ended the answer is 404. | BF-45 [route Verified (tag); content Verified (main)]; CT-07 |
+| `POST /api/session/login` | Log in once with the admin credential and reuse the session cookie; log in again on HTTP 401, after a check of `/health` and with backoff: while PostgreSQL is away a valid session also gets 401, and a new login gets 500 (BF-75). As built: one session, one new login per call at most, then a pause of 1 s that doubles up to 1 min; each call may take 5 s. Basic authentication is not used because it runs a bcrypt comparison on every request. | BF-69 [Verified (tag)] |
+| `GET /api/logs/{id}` | Evidence for one `attempt_id`, for deferred settlement. Until the request has ended the answer is 404. Only a 404 that says that the log was not found counts as "no record"; the route also answers 404 when logging is off, and Core treats that as an error. Usage is read from `token_usage`, never from the columns. | BF-45 [route Verified (tag); content Verified (main)]; CT-07 |
 | `GET /api/logs?start_time=&end_time=&limit=` | Evidence in bulk by time window, for reconciliation. A row is filed under the start of its request, so a window is complete only after the maximum request duration plus the log batch interval. Bifrost ignores a malformed bound without an error, and refuses a `limit` above 1000. | BF-45 [route Verified (tag); content Verified (main)]; CT-25 |
-| `GET /api/logs/dropped` | The dropped-log counter. It lives in memory and starts at 0 after every restart, and rows lost in a crash are not counted; the worker stores the last value and treats a decrease as a restart with an unknown loss (proposed). | BF-67 [route Verified (tag); field content read on `main`]; CT-13, CT-25 |
+| `GET /api/logs/dropped` | The dropped-log counter. It lives in memory and starts at 0 after every restart, and rows lost in a crash are not counted; each R2 run stores the last value and treats a decrease as a restart with an unknown loss (sections 8.6 and 13.7). A restart between two equal values cannot be seen. | BF-67 [route Verified (tag); field content read on `main`]; CT-13, CT-25 |
 | `GET /health` | Liveness of the gateway; also called by `bdrouter edge` behind its readiness check. HTTP 503 means that a store of Bifrost is away: inference still works, but evidence is being lost, so Core counts itself as not ready. The answer can take 10 s, so the caller needs a shorter limit of its own. | BF-04 [Verified (main)]; BF-75 |
 
 Apart from the login call, which only creates a session, these calls are read-only. Core never writes to Bifrost's `/api`. The single exception is an optional, one-time provisioning call made by an operator, described under "Announcements feed" in the next section.
 
-Three platform-initiated gateway interactions come from the port rather than from a customer request: the **authenticated canary** behind `Health()` (a request made with a profile's virtual key, repeatedly and not only after a start, to prove that the key is accepted), `Probe(route)` (a minimal request for one catalog route) and the worker's **drift check**. They have no `inference_requests` row and no usage record. Each carries the log-metadata header `x-bf-lh-purpose` with the value `canary`, `probe` or `drift-check` (BF-55 [Verified (main; identifier present at tag)]; observed in the log row by CT-22), so reconciliation R3b excludes them; their cost is summed per provider as platform expense and included in the per-provider spend-rate alarm. `core-edge` runs the canary behind its readiness check; `core-worker` runs probes and drift checks, including probes requested through the Admin API, which are queued for it.
+Three platform-initiated gateway interactions come from the port rather than from a customer request: the **authenticated canary** behind `Health()` (a request made with a profile's virtual key, repeatedly and not only after a start, to prove that the key is accepted), `Probe(route)` (a minimal request for one catalog route) and the worker's **drift check**. They have no `inference_requests` row and no usage record. Each carries the log-metadata header `x-bf-lh-purpose` with the value `canary`, `probe` or `drift-check` (BF-55 [Verified (main; identifier present at tag)]; observed in the log row by CT-22), so reconciliation R3b excludes them; their cost is summed per provider as platform expense and included in the per-provider spend-rate alarm. `core-edge` runs the canary behind its readiness check. Probes and drift checks are not built yet; `core-worker` will run them, including probes requested through the Admin API, which are queued for it.
 
-**The canary chosen in Phase 1** is a chat request for the model `bdrouter-canary`, which must never exist, at the provider named by the setting `GATEWAY_CANARY_PROVIDER`. It passes only on one answer: HTTP 403 with `error_type` `policy_model_blocked`. Bifrost gives that answer after it has accepted the key and found the provider on it; a wrong, missing or inactive key gets another one (CT-03, CT-06). The request reaches no provider, costs nothing and needs no provider account, and the outage of one provider does not make Core unready. It does not prove that a provider answers; that is the task of `Probe(route)`. `GET /v1/models` cannot serve as a canary, because it answers 200 with an empty list to any key and to none (CT-02).
+**The canary** is a chat request for the model `bdrouter-canary`, which must never exist, at the provider named by the setting `GATEWAY_CANARY_PROVIDER`. It passes only on one answer: HTTP 403 with `error_type` `policy_model_blocked`. Bifrost gives that answer after it has accepted the key and found the provider on it; a wrong, missing or inactive key gets another one (CT-03, CT-06). The request reaches no provider, costs nothing and needs no provider account, and the outage of one provider does not make Core unready. It does not prove that a provider answers; that is the task of `Probe(route)`. `GET /v1/models` cannot serve as a canary, because it answers 200 with an empty list to any key and to none (CT-02).
 
 The canary has no timer of its own. Every poll of `/readyz` runs it when the last result is older than 15 s after a pass or 2 s after a failure. A key that stops working therefore turns readiness off within 15 s plus one poll interval, and only where something polls `/readyz`; the development environment polls every 10 s. This matters because a key can stop working an hour after a start that looked good (BF-30). A failed canary does not make Core refuse requests by itself.
 
@@ -705,10 +735,10 @@ Reading the label column: settings that correspond to an entry in the fact regis
 |---|---|---|---|
 | Image | Pinned to v2.9.2 by digest, mirrored to a registry BDRouter controls. Digest: `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`, recorded in `deploy/bifrost/VERSION`. The mirror does not exist yet; its location is for the owner to confirm. | Upgrades must be deliberate; no signature was found for the image, so the digest is the only integrity check | ADR-26; BF-04 [registry contents, digest and signing Unverified at Phase 0; see the note there] |
 | Replicas | One | No cross-process synchronisation exists in the open-source gateway | BF-20 [Verified (main); multi-node statement Docs-only] |
-| Port | Not published. Only `core-edge` and `core-worker` can reach it. The networks of section 12.2 do not guarantee the second part yet once the processes run apart; see the gap described there. | One listener serves inference, the admin API and the dashboard, without TLS | BF-50 [Verified (main; identifier present at tag)] |
+| Port | Not published. Only `core-edge` and `core-worker` can reach it. The networks of section 12.2 ensure the second part. | One listener serves inference, the admin API and the dashboard, without TLS | BF-50 [Verified (main; identifier present at tag)] |
 | Path-filtering proxy in front of Bifrost | **Mandatory from the moment a built-in provider `openai` is declared**, because CT-14 failed (the predefined consequence). It lets through `POST /v1/chat/completions`, `POST /v1/embeddings`, `GET /health` and the management calls of section 7.2, and nothing else. The template declares a custom provider only and does not need it yet; no proxy exists. | `/chatgpt_passthrough` ignores the empty passthrough block (BF-71). The native file routes of built-in providers, `/v1/async/*` and `/v1/models` are not covered by that block either (CT-02, CT-11, CT-14). | BF-50 [Verified (main; identifier present at tag)]; BF-71 [Verified (tag); see the note there] |
 | Egress | Restricted to provider hosts and, if one is used, a datasheet mirror. In development Bifrost has no route to the internet at all (section 12.2). Proposed with CT-14: this restriction is a requirement of every deployment with a built-in provider, not only an intent. | Limits what a compromised or misbehaving gateway can reach; blocks the vendor-hosted default calls | BF-60, BF-72 [Verified (main; identifier present at tag)] |
-| Restart policy | Restart when the process ends with an error; `restart: on-failure` in development. Proposed for every deployment, with an alert. | One answer with a negative token count ends the process. The policy brings back the gateway, not the requests in flight, and a faulty provider can repeat the crash with every answer. | BF-77 [Observed (CT-13)] |
+| Restart policy | Restart when the process ends with an error; `restart: on-failure` in development. Proposed for every deployment, with an alert. | Bifrost is the only way to every model, whatever ends its process. The one known cause, a negative token count, is prevented by the telemetry setting below. The policy brings back the gateway, not the requests in flight. | BF-77 [Observed (CT-13)] |
 | Stop grace period | Longer than Core's maximum request duration plus 30 s; 5 min 40 s in development | On SIGTERM Bifrost finishes the requests in flight without a limit of its own, then cleans up and writes the last log rows for at most 30 s. The usual 10 s of a container platform would cut both off. An idle gateway stops within a second. | BF-76 [Observed (CT-13); the 30 s limit read at the tag] |
 
 **Top level and stores**
@@ -718,7 +748,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | `version` | `2`, set explicitly | Selects the allow-list semantics the profile relies on (it is not a schema version): with `2` an empty `allowed_models`, `key_ids` or key `models` list denies everything and `["*"]` allows everything; `1` restores the older meaning in which an empty list allows everything. Deny-by-default (BF-33) depends on this value, so it is set explicitly and the configuration lint fails on any other value. | Profile key [Verified (tag), read in the configuration schema and loader]; observed by CT-03: with `1` the same empty model list lets the request through |
 | Unknown top-level keys | None may be present | The v2.9.2 configuration schema rejects unknown keys at the top level, so a misplaced key (for example `log_retention_days` or `pricing_url` at the top level instead of under `client` or `framework.pricing`) is an invalid file by that schema. **Bifrost does not apply the schema when it starts**: at the tag the validation function has no caller outside tests, and an unknown key, at the top level or in the `client` block, is ignored without a warning. The configuration lint is the only guard, so it must pass before every start with a changed file. | Profile key [Verified (tag), read in the configuration schema and in `transports/bifrost-http/lib/validator.go`]. Observed on `sha256:1d0a243b…`: a file with an unknown top-level key, `log_retention_days` at the top level and an unknown `client` key started healthy without a warning. |
 | `source_of_truth` | `"config.json"` | Makes the sections present in the file authoritative at each start: out-of-band edits are reverted and removed entries pruned. The default `split` would keep them. Exceptions: the datasheet URLs, a key value rotated through `/api`, and what has no section (BF-64). | BF-64 [Verified (tag); see the note there]; CT-21 |
-| Sections present in the file | With content: `client`, `providers`, `governance.virtual_keys`, `governance.auth_config`, `feature_flags`, `framework.pricing`. **Declared empty:** `routing_rules`, `pricing_overrides`, `model_configs`, `providers`, `teams`, `customers`, `budgets` and `rate_limits` under `governance`; `plugins`, `mcp`, `model_routers`, `agents`, `relays`, `webhooks` and `datasheet_overrides` at the top level; and `proxy_config` with `enabled: false`. The lint requires each of them. | A section missing from the file is not authoritative, and `null` counts as missing: an entry added to it through `/api` survives every restart. A routing rule then redirects requests, and a proxy or a plugin sends them elsewhere. | BF-64 [Verified (tag)]; CT-21, which shows for each empty section that an addition survives without it and is gone with it |
+| Sections present in the file | With content: `client`, `providers`, `governance.virtual_keys`, `governance.auth_config`, `feature_flags`, `framework.pricing`. **Declared empty:** `routing_rules`, `pricing_overrides`, `model_configs`, `providers`, `teams`, `customers`, `budgets` and `rate_limits` under `governance`; `mcp`, `model_routers`, `agents`, `relays`, `webhooks` and `datasheet_overrides` at the top level; and `proxy_config` with `enabled: false`. **`plugins` holds exactly one entry**, the one that switches telemetry off. The lint requires all of this. | A section missing from the file is not authoritative, and `null` counts as missing: an entry added to it through `/api` survives every restart. A routing rule then redirects requests, and a proxy or a plugin sends them elsewhere. | BF-64 [Verified (tag)]; CT-21, which shows for each empty section that an addition survives without it and is gone with it |
 | `config_store` and `logs_store` | PostgreSQL, database `bifrost`, role `bifrost` | Bifrost needs its own database; it has no schema option | BF-54 [store shape Verified (tag); remainder Verified (main)]; CT-01 |
 | Configuration store | Always enabled | With no configuration store there is no admin authentication at all | BF-53 [Verified (tag)] |
 
@@ -728,7 +758,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 |---|---|---|---|
 | `governance.auth_config` | `{admin_username: "env.…", admin_password: "env.…", is_enabled: true}` | The top-level `auth_config` is deprecated; without `is_enabled: true` authentication is treated as disabled | BF-69 [Verified (tag)]; CT-02, CT-25 |
 | `setup_token` | From an environment reference | Locks `/api` in the window before admin authentication is active | BF-53 [Verified (tag)] |
-| Holder of the admin credential | `core-worker` only | The credential equals full control of the data plane and of all platform provider keys | BF-53 [Verified (tag)] |
+| Holder of the admin credential | `core-worker` only when the processes run apart. In development the single `core` service (`bdrouter serve`) holds it, in one process with the public API. `edge` refuses to start with it. | The credential equals full control of the data plane and of all platform provider keys | BF-53 [Verified (tag)] |
 | `BIFROST_ENCRYPTION_KEY` | Set before the first start; treated as non-rotatable; backed up separately. The deployment itself must refuse to start Bifrost without it; the development Compose file does so with `${BIFROST_ENCRYPTION_KEY:?}`. | Without it, secrets are stored in plaintext, and Bifrost starts healthy and logs no warning; the key cannot be rotated without wiping the database. A start with another key on the same database fails (CT-28). | BF-54 [Verified (main); see the note there]; CT-28 |
 
 **Client settings (`client` block)**
@@ -747,15 +777,15 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | `usage_estimation_tokenizers` | Decided explicitly; the template has the empty list, which keeps Bifrost's defaults | The estimate for cancelled streams uses OpenAI tokenizers unless this is configured | BF-46 [Verified (tag)] |
 | `log_retention_days` | Set explicitly; 30 in the template | Evidence must outlive the reconciliation window; retention must be a decision, not a default (default 365). The key belongs to the `client` block, not to the top level or to a store. Proposed with CT-22: as short as evidence and reconciliation allow, because rows can hold fragments of content. | Profile key [Verified (tag), key and default read in the configuration schema] |
 | `compat` | The block is present with **every** flag `false`: `convert_text_to_chat`, `convert_chat_to_responses`, `should_drop_params`, `should_convert_params`, `azure_deepseek`, `force_reasoning_only_models_to_responses`, `convert_decision_to_responses` | The compatibility plugin is on by default when its flags are omitted and can drop the output cap or convert the request type | BF-63 [Verified (tag)]; CT-20 |
-| `drop_excess_requests`, and `concurrency_and_buffer_size` per provider | Not set in the template, so a full queue makes a request wait without any signal. With `drop_excess_requests: true` Bifrost answers 503 `request_dropped` at once and sends nothing. The owner decides; nothing is changed. | Overload shows only as latency today | BF-74 [Observed (CT-27)] |
+| `drop_excess_requests`, and `concurrency_and_buffer_size` per provider | `true`, and `{concurrency: 1000, buffer_size: 1000}` for every provider. The lint requires both. Working default, awaiting the owner; the two numbers were not derived from a load test. | When the queue is full Bifrost answers 503 `request_dropped` at once and sends nothing, and Core releases the hold. Without the setting a request waits without any signal. | BF-74 [Observed (CT-27)] |
 
 **Plugins, features and outbound calls**
 
 | Setting | Value | Reason | Fact and label |
 |---|---|---|---|
 | Logging plugin | Stays **enabled** | It produces the evidence rows and the estimate for cancelled streams | BF-45 [routes Verified (tag); content Verified (main)]; BF-46 [Verified (tag)] |
-| Telemetry plugin | On, because it is built in and not switched off. **Proposed, for the owner to decide:** `plugins: [{"name": "telemetry", "enabled": false}]`; the lint would then require this entry instead of an empty list. | It is the part that ends the process on a negative token count. With it switched off the process kept running and passed the negative count on, which Core refuses. The cost is Bifrost's own `/metrics`, which BDRouter does not use. | BF-77 [Observed (CT-13)] |
-| Semantic cache, MCP (Model Context Protocol) gateway, relays | Declared empty (`plugins`, `mcp`, `relays`) | Not used in v1 (ADR-24, ADR-06); an absent section could be filled through `/api` | BF-11 [Verified (main; identifier present at tag)]; CT-21 |
+| Telemetry plugin | **Off:** `plugins: [{"name": "telemetry", "enabled": false}]`. The lint requires exactly this list; an empty list would leave the plugin on, because it is built in. Working default, awaiting the owner. | It is the part that ends the process on a negative token count. With it switched off the process keeps running and passes the negative count on, which Core does not charge. The cost is Bifrost's own `/metrics`, which answers 404 and which BDRouter does not use. | BF-77 [Observed (CT-13)]; CT-02 for `/metrics` |
+| Semantic cache, MCP (Model Context Protocol) gateway, relays | Not declared in `plugins`; `mcp` and `relays` declared empty | Not used in v1 (ADR-24, ADR-06); an absent section could be filled through `/api` | BF-11 [Verified (main; identifier present at tag)]; CT-21 |
 | Asynchronous inference | No switch is used. Core never calls `/v1/async/*`. | The route is open with the profile's virtual key, and the answer of a job is stored in table `async_jobs` although content logging is off | BF-61 [Verified (main; identifier present at tag)]; observed by CT-11 and CT-22 |
 | `feature_flags.flags.warp.enabled` and `feature_flags.flags.phrase-suggestions.enabled` | `false` | Unused features switched off. A flag in the file is locked: the API answers 409 to a change. | BF-70 [Verified (tag)]; CT-21 |
 | `framework.pricing.mcp_library_sync_interval` | `0` | Disables an outbound synchronisation BDRouter does not need | BF-72 [Verified (main; identifier present at tag)] |
@@ -768,7 +798,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | Setting | Value | Reason | Fact and label |
 |---|---|---|---|
 | Providers and platform keys | Declared in `config.json` with `env.VAR` values | Configuration is code; secrets stay in the environment | BF-54 [Verified (tag)]; ADR-29 |
-| `network_config.max_retries` | `1` | A small same-provider retry budget; the default is 0. A provider can be called `max_retries` + number of keys times, so the proposal is one key per provider at first, as in the template. | BF-47 [Verified (tag) for the default]; ADR-14; CT-12 |
+| `network_config.max_retries` | `1` | A small same-provider retry budget; the default is 0. A provider can be called `max_retries` + number of keys times, so the template has one key per provider (working default, awaiting the owner). The lint compares the result with Core's limit ([section 7.4](#74-configuration-as-code)). | BF-47 [Verified (tag) for the default]; ADR-14; CT-12 |
 | Request timeout and stream idle timeout | Set explicitly per provider, following the hierarchy in [section 8.4](#84-timeout-hierarchy); 120 s and 60 s in the template | Bifrost must time out before Core does. When a stream that has started goes idle, Bifrost then reports billed usage inline; a timeout before any output records no usage and the hold is released. Defaults are 300 s and 120 s. | BF-65 [Verified (tag)]; CT-26 (the order holds; the missing usage is a dispositioned failure) |
 | `on_client_disconnect` | Left at `cancel` | Core decides between drain and cancel by keeping or closing its own connection (ADR-16) | BF-46 [Verified (tag)]; CT-08, CT-19 |
 | `passthrough` | Every provider declares `{"allowed_routes": []}`. The configuration lint fails if any provider lacks it. | Omitting the block on a built-in provider forwards every passthrough route. The empty block does **not** close `/chatgpt_passthrough`, nor the native file routes such as `/openai/v1/files` and `/v1/files`; see the path-filtering proxy above. | BF-71 [Verified (tag)], contradicted in part by CT-14 |
@@ -783,7 +813,7 @@ Reading the label column: settings that correspond to an entry in the fact regis
 | Virtual keys | Static profiles declared in `governance.virtual_keys`, each with a stable `id` and `name` and a value from an environment reference of the form `sk-bf-<uuid>` | Only `config.json` can declare a chosen value | BF-30 [Verified (tag)]; CT-03 |
 | Provider configurations on each virtual key | List exactly the allowed providers, models and key ids | Provider configurations are deny-by-default: an empty list allows nothing (with top-level `version: 2`, set above) | BF-33 [Verified (main; identifier present at tag)]; CT-03 |
 | Canary per profile | Core's readiness for the data plane requires an authenticated canary per profile, repeated and not only after a start (section 7.2). Core also refuses to start with a profile key that lacks the prefix `sk-bf-`; the check is in the adapter (ADR-04). | A value without the `sk-bf-` prefix is replaced by a generated one and Bifrost boots healthy, with only a warning in its log. **On a database that already has the key, the wrong value goes on working until `vk_rotation_cooldown` ends, one hour in the template, so a canary after the start passes and every request fails later.** An unresolved environment reference on an existing database skips the key: Bifrost is healthy and Core gets 401. On an empty database it makes Bifrost exit instead. | BF-30 [Verified (tag); see the note there]; CT-03; CT-21 failed on the first start with an existing database |
-| Bifrost budgets and rate limits | Not used for tenants. Provider-level budgets are optional. | They are ineffective for custom providers and approximate otherwise. The primary blast-radius guard is on Core's side: a per-provider spend-rate alarm computed from total provider cost in Core's usage records (`provider_cost_usd + coalesce(absorbed_cost_usd, 0)`) plus the cost of platform-initiated calls (probe, canary, drift check), priced from their evidence rows marked `x-bf-lh-purpose`. | BF-32, BF-48 [Verified (main; identifier present at tag)] |
+| Bifrost budgets and rate limits | Not used for tenants. Provider-level budgets are optional. | They are ineffective for custom providers and approximate otherwise. The primary blast-radius guard will be on Core's side (not built yet): a per-provider spend-rate alarm computed from total provider cost in Core's usage records (`provider_cost_usd + coalesce(absorbed_cost_usd, 0)`) plus the cost of platform-initiated calls (probe, canary, drift check), priced from their evidence rows marked `x-bf-lh-purpose`. | BF-32, BF-48 [Verified (main; identifier present at tag)] |
 
 **Later: BYOK instance**
 
@@ -828,17 +858,17 @@ The template that implements this profile for development is `deploy/bifrost/con
 
 ### 7.4 Configuration as code
 
-ADR-29 makes `deploy/bifrost/config.json` the single declaration of what the data plane may do. Three mechanisms keep Core's catalog and that file in step, because they are two separate sources: Core's admin API edits catalog rows in database `bdrouter`, while Bifrost knows only what the file declares.
+ADR-29 makes `deploy/bifrost/config.json` the single declaration of what the data plane may do. Three mechanisms keep Core's catalog and that file in step (the lint is built, probe and drift check follow in Phase 4), because they are two separate sources: Core's admin API edits catalog rows in database `bdrouter`, while Bifrost knows only what the file declares.
 
 | Mechanism | What it does |
 |---|---|
 | Probe before activation | A route cannot become `active` until `Probe(route)` has succeeded through the gateway. The result is stored on the route (`last_probe_at`, `last_probe_status`, `last_probe_error`). The admin API exposes `POST /routes/{id}/probe`, which queues the probe; `core-worker` executes it and writes the result. |
 | Drift check | A worker job periodically verifies that every active route is still routable, and reports the result under "gateway health" in the admin API together with the canaries and the dropped-log counter. **Proposed after CT-21:** it also compares `framework_config` of `GET /api/config` with the template and reports skills and prompt folders, which no section of the file prunes. |
-| Configuration lint | A check in continuous integration validates the configuration template. It is `make bifrost-lint`, with its rules in `tests/bifrostlint/`. Its core is an exact, case-sensitive list of every key the reviewed file may contain, at every level: an unknown, misspelled, misplaced or repeated key fails, and so does a known key in another letter case, which Bifrost would obey. A new setting therefore fails until it is reviewed and added to `profile.go`. Further rules check values: the empty passthrough block, top-level `version` 2, credentials only as `env.` references, the switches of section 7.3, the sections declared empty, pinned `file:///` datasheets, and exact lists of models and keys. Bifrost does not validate the file itself (section 7.3), so nothing else catches a wrong key. **What it does not do:** check every value, for example a different `base_url`, or compare the timeout formula of [section 8.4](#84-timeout-hierarchy) with Core's limit (proposed after CT-12). |
+| Configuration lint | A check in continuous integration validates the configuration template. It is `make bifrost-lint`, with its rules in `tests/bifrostlint/`. Its core is an exact, case-sensitive list of every key the reviewed file may contain, at every level: an unknown, misspelled, misplaced or repeated key fails, and so does a known key in another letter case, which Bifrost would obey. A new setting therefore fails until it is reviewed and added to `profile.go`. Further rules check values: the empty passthrough block, top-level `version` 2, credentials only as `env.` references, the switches of section 7.3, the sections declared empty, pinned `file:///` datasheets, telemetry off, the queue settings, and exact lists of models and keys. **Rule 8** compares the timeout formula of [section 8.4](#84-timeout-hierarchy) with Core's limits, for each provider with its own keys and retries; `TestTimeoutsOfCore` compares the lint's copy of these limits with Core's source and migration. Bifrost does not validate the file itself (section 7.3), so nothing else catches a wrong key. **What it does not do:** check every value, for example a different `base_url`; see a maximum request duration that was lowered in the database; or count the time a request waits in Bifrost's queue. |
 
 Changing a virtual-key value in the environment is **not** a rotation with an overlap, although BF-30 was read that way: the new value works at the restart and the old one is refused at once, whatever `client.vk_rotation_cooldown` says (CT-21). Two ways are proposed, for the owner to choose: Core and Bifrost receive the new value in the same change under drain mode; or the declaration refers to a second variable while the first stays set, and then both values work until the cooldown ends.
 
-`core-edge` and `core-worker` hold the gateway profile key and can reach the gateway network. `core-worker` performs probes and drift checks; a probe requested through the Admin API is queued and executed by `core-worker`. `core-api` and `core-admin` hold no gateway credential and have no route to the gateway network. They would still reach Bifrost over the database network; see the gap in [section 12.2](#122-networks).
+`core-edge` and `core-worker` can reach the gateway network. `core-edge` holds the gateway profile key; `core-worker` will need it once it performs probes and drift checks, and a probe requested through the Admin API is queued for it. `core-api` and `core-admin` hold no gateway credential and have no route to Bifrost ([section 12.2](#122-networks)).
 
 ### 7.5 Restart and drain runbook
 
@@ -871,7 +901,7 @@ Bifrost offers much more than BDRouter uses. Each item below is left unused on p
 | Bifrost capability | Why it is not used | Fact and label |
 |---|---|---|
 | Budgets | US-dollar floating-point caps checked after the fact, no reservation, no BDT; concurrent requests overshoot | BF-32 [Verified (main; identifier present at tag)] |
-| Rate limits | Same mechanism and weaknesses as budgets; counters are in process memory. Core limits tenants itself with Valkey. | BF-32 [Verified (main; identifier present at tag)] |
+| Rate limits | Same mechanism and weaknesses as budgets; counters are in process memory. Core will limit tenants itself with Valkey (Phase 3). | BF-32 [Verified (main; identifier present at tag)] |
 | Teams and customers in Bifrost governance | Customer identity is a Core concern (ADR-06) | BF-11 [Verified (main; identifier present at tag)] |
 | Request-level fallbacks and automatic provider selection | A request priced for one route must not be served by another (ADR-14) | BF-33 [Verified (main; identifier present at tag)]; BF-47 [Verified (main)] |
 | Bifrost's computed cost | Never returned to the caller; floating point; driven by a vendor price sheet. Kept as reconciliation evidence only. | BF-40 [Verified (main; identifier present at tag)] |
@@ -902,9 +932,13 @@ Every request that is dispatched to the gateway ends in exactly one of three way
 
 ### 8.2 The ten steps
 
+**What is built.** Steps 4 to 9 for chat, streamed or not, and the parts of steps 1, 2 and 10 named below. Not built yet: the per-IP limiter, the use of client-IP headers and drain mode of step 1, the Valkey cache of step 2, all of step 3, the check of a model's capabilities in step 4, the maximum age of the exchange rate in step 5, and rollups and notices in step 10.
+
 **Step 1 — Ingress.** The reverse proxy terminates TLS. Core trusts client-IP headers only when they come from configured proxy addresses. Core assigns the `request_id` (UUID version 7), which is returned in the `x-request-id` response header. The body size limit is enforced. A cheap per-IP limiter that runs before authentication, and the checksum built into every API key, reject garbage before any lookup is made. If `system_settings.inference_drain` is on, the request is refused with HTTP 503 `service_unavailable` and a `retry-after` header.
 
 **Step 2 — Authenticate.** Core parses the key and looks it up by its `key_prefix`: first in the sealed Valkey cache (entries live at most 30 seconds and are invalidated on revocation), then in PostgreSQL on a miss. The secret is compared in constant time against its stored HMAC. Core checks the key's status, expiry, scope and IP allow-list, and the organization's status. A malformed, unknown, revoked or expired key gives HTTP 401 `invalid_api_key`; a missing scope or a client address outside the allow-list gives 403 `permission_denied`; a suspended organization gives 403 `account_suspended`; an organization that is blocked because its available balance is zero or negative gives 402 `insufficient_balance` (see [API specification](./API_SPECIFICATION.md), section 3.9.3). This is 402, not 401 or 403. The block is a cached flag that can only refuse early, never admit; the reserve statement of step 6 stays the authority. The early balance refusal applies only while the organization's wallet is `active`. When the wallet is frozen or closed, Core answers 403 `wallet_inactive` at this step instead: the cached entry carries the wallet status next to the balance flag and, like the flag, it can only refuse early, never admit. A frozen wallet with a negative balance, the normal state after a chargeback, is therefore answered with 403, not 402. The only exception lies within the cache bound: for at most 30 seconds after a freeze, a cached entry that still shows the wallet as active may answer 402 at this step, or let the request pass on to step 6, where the reserve statement refuses it with 403 `wallet_inactive`.
+
+*As built:* there is no cache. Every request reads the key and then the wallet from PostgreSQL, before Core reads the body. A wallet that is not active gives 403 `wallet_inactive` whatever its balance, and an available balance of zero or less gives 402. Everything that is wrong with a key gives 401 until Phase 3 adds the 403 answers: also a missing scope, a suspended organization, and a key that is limited to certain models or addresses, because Core cannot check these limits yet.
 
 **Step 3 — Rate limit and concurrency.** Atomic scripts in Valkey enforce requests per minute per key, requests per minute per organization, concurrent requests per organization (as leases), and tokens per minute on estimated tokens. If Valkey is down, a conservative in-process limiter takes over; the safety of money never depends on Valkey. A failure gives HTTP 429 with `retry-after`.
 
@@ -912,9 +946,11 @@ Every request that is dispatched to the gateway ends in exactly one of three way
 
 **Step 5 — Price and bound.** Core loads the current price versions and exchange rate (cached by version id). If no valid price or rate exists, or the rate is too old, the request fails closed with HTTP 503 `pricing_unavailable`. Core then computes:
 
-- the **effective output cap** = the minimum of the customer's `max_tokens` or `max_completion_tokens` (if present), the model's `max_output_tokens`, and the platform cap. If the customer set none, the model's `default_output_cap` is used. The result is never below 16, because Bifrost raises a smaller cap to 16 without a report (BF-63). Core at present raises the customer's value; whether it refuses such a value instead is for the owner to decide (ADR-08);
+- the **effective output cap** = the minimum of the customer's `max_tokens` or `max_completion_tokens` (if present), the model's `max_output_tokens`, and the platform cap. If the customer set none, the model's `default_output_cap` is used. The result is never below 16, because Bifrost raises a smaller cap to 16 without a report (BF-63). Core raises the customer's value (working default, awaiting the owner; ADR-08);
 - an **input estimate that is an upper bound**, not a typical value, built from the byte and code-point counts of the messages, a per-message overhead, the size of tools and schemas, and worst-case image token counts per model family;
 - the **hold**: the worst-case cost of the estimated input and the full output cap, at worst-case rates, converted at the pinned exchange rate, plus a safety margin (`reservation_safety_bps`). For embeddings only the input term applies.
+
+The platform cap, the safety margin and the maximum request duration are rows of `system_settings` (32,768 tokens, 5 % and 300 s at first). Core reads them at most every 30 s; while they cannot be read, requests are refused with 503 `service_unavailable`.
 
 There is no automatic lowering of the cap. If the wallet cannot cover the hold, the request is refused with HTTP 402 `insufficient_balance`, stating the required and the available amounts. The cap that was applied is returned in the `x-bdrouter-max-output-tokens` response header. The exact formulas are in [Billing design](./BILLING_DESIGN.md).
 
@@ -929,11 +965,17 @@ UPDATE wallets
    AND balance_micros - reserved_micros >= :hold;
 ```
 
-The reservation expires at: database `now()` + maximum request duration + gateway retry budget + evidence grace.
+The reservation expires at: database `now()` + maximum request duration + gateway retry budget + evidence grace. The lease ends at: `now()` + maximum request duration + 1 min.
 
 **Step 7 — Dispatch.** The request status becomes `in_flight`. Through the gateway port, Core builds the upstream request from scratch (ADR-13) with `model = "<gateway_provider_name>/<upstream_model_id>"`, exactly one `max_completion_tokens` field, and `x-request-id` set to the `attempt_id`. The timeouts that apply are in [section 8.4](#84-timeout-hierarchy).
 
-**Step 8 — Relay.** For a non-streaming request, Core decodes the gateway response, normalises the usage and re-encodes an OpenAI-shaped response. For a stream, a specification-compliant server-sent-events parser reads the gateway stream (comment lines such as `: heartbeat` are dropped); each chunk is decoded and re-encoded. The gateway's final usage chunk is always captured for settlement. The same chunk carries the finish reason (observed by CT-05), so Core never drops it as a whole: it relays the finish reason without the usage, and then emits the usage as a final chunk with `choices: []` only if the customer asked for `stream_options.include_usage`. The stream ends with `data: [DONE]`. If the stream fails midway, Core emits one error event of its own (`data: {"error": {...}}`) and closes without `[DONE]`. The reservation lease is renewed for as long as the request is live.
+**Step 8 — Relay.** For a non-streaming request, Core decodes the gateway response, normalises the usage and re-encodes an OpenAI-shaped response. For a stream, a specification-compliant server-sent-events parser reads the gateway stream (comment lines such as `: heartbeat` are dropped); each chunk is decoded and re-encoded. The gateway's final usage chunk is always captured for settlement. The same chunk carries the finish reason (observed by CT-05), so Core never drops it as a whole: it relays the finish reason without the usage, and then emits the usage as a final chunk with `choices: []` only if the customer asked for `stream_options.include_usage`. The stream ends with `data: [DONE]`. If the stream fails midway, Core emits one error event of its own (`data: {"error": {...}}`) and closes without `[DONE]`. A failure before the first event is an ordinary error answer with its HTTP status, because Core sends nothing before the gateway's first event.
+
+Three rules of the relay protect the settlement:
+
+- **Core reads at its own pace.** Reading from the gateway and writing to the customer are separate. A customer who needs more than 30 s to take a piece of 64 KiB, or for whom more than 4 MiB are waiting, counts as disconnected, and so does one who is still reading a minute after the maximum request duration: the call is drained and charged like any other disconnect.
+- **The lease is renewed** every minute while a stream is live. If a renewal finds that the hold is no longer Core's, the alert `lease_lost` is raised, renewal stops and the stream goes on; the gate of ADR-17 still decides who settles.
+- **The customer does not wait for the settlement of a stream.** `[DONE]` is sent first.
 
 **Step 9 — Settle.** Before the transaction starts, Core computes the provider cost and the customer charge from the usage, using the price versions pinned at reservation. Those versions are immutable, so this needs no lock. Then one PostgreSQL transaction does all of the following, or none of it:
 
@@ -942,15 +984,17 @@ The reservation expires at: database `now()` + maximum request duration + gatewa
 3. inserts the `usage_records` row;
 4. if the charge is greater than zero, posts a `usage_capture` ledger transaction (debit the customer's wallet account, credit usage revenue); the wallet entry carries the balance read back in item 2 as its balance-after value;
 5. marks the request `settled`;
-6. inserts the `outbox_events` rows that later steps consume.
+6. inserts the `outbox_events` row that step 10 consumes. A release writes one too.
 
-The order follows the lock order used everywhere in Core: reservation, then wallet, then ledger, then the request row. The `inference_requests` row is always touched last.
+The order follows the lock order used everywhere in Core: reservation, then wallet, then ledger, then the request row, then the outbox.
 
 **Step 10 — After commit.** Outbox consumers recompute the usage rollups, send low-balance notices (de-duplicated), and update the key's `last_used_at`. Metrics are recorded.
 
+*As built:* one consumer in the worker checks each closed request on its own (its usage record, ledger posting and hold agree; section 8.6) and moves `last_used_at` of the key forward. Rollups and notices are added with their features.
+
 ### 8.3 Happy path as a sequence
 
-The diagram shows a successful non-streaming chat completion. A stream differs only in step 8: chunks are relayed as they arrive, and the usage comes in a final chunk.
+The diagram shows a successful non-streaming chat completion. A stream differs only in step 8: chunks are relayed as they arrive, and the usage comes in a final chunk. The exchanges with Valkey, drain mode, rollups and notices are design; see the start of section 8.2.
 
 ```mermaid
 sequenceDiagram
@@ -1004,17 +1048,22 @@ Because Bifrost's timers are shorter, Bifrost times out first. For a stream that
 
 Three facts about Bifrost's timers matter here (BF-65 [Verified (tag)]): the default provider request timeout is 300 seconds, the default stream idle timeout is 120 seconds, and the request timeout does **not** bound the total duration of a stream. The total duration of a stream is therefore bounded only by the output cap and by Core's maximum request duration. The deployment profile sets Bifrost's timeouts explicitly rather than relying on the defaults.
 
-**Values chosen in Phase 1.** They are set in the template and in the code, and they can change with experience.
+**Values.** They are set in the template, in the code and in one row of `system_settings`. They were not derived from a load test and can change with experience.
 
 | Timer | Value | Where |
 |---|---|---|
 | Provider request timeout | 120 s; CT-26 saw it fire at 120.0 s | `deploy/bifrost/config.json` |
 | Stream idle timeout of Bifrost | 60 s; CT-26 saw it fire at 60.0 s | The same |
 | Retries and keys | `max_retries` 1, backoff 0.5 s to 2 s, one key per provider | The same |
-| Maximum request duration | 5 min | A constant in `internal/inference` until `system_settings` holds it |
-| Lease of a hold | Maximum request duration + 1 min; not renewed yet, because no stream is offered | The same |
+| Maximum request duration | 300 s; the database allows 1 s to 300 s | `system_settings.max_request_duration` |
+| Core's stream idle timeout | 90 s. It starts with the first event and every event resets it, `Progress` included ([section 6.3](#63-the-ai-gateway-port)). Before the first event only the maximum request duration applies. | `internal/inference` |
+| Lease of a hold | Maximum request duration + 1 min; a stream renews it every minute | The same |
 | Gateway retry budget and evidence grace | 5 min and 10 min, so a hold expires 20 min after admission | The same |
-| Core's shutdown grace | 7 min: 1 min to read a body + the lease | `cmd/bdrouter` |
+| Deferred-settlement grace period | 10 min after the request was parked | The same |
+| Search for late evidence | 24 h after a hold expired | `internal/settlement` |
+| Core's shutdown | 7 min for requests in flight (1 min to read a body + the longest lease), then up to 31 s | `cmd/bdrouter` |
+
+**What happens at a stop.** On SIGTERM a process turns its readiness off and takes no new connection. Requests in flight have 7 minutes to end, while the background jobs go on. A call that still runs then is closed by Core with the cause `core_shutdown` (row 12a of section 8.5), and its handler gets 15 s to store that. The internal endpoints close, and the jobs get 15 s to finish the step they are at. Without work in flight a stop takes about as long as those steps need, not the limits. The platform must wait longer than the sum, 7 min 31 s; the development file waits 7 min 45 s.
 
 **The number of calls decides, not `max_retries` alone.** After a refused key Bifrost tries another one *in addition to* `max_retries`, and each call has its own request timeout (CT-12, CT-26). The worst case is therefore:
 
@@ -1022,40 +1071,42 @@ Three facts about Bifrost's timers matter here (BF-65 [Verified (tag)]): the def
 calls      = max_retries + number of keys
 worst case = calls × request timeout + backoff between the calls   (must be < maximum request duration)
 
-one key:   (1 + 1) × 120 s + backoff ≈ 241 s   < 300 s   holds
+one key:   (1 + 1) × 120 s + 2 s backoff = 242 s   < 300 s   holds
 two keys:  (1 + 2) × 120 s + backoff > 360 s   > 300 s   does not hold
 ```
 
-A request that ends on the request timeout is not retried (CT-09), so the worst case is a first call that fails late in another way. Proposed: one key per provider at first, and a rule in the configuration lint that compares this formula with Core's limit. The lint does not do so yet.
+A request that ends on the request timeout is not retried (CT-09), so the worst case is a first call that fails late in another way. The template has one key per provider (working default, awaiting the owner), and rule 8 of the configuration lint compares this formula with Core's limit for every provider. A maximum request duration that is lowered in the database needs the same calculation by hand. The time a request waits in Bifrost's own queue is not part of the formula.
 
-**What does not signal silence.** Bifrost sends its heartbeat comment about once a second also while the provider is silent (CT-05, CT-26), so a heartbeat must not reset Core's stream idle timeout. Before the first chunk of the provider the caller gets nothing at all, not even response headers.
+**What does not signal silence.** Bifrost sends its heartbeat comment about once a second also while the provider is silent (CT-05, CT-26), so a heartbeat does not reset Core's stream idle timeout. Before the first chunk of the provider the caller gets nothing at all, not even response headers.
 
 ### 8.5 Failure branches
 
-The table lists every branch. "Outcome" is the intended value of `inference_requests.outcome`; the list of values is fixed, and the mapping from branch to value is finalised with the Phase 2 state-machine tests; the outcome `abandoned` for an expired hold is fixed (section 8.7).
+The table lists every branch. "Outcome" is the intended value of `inference_requests.outcome`; the list of values is fixed. The branches are built, except row 11, the refusals of steps 1 to 5 that section 8.2 names as not built, and the count of rejections in row 1. The mapping is tested by `TestClassify` and `TestExplain` in `internal/inference`, by the tests of `internal/settlement`, and through the running system by `tests/e2e`. Where the owner has not decided the charging policy (OD-03), the row is a working default.
 
 | # | Situation | What Core does | Customer sees | Hold | Outcome |
 |---|---|---|---|---|---|
 | 1 | Rejected before a hold is placed (steps 1 to 5, or step 6 when the admission update matches zero rows and the transaction rolls back) | Nothing is stored in `inference_requests`. The rejection is counted in `request_rejections_hourly`. | 400, 401, 402, 403, 404, 413 or 429; 503 for drain mode, unavailable pricing or a model without an active route | None placed | Not recorded |
 | 2 | Bifrost unreachable, or a gateway fault before any upstream work | Release | 502 or 503 | Released | `gateway_error` |
-| 2a | The request was sent, and its result was lost or cannot be read: the connection to Bifrost breaks, for example because its process ends (BF-77), or the answer is not usable | The provider may bill the request, so the hold stays. `termination_cause` is written, the request is set to `settling`, and the alert `outcome_unknown` is raised. The call is not repeated. Evidence decides as in row 13; after a crash of Bifrost it is usually missing. | 502 | As in row 13 | As in row 13 |
-| 3 | Provider error with no usage | Release. The error is mapped to Core's own error (section 7.2). Bifrost gives such an error no `error_type`; the adapter recognises it by its status. | Mapped error | Released | `upstream_error` |
+| 2a | The request was sent, and its result was lost or cannot be read: the connection to Bifrost breaks, for example because its process ends, or the answer is not usable | The provider may bill the request, so the hold stays. The cause `gateway_connection_lost` is stored, the request is set to `settling`, and the alert `outcome_unknown` is raised. The call is not repeated. Evidence decides as in row 12; after a crash of Bifrost it is usually missing. | 502, or an error event on a stream that has begun | As in row 12 | `gateway_error` |
+| 3 | Provider error with no usage | Release. The error is mapped to Core's own error (section 7.2). Bifrost gives such an error no `error_type`; the adapter recognises it by its status. | 502 `upstream_error`; 429 `rate_limit_exceeded`; 400 for an input the model refuses, is too long or was filtered | Released | `upstream_error` |
 | 4 | Provider rejects the platform's own key or quota. It arrives as HTTP 502 with `provider_credentials_exhausted`, or, with `max_retries` 0 or several refused keys, as the raw 401, 402 or 403 (CT-12) | Treated as a platform fault, never relayed verbatim. Alert. | 503 | Released | `platform_error` |
 | 5 | Gateway policy refusal: `policy_budget_exceeded` or `policy_rate_limited` | Release. Alert class "gateway guard tripped". | 503 | Released | `gateway_error` |
 | 6 | Gateway policy refusal: `policy_access_denied`, `policy_model_blocked` or `policy_provider_blocked` | Release. Alert class "gateway misconfiguration". | 503 | Released | `gateway_error` |
-| 7 | Gateway reports a dropped cap parameter or a converted request type (BF-63 [Verified (tag)]) | Gateway fault. Release, alert, and the route is disabled. It covers only what Bifrost reports; a cap raised to 16 or lowered to a datasheet maximum is not reported (CT-20). | A Core-authored 5xx error | Released | `gateway_error` |
-| 8 | Bifrost-side idle timeout on a stream after output began. The error event has `is_bifrost_error` true, no status and no type, and carries inline `billed_usage` (CT-09, CT-26) | Capture that usage; flag it `estimated` when the gateway marks it as an estimate | An error event on the stream | Captured | `timeout` |
+| 7 | Gateway reports a dropped cap parameter or a converted request type (BF-63 [Verified (tag)]) | Gateway fault. Release, alert, and the route is disabled. It covers only what Bifrost reports; a cap raised to 16 or lowered to a datasheet maximum is not reported (CT-20). | 502 `upstream_error`, or an error event on a stream that has begun | Released | `gateway_error` |
+| 8 | Bifrost-side idle timeout on a stream after output began. The error event has `is_bifrost_error` true, no status and no type, and carries inline `billed_usage` (CT-09, CT-26) | Capture that usage. When the gateway marks it as an estimate, flag it `estimated` and charge at most the hold. Without `billed_usage`: release. | An error event on the stream | Captured, or released | `timeout` |
 | 8a | Bifrost-side timeout before any output, on a non-streaming request or on a stream: no usage is recorded (BF-46 [Verified (tag)]; CT-09). A stream whose provider sent response headers and then nothing arrives as HTTP 500 without a type. | Release. Any provider cost is absorbed; with no usage and no evidence figure it is visible only in provider-invoice reconciliation (R4). | 504 `upstream_timeout`; for the HTTP 500 case 502 `upstream_error` | Released | `timeout`; for the HTTP 500 case `gateway_error` |
-| 9 | Success with zero or absent usage, stream or non-stream ("usage unknown"). A stream that falls silent after its finish reason also ends this way (CT-09). | Status `settling`. Look for gateway evidence, then fall back to Core's own estimate (flagged). The model is reported for delisting. | The normal response | Captured from evidence or estimate | `success` |
-| 10 | Customer disconnects; policy is drain | Core keeps reading the gateway response to the end and settles on exact usage | Nothing (the customer has left) | Captured | `client_cancelled` |
-| 11 | Customer disconnects; policy is cancel (opt-in models, streams after the first chunk only) | Core writes `termination_cause` (the column on the request row that records, before Core closes an upstream connection, why it does so), closes the upstream connection and, in the same transaction that sets `settling`, shrinks the hold to the charge for an upper bound of the input plus the output relayed so far. The final charge comes from evidence under ADR-15 and never exceeds the shrunken hold. | Nothing (the customer has left) | Captured, at most the shrunken hold | `client_cancelled` |
-| 12 | Core's backstop timeout fires | Treated as a gateway fault. `termination_cause` is written, the connection is closed, settlement is deferred to evidence. Evidence with provider-reported usage: capture. Evidence that carries only a gateway estimate, or no evidence: release, plus a reconciliation item; the cost is absorbed (ADR-15: after a Core backstop timeout estimate-only evidence is never charged). | 504 `upstream_timeout` | Captured from provider-reported evidence, else released | `timeout` |
-| 13 | Core crashes mid-request | The reservation stays `held`. When its lease lapses, the worker fetches gateway evidence by `attempt_id`. Evidence with provider-reported usage: capture. Evidence with only a gateway estimate: release, record the absorbed cost and open a reconciliation item (ADR-15). Evidence still in status `processing`: wait. No terminal evidence by `expires_at`: the sweeper expires the hold (`closed_by = sweeper`) and a reconciliation item is opened. | A broken connection | Captured from provider-reported evidence, released, or expired | `abandoned` when the hold is expired (the request becomes `released`) |
-| 14 | Evidence with chargeable usage arrives after the hold expired | Late capture by the worker (`expired → captured`): the balance is charged, the reserved amount is not touched (it was already freed), the request moves `released → settled`, and a reconciliation item is opened. ADR-15 applies as in rows 12 and 13: after a Core crash or a Core backstop timeout only provider-reported usage (`gateway_reported`) is captured late; estimate-only evidence is not, and the request stays `released`. | Nothing | Captured late | As recorded by the evidence |
-| 15 | PostgreSQL unavailable at settlement | Bounded retry in process. If that fails, the lease lapses and the worker recovers the request from gateway evidence. Valkey may carry a wake-up hint containing ids only, never amounts. | The complete answer. A streamed one was delivered already; a non-streamed one is sent after the attempt to settle, whether it succeeded or not | Settled later by the worker | Unchanged |
-| 16 | Actual charge is larger than the hold (the estimate fell short) | Capture the actual amount; the balance may go negative. `overage_micros` is recorded; a metric and an alert fire; the organization is blocked from new requests while its available balance is zero or less. | The normal response | Captured in full | `success` |
+| 9 | Success with zero or absent usage, stream or non-stream ("usage unknown"). A stream that falls silent after its finish reason also ends this way (CT-09). A success with an impossible count is treated alike (Q22, working default, awaiting the owner). | Status `settling`. Look for gateway evidence, then fall back to Core's own estimate (flagged, at most the hold). Alert `usage_unknown` or `usage_invalid`: the model is a candidate for delisting. | The normal response, without usage | Captured from evidence or estimate | `success` |
+| 9a | Success whose reported output is above the cap that Core sent (Q19, working default, awaiting the owner) | Nothing is captured without a person. Status `settling` with the rule `manual_review`, a reconciliation item `usage_above_cap` of the highest severity and the alert `output_above_cap`. The hold ends by its expiry. The worker does the same with such a count in evidence. | The normal response | Expired, unless staff resolve it (no tool for that exists yet) | `success`; `abandoned` after the expiry |
+| 10 | Customer disconnects, or takes the answer too slowly (step 8); policy is drain, the only one built | Core keeps reading the gateway response to the end and settles on exact usage | Nothing (the customer has left) | Captured | `client_cancelled` |
+| 11 | **Not built.** Customer disconnects; policy is cancel (opt-in models, streams after the first chunk only) | Core writes `termination_cause` (the column on the request row that records, before Core closes an upstream connection, why it does so), closes the upstream connection and, in the same transaction that sets `settling`, shrinks the hold to the charge for an upper bound of the input plus the output relayed so far. The final charge comes from evidence under ADR-15 and never exceeds the shrunken hold. | Nothing (the customer has left) | Captured, at most the shrunken hold | `client_cancelled` |
+| 12 | Core's backstop timeout or its stream idle timeout fires | Treated as a gateway fault. `termination_cause` (`core_backstop_timeout` or `core_idle_timeout`) is stored, then the connection is closed; settlement is deferred to evidence. Evidence with provider-reported usage: capture. Evidence that carries only a gateway estimate, or no evidence: release, plus a reconciliation item; the cost is absorbed (ADR-15: after a Core backstop timeout estimate-only evidence is never charged). | 504 `upstream_timeout`, or an error event on a stream that has begun | Captured from provider-reported evidence, else released | `timeout` |
+| 12a | Core is stopped and the call outlasts its shutdown grace (section 8.4) | As row 12, with the cause `core_shutdown` | 503 `service_unavailable`, or an error event | As in row 12 | `platform_error` |
+| 13 | Core crashes mid-request | The reservation stays `held`. When its lease lapses, the worker takes over. A call that was never dispatched is released at once. Otherwise the worker fetches gateway evidence by `attempt_id`. Evidence with provider-reported usage: capture. Evidence with only a gateway estimate: release, record the absorbed cost and open a reconciliation item (ADR-15). Evidence still in status `processing`: wait. No terminal evidence by `expires_at`: the sweeper expires the hold (`closed_by = sweeper`) and a reconciliation item is opened. | A broken connection | Captured from provider-reported evidence, released, or expired | From the evidence; `platform_error` when the call was never dispatched; `abandoned` when the hold is expired (the request becomes `released`) |
+| 14 | Evidence with chargeable usage arrives after the hold expired | Late capture by the worker (`expired → captured`), for 24 h after the expiry: the balance is charged, the reserved amount is not touched (it was already freed), the request moves `released → settled`, and a reconciliation item is opened. ADR-15 applies as in rows 12 and 13: after a Core crash or a Core backstop timeout only provider-reported usage (`gateway_reported`) is captured late; estimate-only evidence is not, and the request stays `released`. | Nothing | Captured late | As stored when the request was parked, else from the evidence |
+| 15 | PostgreSQL unavailable at settlement | Retry in process: the last try starts within 10 s of the first. If that fails, the lease lapses and the worker recovers the request from gateway evidence. | The complete answer. A streamed one was delivered already; a non-streamed one is sent after the attempt to settle, whether it succeeded or not | Settled later by the worker | Unchanged |
+| 16 | Actual charge is larger than the hold (the estimate fell short) | Capture the actual amount; the balance may go negative. `overage_micros` is recorded; a metric and an alert fire; the organization is blocked from new requests while its available balance is zero or less (step 2). | The normal response | Captured in full | `success` |
 | 17 | Content-filter refusal that carries usage | Capture the reported usage; the finish reason is passed through | The normal response with its finish reason | Captured | `content_filtered` |
-| 18 | Stream truncated by the provider after output began | No charge in v1; the provider cost is recorded as absorbed (`absorbed_cost_usd`) | An error event, no `[DONE]` | Released | `upstream_error` |
+| 18 | Stream truncated by the provider after output began | No charge in v1; when the gateway reports the usage, the provider cost is recorded as absorbed (`absorbed_cost_usd`) | An error event, no `[DONE]` | Released | `upstream_error` |
 
 Two principles summarise the table. The customer is charged for usage that the provider reported, or that evidence supports, on a request the platform dispatched correctly. The customer is never charged for a platform or gateway fault, and an estimated charge is allowed only where ADR-15 permits it and is always flagged. Each row of the charging policy is for the owner to confirm (OD-03); the policy table itself is in [Billing design](./BILLING_DESIGN.md).
 
@@ -1063,14 +1114,22 @@ Two principles summarise the table. The customer is charged for usage that the p
 
 Deferred settlement handles every request whose usage is not known when the response ends.
 
-1. The request is set to status `settling` and `settle_after` is set.
-2. The worker claims due rows with `FOR UPDATE SKIP LOCKED`, so several workers never process the same row. The claim is its own short transaction: it advances `settle_after`, increments `settle_attempts` and commits.
-3. With no transaction open, the worker calls `FetchEvidence(attempt_id)`; claim and fetch repeat with backoff until the grace period ends. No network call is ever made inside a database transaction. The grace period is longer than the maximum request duration plus Bifrost's log batch interval, because Bifrost writes a log row only after the request completes and writes rows in batches (BF-45 [routes Verified (tag); content Verified (main)]). CT-07 found every row readable within about 5 s of the end of its request, the batch interval; the first lookup is therefore not useful earlier than that.
+1. The request is set to status `settling` and `settle_after` is set. The serving process also stores what decides the case later: the rule (`estimate_allowed`, `provider_usage_only` or `manual_review`), the outcome, and its own estimate of the output it received. Core stores no content, so nobody could compute that estimate afterwards.
+2. The worker claims due rows with `FOR UPDATE SKIP LOCKED`, so several workers never process the same row. The claim is its own short transaction: it advances `settle_after`, increments `settle_attempts` and commits. A batch has 50 rows, and the pause between two tries starts at 5 s and doubles up to 5 min.
+3. With no transaction open, the worker calls `FetchEvidence(attempt_id)`; claim and fetch repeat with backoff until the grace period ends. No network call is ever made inside a database transaction. The grace period is longer than the maximum request duration plus Bifrost's log batch interval, because Bifrost writes a log row only after the request completes and writes rows in batches (BF-45 [routes Verified (tag); content Verified (main)]). CT-07 found every row readable within about 5 s of the end of its request, the batch interval; the first lookup is therefore not useful earlier than that. One lookup may take 10 s. After three failures in a row the gateway counts as away: the alert `evidence_unavailable` is raised, and the rest of the round does not wait for it.
 4. An evidence row in status `processing` is not evidence. "No row" can mean not finished, dropped or never arrived (BF-67 [routes Verified (tag); field content read on `main`]).
 5. When the grace period ends without usable evidence, the worker falls down the hierarchy of ADR-15: Core's own estimate where an estimate may be charged, otherwise release.
-6. The close is a separate settle transaction with the step order of Step 9. It goes through the same compare-and-set as inline settlement (ADR-17), so a late inline settlement, the worker and the sweeper cannot all succeed.
+6. The close is a separate settle transaction with the step order of Step 9, priced with the versions that the hold pinned. It goes through the same compare-and-set as inline settlement (ADR-17), so a late inline settlement, the worker and the sweeper cannot all succeed.
 
-The three delivery layers, in order, are: **inline settlement** by the request handler (`closed_by = inline`); the **worker**, which performs deferred settlement, recovers holds whose lease has lapsed, and performs late captures (`closed_by = worker`); and the **sweeper**, which only expires holds that are past `expires_at` with no live lease and no terminal evidence (`closed_by = sweeper`). `closed_by = staff` is the exceptional manual resolution of a reconciliation item. A property test of the interleavings of inline settlement, worker, sweeper and late evidence is an exit criterion of Phase 2.
+The three delivery layers, in order, are: **inline settlement** by the request handler (`closed_by = inline`); the **worker**, which performs deferred settlement, recovers holds whose lease has lapsed, and performs late captures (`closed_by = worker`); and the **sweeper**, which only expires holds that are past `expires_at` with no live lease and no terminal evidence (`closed_by = sweeper`). Before it expires a hold, the sweeper looks for evidence one last time; it expires the hold also when the gateway is away, so that a customer's money does not stay blocked. `closed_by = staff` is the exceptional manual resolution of a reconciliation item; no tool for it exists yet. ADR-17 names the tests of the interleavings, and `TestFaults` in `tests/e2e` ends Core, Bifrost and PostgreSQL at the steps of a request in the running system.
+
+**A crash leaves no rule.** When the serving process died before it could park the request, only usage that the provider reported is charged, also where `estimate_allowed` would have applied.
+
+**What the jobs leave for staff.** Settlement opens a reconciliation item with one of the codes `hold_expired`, `late_capture`, `released_after_platform_fault` and `usage_above_cap`.
+
+**The outbox** has the topics `request_settled` and `request_released`. The consumer claims events with `FOR UPDATE SKIP LOCKED`. Delivery is at least once, so its work is idempotent. A failed event is tried again after 1 minute, doubling up to 64 minutes, and a processed event is deleted after a week.
+
+**Reconciliation R1 and R2** also run in the worker: every `RECONCILIATION_INTERVAL` over what is new, and once a day over everything. A run reads one read-only snapshot, writes its findings as reconciliation items and changes no money. R1 (`ledger_integrity`) compares the ledger with wallets, holds and balance checkpoints. R2 (`request_settlement`) compares requests, usage records, holds and postings, finds holds that are overdue and requests that nothing can close, and keeps the dropped-log counter of the gateway. The checks and their codes are in [Billing design](./BILLING_DESIGN.md) and [Database schema](./DATABASE_SCHEMA.md).
 
 ### 8.7 Request status
 
@@ -1083,7 +1142,7 @@ stateDiagram-v2
   reserved --> released: Hold released or expired before dispatch
   in_flight --> settled: Inline settlement or worker recovery captures
   in_flight --> released: Inline settlement or worker releases, or sweeper expires the hold
-  in_flight --> settling: Usage unknown, cancel or backstop timeout
+  in_flight --> settling: Usage unknown, result lost or Core's own timeout
   settling --> settled: Evidence or permitted estimate captured
   settling --> released: Nothing chargeable, hold released or expired
   released --> settled: Late capture by the worker after expiry
@@ -1101,7 +1160,7 @@ stateDiagram-v2
 
 The reservation has its own, separate status (`held`, `captured`, `released`, `expired`) with the transitions of ADR-17. Whenever a reservation is closed, the request status changes in the same transaction.
 
-Three rules of the diagram are fixed. `reserved → released` is allowed: the hold was released, or expired, before the dispatch happened. When the sweeper expires a hold, the request becomes `released` with outcome `abandoned`. A late capture (reservation `expired → captured`, performed by the worker) moves the request `released → settled`; this is the only way out of `released`, and a request whose reservation is `released` stays released. These transitions are exercised by the interleaving property tests of Phase 2.
+Three rules of the diagram are fixed. `reserved → released` is allowed: the hold was released, or expired, before the dispatch happened. When the sweeper expires a hold, the request becomes `released` with outcome `abandoned`. A late capture (reservation `expired → captured`, performed by the worker) moves the request `released → settled`; this is the only way out of `released`, and a request whose reservation is `released` stays released. Core changes the request status only in the transaction that changes the hold, or from `reserved` to `in_flight`; a trigger guards the transitions of the hold, and the interleaving tests of ADR-17 exercise all of these.
 
 ---
 
@@ -1119,13 +1178,13 @@ The data model is specified in [Database schema](./DATABASE_SCHEMA.md). This sec
 | Clock | The database clock (`now()`) decides every expiry and every effective date |
 | Money | 64-bit integer micro-units with a currency code; prices as exact decimals (ADR-10) |
 | Immutability | Ledger and audit tables are append-only: the runtime role has no `UPDATE` or `DELETE` on them, and on the ledger a trigger blocks both as well. The audit log is hash-chained. Its chain head is exported periodically outside the database and a worker job verifies the chain against the exported heads; both are delivered in Phase 3 with the audit log. |
-| Partitioning | `inference_requests` and `usage_records` are range-partitioned by month on their UUID version 7 key. A worker job creates partitions ahead of time; a `DEFAULT` partition exists as a safety net, and an alert fires if any row lands in it. Reservations, ledger and audit tables are not partitioned in v1. |
+| Partitioning | `inference_requests` and `usage_records` are range-partitioned by month on their UUID version 7 key. The migrations created the partitions up to December 2027; a `DEFAULT` partition exists as a safety net. A worker job that creates partitions ahead of time, and an alert when a row lands in the default one, are not built yet. Reservations, ledger and audit tables are not partitioned in v1. |
 | Backups | Required and encrypted; the mechanism depends on the hosting target (OD-11) |
 
 | Role | Used by | Privileges |
 |---|---|---|
 | `bdrouter_owner` | `bdrouter migrate` | Owns all objects in database `bdrouter`; runs migrations |
-| `bdrouter_app` | `edge`, `api`, `admin`, `worker` at run time | Reads and writes data; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events` |
+| `bdrouter_app` | `edge`, `api`, `admin`, `worker` at run time | Reads and writes data; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; on `wallet_reservations` and `inference_requests` it may update only the columns that change, and delete nothing |
 | `bdrouter_ro` | Reporting and support | Read-only |
 | `bifrost` | The Bifrost container | Owns database `bifrost` only |
 
@@ -1133,7 +1192,7 @@ There are no grants across the two databases.
 
 ### 9.2 Valkey
 
-Valkey is a performance component, not a store of record (ADR-18).
+Valkey is a performance component, not a store of record (ADR-18). The development environment runs it, but Core does not connect to it yet; the first use comes in Phase 3.
 
 | Used for | Not used for |
 |---|---|
@@ -1170,7 +1229,7 @@ The eviction policy is `volatile-lru` and every key has a time to live. Each pro
 
 ### 11.1 Proposed layout
 
-Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not.
+Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not. Phase 2 added the packages `settlement`, `reconciliation` and `platform/settings`, the migrations `0008` to `0011` and tests; it added no new part to the tree.
 
 ```text
 bdrouter/
@@ -1205,6 +1264,7 @@ bdrouter/
 │   ├── bifrostlint/          configuration lint: rules, fixtures and tests
 │   ├── cmd/bifrost-lint/     its command
 │   ├── contract/             Bifrost contract tests (pinned image + mock upstream)
+│   ├── adapter/              Core's adapter against the pinned image
 │   ├── mock-upstream/        scriptable OpenAI-compatible mock provider
 │   ├── e2e/                  end-to-end tests
 │   └── load/                 load tests
@@ -1214,7 +1274,7 @@ bdrouter/
 
 Notes on the layout:
 
-- **Packages.** At the foundation commit `apps/core/internal/` holds `platform` (`config`, `database`, `health`, `httpserver`, `ids`, `logging`, `migrate`), `apikeys`, `archcheck` and `devseed`. The other packages of section 6.2 are created by the work package or phase that needs them.
+- **Packages.** `apps/core/internal/` holds `platform` (`config`, `database`, `health`, `httpserver`, `ids`, `logging`, `migrate`, `settings`), `aigateway` with its adapter, `apikeys`, `billing`, `catalog`, `inference`, `pricing`, `reconciliation`, `settlement`, `wallet`, and the helpers `archcheck` and `devseed`. The other packages of section 6.2 are created by the work package or phase that needs them.
 - **Go toolchain.** Go 1.27.5 is pinned in the `go.mod` of `apps/core` and of `tests`. Core does not import Bifrost, so Bifrost's own toolchain requirement does not apply to Core.
 - **Frontend workspace.** A pnpm workspace covers `apps/web`, `apps/admin` and `packages/api-client`.
 - **No dependency is installed in Phase 0.**
@@ -1253,43 +1313,46 @@ The development environment runs everything on one machine and needs nothing fro
 
 | Service | Image or build | Starts after | Health check | Volumes | Networks | Published (development only) |
 |---|---|---|---|---|---|---|
-| `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net` | None; `docker compose exec` reaches it |
+| `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net`, `gw-db-net` | None; `docker compose exec` reaches it |
 | `postgres-init` | One-shot script that creates the databases `bdrouter` and `bifrost` and the four roles | `postgres` | Exits 0 | — | `db-net` | — |
 | `valkey` | Valkey, pinned | — | `PING` | `valkey-data` | `cache-net` | — |
 | `migrate` | Core image running `bdrouter migrate` | `postgres-init` | Exits 0 | — | `db-net` | — |
 | `mock-upstream` | Built from `tests/mock-upstream` | — | HTTP | — | `gw-net` | — |
-| `bifrost` | `maximhq/bifrost` v2.9.2, by digest | `postgres-init` | `/health` | `/app/data`; `config.json` and the datasheets mounted read-only | `gw-net`, `db-net` | **None** |
+| `bifrost` | `maximhq/bifrost` v2.9.2, by digest | `postgres-init` | `/health` | `/app/data`; `config.json` and the datasheets mounted read-only | `gw-net`, `gw-db-net` | **None** |
 | `mailpit` | Mailpit, pinned | — | HTTP | — | `app-net` | Its web interface port |
 | `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz`, through `bdrouter healthcheck` | — | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
 | `web` and `admin` | Vite development servers | `core` started, not necessarily ready | HTTP | Source mounts, read-only | `app-net` | Development ports |
 | `seed` | One-shot, only through `make seed`: creates a development organization and prints its API key | `migrate` | — | — | `db-net` | — |
 
-The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles.
+The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles. It also checks that a negative token count leaves the gateway running and that Docker starts it again after a crash.
 
-`bifrost` has `restart: on-failure`, because one faulty provider answer can end its process (BF-77), and a stop grace period of 5 min 40 s; `core` has one of 7 min 20 s. The reasons are in sections 7.3 and 8.4, and a unit test in `tests/bifrostlint/` compares both periods with the constants in the code.
+`bifrost` has `restart: on-failure`, because it is the only way to every model, and a stop grace period of 5 min 40 s; `core` has one of 7 min 45 s. The reasons are in sections 7.3 and 8.4, and a unit test in `tests/bifrostlint/` compares both periods with the constants in the code.
 
 Start order follows from the "starts after" column: PostgreSQL, then the initialisation script, then migrations and Bifrost, then Core, then the frontends.
 
-In development one `core` service runs every listener through `bdrouter serve`. The separate containers `core-edge`, `core-api`, `core-admin` and `core-worker` are the names used when the processes are run apart, from staging onwards.
+The services that run Core's code (`migrate`, `core`, `seed`) have `BDROUTER_ENVIRONMENT=development`. Without it they refuse the placeholder secrets of `.env.example` ([section 6.1](#61-one-binary-several-processes)). No other file sets it.
+
+In development one `core` service runs every listener and all background jobs through `bdrouter serve`. The separate containers `core-edge`, `core-api`, `core-admin` and `core-worker` are the names used when the processes are run apart, from staging onwards.
 
 ### 12.2 Networks
 
 | Network | Members | Purpose |
 |---|---|---|
 | `app-net` | Core, `web`, `admin`, `mailpit` | Frontends and development tools reach Core |
-| `gw-net` | `core` in development; `core-edge` and `core-worker` when the processes run apart; `bifrost`, `mock-upstream` | The network on which Core reaches Bifrost; meant to be the only one, see the known gap below |
-| `db-net` | Core, `bifrost`, `postgres`, `postgres-init`, `migrate`, `seed` (development only) | Database access |
+| `gw-net` | `core` in development; `core-edge` and `core-worker` when the processes run apart; `bifrost`, `mock-upstream` | The only network on which Core reaches Bifrost |
+| `db-net` | Core, `postgres`, `postgres-init`, `migrate`, `seed` (development only) | Database access of Core |
+| `gw-db-net` | `bifrost`, `postgres` | Database access of Bifrost. It is separate because Bifrost listens on all interfaces: on `db-net` every member could open its port. |
 | `cache-net` | Core, `valkey` | Valkey access |
 
-Network intent for every environment (the known gap below describes where the first rule is not met yet):
+Network intent for every environment:
 
-- Bifrost is reachable only on `gw-net`, and only from `core-edge` and `core-worker` (`core-api` and `core-admin` have no route to it); in development the single `core` service takes their place. Nothing publishes Bifrost's port. Bifrost reaches PostgreSQL on `db-net`.
-- `web` and `admin` never reach `db-net`, `cache-net` or `gw-net`.
+- Bifrost is reachable only on `gw-net`, and only from `core-edge` and `core-worker` (`core-api` and `core-admin` have no route to it); in development the single `core` service takes their place. Nothing publishes Bifrost's port. Bifrost reaches PostgreSQL on `gw-db-net`, which no process of Core joins.
+- `web` and `admin` never reach `db-net`, `gw-db-net`, `cache-net` or `gw-net`.
 - In production, Bifrost's egress is restricted to provider hosts and, if one is used, the datasheet mirror.
 
-**How development isolates the networks.** `gw-net`, `db-net` and `cache-net` are Docker networks with `internal: true`, so their members have no route to the internet, and with the bridge option `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host has no address on them. The second setting is needed because a Linux host otherwise reaches a container by its IP address even when no port is published, and Bifrost would then be reachable from the host. It requires Docker Engine 28 or newer. Only `app-net` has a route to the host and the internet. Core is attached to it, so Core's own egress is not restricted in development.
+**How development isolates the networks.** `gw-net`, `db-net`, `gw-db-net` and `cache-net` are Docker networks with `internal: true`, so their members have no route to the internet, and with the bridge option `com.docker.network.bridge.gateway_mode_ipv4: isolated`, so the host has no address on them. The second setting is needed because a Linux host otherwise reaches a container by its IP address even when no port is published, and Bifrost would then be reachable from the host. It requires Docker Engine 28 or newer. Only `app-net` has a route to the host and the internet. Core is attached to it, so Core's own egress is not restricted in development.
 
-**Known gap: `db-net` also leads to Bifrost.** Bifrost listens on all interfaces and is a member of `db-net`, so every other member of that network can open its port. In development this gives the single `core` service nothing it does not already have, and the only other members are the database and one-shot jobs. When the processes run apart, `core-api` and `core-admin` need `db-net` for PostgreSQL and would therefore have a route to Bifrost, against the first rule above and against section 12.3. They would still hold no credential for it. The networks must be changed before the processes run apart, that is before the Phase 2 staging deployment. A separate network for Bifrost and PostgreSQL is one way; the solution is not chosen yet (section 16.2).
+A service that is only on `db-net` has no route to Bifrost; `make dev-check` tests this. `core-api` and `core-admin` can therefore join `db-net` once they exist. This layout is tested in the development file only, where all of Core is one service; no file runs the processes apart yet.
 
 ### 12.3 Process separation and credentials
 
@@ -1297,12 +1360,12 @@ When the processes are separated, each receives only the secrets it needs. The c
 
 | Process | Needs the gateway network | Bifrost admin credential | Profile virtual key |
 |---|---|---|---|
-| `core-edge` | Yes | No | Yes: inference requests and the canary behind its readiness check |
-| `core-worker` | Yes | **Yes, and it is the only holder** | Yes: probes (including those requested through the Admin API, which are queued for it) and drift checks |
+| `core-edge` | Yes | No: it does not start with it | Yes: inference requests and the canary behind its readiness check |
+| `core-worker` | Yes | **Yes, and it is the only holder** | Not today. It will need it for probes (including those requested through the Admin API, which are queued for it) and drift checks |
 | `core-api` | No | No | No |
 | `core-admin` | No | No | No: it queues probe requests for the worker |
 
-`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. For the path over `db-net` this is a requirement that the network layout does not meet yet; see the known gap in [section 12.2](#122-networks).
+`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. In development `bdrouter serve` holds both credentials in one process with the public API. Separating them is the reason to run `edge` and `worker` apart wherever customers can reach Core.
 
 ### 12.4 Production topology
 
@@ -1334,7 +1397,22 @@ Whatever target is chosen must preserve these invariants:
 
 ### 13.2 Core metrics
 
-Every Core process exposes `GET /metrics` on an internal address. The metric families below are a proposal; names are fixed in Phase 1.
+Every Core process exposes `GET /metrics` on an internal address, with these metrics and those of the Go runtime and the process. No label names a customer.
+
+| Metric | Labels | Processes |
+|---|---|---|
+| `bdrouter_http_requests_total` | `surface`, `route`, `method`, `status` | `edge`, `serve`. The internal endpoints are not counted |
+| `bdrouter_http_request_duration_seconds` | `surface`, `route` | The same |
+| `bdrouter_http_requests_in_flight` | `surface` | The same |
+| `bdrouter_inference_alerts_total` | `event` | `edge`, `serve` |
+| `bdrouter_settlement_alerts_total` | `event` | `worker`, `serve` |
+| `bdrouter_settlement_closes_total` | `closer`, `result`. Closes of the background jobs only | The same |
+| `bdrouter_settlement_queue_depth`, `bdrouter_settlement_oldest_seconds` | `queue`: `parked`, `orphaned`, `expired`, `overdue` | The same |
+| `bdrouter_reconciliation_alerts_total` | `event` | The same |
+| `bdrouter_reconciliation_open_items` | `severity` | The same |
+| `bdrouter_outbox_pending`, `bdrouter_outbox_oldest_seconds` | — | The same |
+
+The families below are the proposal for v1. What the table above does not contain is not built.
 
 | Area | What is measured |
 |---|---|
@@ -1349,23 +1427,23 @@ Every Core process exposes `GET /metrics` on an internal address. The metric fam
 
 ### 13.3 Structured logs
 
-Core writes structured logs, one event per line. A request log line carries `request_id`, `attempt_id`, organization id, API key id, model slug, served provider and model, HTTP status, outcome, fault domain, token counts, charge, durations and the usage source. Security-relevant events (failed logins, permission denials, bursts of failed key authentication) are also written to the `security_events` table, and every staff write is recorded in the hash-chained `audit_logs` table; both are specified in [Database schema](./DATABASE_SCHEMA.md) and [Security](./SECURITY.md).
+Core writes structured logs, one event per line. Today a request log line carries `request_id`, surface, route, method, HTTP status, duration and size of the answer. The rest is design: a request log line carries `request_id`, `attempt_id`, organization id, API key id, model slug, served provider and model, HTTP status, outcome, fault domain, token counts, charge, durations and the usage source. Security-relevant events (failed logins, permission denials, bursts of failed key authentication) are also written to the `security_events` table, and every staff write is recorded in the hash-chained `audit_logs` table; both are specified in [Database schema](./DATABASE_SCHEMA.md) and [Security](./SECURITY.md).
 
 Error text that comes from a provider or from the gateway is never written to a customer response and is not logged verbatim, because it can quote prompt content or account identifiers.
 
 ### 13.4 Traces
 
-Core creates a trace for each request and generates the `traceparent` header it sends to Bifrost. A `traceparent` supplied by a customer is not forwarded upstream (ADR-13). Spans cover the lifecycle steps of section 8: authentication, rate limiting, pricing, reservation, the gateway call and settlement. Span attributes follow the same ids-and-counts rule. The tracing library and the trace backend are chosen in Phase 1; none is installed in Phase 0, and no hosted observability service is assumed.
+Core creates a trace for each request and generates the `traceparent` header it sends to Bifrost. A `traceparent` supplied by a customer is not forwarded upstream (ADR-13). Spans cover the lifecycle steps of section 8: authentication, rate limiting, pricing, reservation, the gateway call and settlement. Span attributes follow the same ids-and-counts rule. Only the header is built. The trace id in it is the `request_id`, so that a gateway trace can be matched to a request. No tracing library and no trace backend is chosen, and no hosted observability service is assumed.
 
 ### 13.5 Health endpoints
 
 | Endpoint | Meaning |
 |---|---|
 | `GET /healthz` | The process is alive |
-| `GET /readyz` | The process can do its job. For the inference path this includes PostgreSQL, gateway liveness and a passing authenticated canary for every gateway profile, because Bifrost can boot healthy while a misdeclared virtual key makes every request fail (BF-30 [Verified (tag)]). The canary is repeated by the polls themselves (section 7.2). Core is also not ready while Bifrost reports a store as away, although chat still works then (BF-75). |
+| `GET /readyz` | The process can do its job. For the inference path this includes PostgreSQL, gateway liveness and a passing authenticated canary for every gateway profile, because Bifrost can boot healthy while a misdeclared virtual key makes every request fail (BF-30 [Verified (tag)]). The canary is repeated by the polls themselves (section 7.2). Core is also not ready while Bifrost reports a store as away, although chat still works then (BF-75). This is the check of `edge` and `serve`; `worker` checks PostgreSQL only, because its work can wait for the gateway. A process that is stopping answers 503. |
 | `GET /metrics` | Metrics in a scrape format |
 
-None of these is routed publicly. The admin API additionally exposes a "gateway health" view: canaries, drift-check results and the dropped-log counter.
+None of these is routed publicly. The admin API will additionally expose a "gateway health" view: canaries, drift-check results and the dropped-log counter.
 
 ### 13.6 What Bifrost OSS offers
 
@@ -1373,7 +1451,7 @@ None of these is routed publicly. The admin API additionally exposes a "gateway 
 |---|---|---|---|
 | Logging plugin with a log store (SQLite, PostgreSQL or ClickHouse) | Open source | BF-11 [Verified (main; identifier present at tag)]; BF-54 [store shape Verified (tag); remainder Verified (main)] | **Used**: enabled, PostgreSQL, content logging off. It is the source of evidence rows. |
 | Logs API (`GET /api/logs`, `GET /api/logs/{id}`, `GET /api/logs/dropped`) | Open source | BF-45, BF-67 [routes Verified (tag); content Verified (main)] | **Used** by the worker, read-only |
-| Prometheus telemetry, served at `/metrics` on the same single listener | Open source | BF-11, BF-50 [Verified (main; identifier present at tag)] | Not used; nothing in the design depends on it. `/metrics` refuses a request without the admin credential (CT-02). **The plugin behind it can end the whole gateway process (BF-77)**, so the proposal is to switch it off (section 7.3). |
+| Prometheus telemetry, served at `/metrics` on the same single listener | Open source | BF-11, BF-50 [Verified (main; identifier present at tag)] | **Switched off** (section 7.3), because the plugin behind it can end the whole gateway process (BF-77). `/metrics` then answers 404, with the admin session too (CT-02). Nothing in the design depends on it. |
 | OpenTelemetry plugin | Open source | BF-11 [Verified (main; identifier present at tag)] | Not part of the v1 profile. Enabling an exporter is a later, reviewed change that must first confirm it exports no content. |
 | Request id echo (`x-bifrost-request-id`) and log metadata from `x-bf-lh-*` headers | Open source | BF-44 [Verified (tag)]; BF-55 [Verified (main; identifier present at tag)] | **Used** for correlation and, through `x-bf-lh-purpose`, to mark platform-initiated calls |
 | Alerting | Not in the open-source gateway | BF-10 [Enterprise-only] | Not available. Alerts are raised from Core's metrics. |
@@ -1384,24 +1462,36 @@ Bifrost's logs are written asynchronously in batches and can be dropped (BF-45 [
 
 ### 13.7 Conditions that raise an alert
 
-| Condition | Source |
-|---|---|
-| Gateway guard tripped (`policy_budget_exceeded`, `policy_rate_limited`) | Section 8.5, row 5 |
-| Gateway misconfiguration (`policy_access_denied`, `policy_model_blocked`, `policy_provider_blocked`) | Section 8.5, row 6 |
-| A dropped cap parameter or converted request type was reported | Section 8.5, row 7 |
-| A canary, probe or drift check fails | Sections 7.3 and 7.4 |
-| The platform's own provider key or quota is rejected | Section 8.5, row 4 |
-| A model returns success with zero usage | Section 8.5, row 9 |
-| An overage occurs (charge larger than hold) | Section 8.5, row 16 |
-| The dropped-log counter rises | `EvidenceHealth()`; the affected reconciliation windows are marked `evidence_incomplete` |
-| The Bifrost process ended or was restarted outside a planned restart | The platform's restart count or, proposed, a dropped-log counter that decreased; log rows of the last seconds are missing without being counted (BF-76, BF-77) |
-| The outcome of a dispatched request is unknown | Section 8.5, row 2a |
-| The per-provider spend rate exceeds its threshold | Section 7.3 |
-| The exchange rate approaches its maximum age | `system_settings.fx_max_age` |
-| Rows land in a `DEFAULT` partition | Section 9.1 |
-| A wallet balance goes negative | Section 8.5, row 16 |
-| A reservation stays held past its expiry without a live lease | Invariant I5 |
-| Verification of the audit chain against an exported head fails | Section 9.1; [Security](./SECURITY.md) |
+Today an alert is one structured error line, `inference alert`, `settlement alert` or `reconciliation alert`, with the name of the event, ids, counts and amounts, and an increment of the counter with the label `event`. Nothing evaluates or delivers it yet. The third column names the event; "Not built" means that no code raises it.
+
+| Condition | Source | Event today |
+|---|---|---|
+| Gateway guard tripped (`policy_budget_exceeded`, `policy_rate_limited`) | Section 8.5, row 5 | `gateway_guard_tripped` |
+| Gateway misconfiguration (`policy_access_denied`, `policy_model_blocked`, `policy_provider_blocked`) | Section 8.5, row 6 | `gateway_misconfigured` |
+| A dropped cap parameter or converted request type was reported | Section 8.5, row 7 | `output_cap_not_enforced`; `route_not_disabled` when the route could not be switched off |
+| A canary, probe or drift check fails | Sections 7.3 and 7.4 | A failed canary turns readiness off and raises no alert; probes and drift checks: not built |
+| The platform's own provider key or quota is rejected | Section 8.5, row 4 | `provider_refused_platform_credential` |
+| A model returns success with zero usage | Section 8.5, row 9 | `usage_unknown`; `usage_invalid` for an impossible count |
+| An overage occurs (charge larger than hold) | Section 8.5, row 16 | `overage`, inline and from the worker |
+| The dropped-log counter rises | `EvidenceHealth()`; the R2 run is marked `evidence_incomplete` | `evidence_incomplete` |
+| The Bifrost process ended or was restarted outside a planned restart | The platform's restart count, or a dropped-log counter that decreased; log rows of the last seconds are missing without being counted (BF-76, BF-77) | `evidence_incomplete` when the counter decreased; a restart between two equal values is not seen |
+| The outcome of a dispatched request is unknown | Section 8.5, row 2a | `outcome_unknown` |
+| The per-provider spend rate exceeds its threshold | Section 7.3 | Not built |
+| The exchange rate approaches its maximum age | `system_settings.fx_max_age` | Not built; `pricing_unavailable` when a request is refused |
+| Rows land in a `DEFAULT` partition | Section 9.1 | Not built |
+| A wallet balance goes negative | Section 8.5, row 16 | `overage` when a charge causes it; no check of its own |
+| A reservation stays held past its expiry without a live lease | Invariant I5 | `item_opened` for the item `hold_overdue` |
+| Verification of the audit chain against an exported head fails | Section 9.1; [Security](./SECURITY.md) | Not built |
+| Reported output is above the cap | Section 8.5, row 9a | `output_above_cap`; `usage_above_cap` from the worker |
+| Core ended a call itself | Section 8.5, rows 12 and 12a | `backstop_timeout`, `core_idle_timeout`, `core_shutdown` |
+| The gateway cannot be reached, or fails by itself | Section 8.5, row 2 | `gateway_unreachable`, `gateway_fault` |
+| Another route served the request than the one that Core asked for | ADR-14 | `served_by_another_route` |
+| Usage is possible but odd, for example more cached than input tokens. It is charged all the same. | Section 8.2, step 9 | `usage_anomaly` |
+| A hold could not be closed, parked or renewed as planned | Section 8.6 | `settlement_failed`, `release_failed`, `park_failed`, `hold_already_closed`, `lease_lost` |
+| Evidence cannot be read | Section 8.6 | `evidence_unavailable` |
+| A hold expired, was captured late, or was given back after a fault | Section 8.5, rows 12 to 14 | `hold_expired`, `late_capture`, `uncharged_after_fault` |
+| Reconciliation found something, or could not run | Section 8.6 | `item_opened`, `run_failed` |
+| An outbox event waits for more than 15 minutes | Section 8.6 | `outbox_stuck` |
 
 The table covers the conditions that follow from the architecture. Alerts on security and money-control signals (for example a violated ledger invariant, gateway log rows that match no Core request, staff login anomalies, or a change to the price and exchange-rate guard-rail percentage or to the single-operator daily cap of ADR-31), and the urgency of every alert, are in [Security](./SECURITY.md).
 
@@ -1417,16 +1507,16 @@ How alerts are delivered (channel, on-call arrangement) depends on the hosting a
 |---|---|---|
 | Bifrost (down or unreachable) | Inference is unavailable. Bifrost is a single point of failure in v1 (ADR-20). | Core answers 502 or 503 and releases the hold. Console, top-ups, catalog and admin keep working. Requests that were in flight follow the failure branches of section 8.5. |
 | Bifrost (planned restart) | Inference pauses | Drain mode (section 7.5): new requests get 503 with `retry-after`, in-flight requests finish first |
-| Bifrost (crash) | In-flight requests break; evidence for them may never be written | The affected requests follow the failure branches of section 8.5, mostly row 2a: a gateway fault is never charged from an estimate, so where no usage was reported the hold is released or expires and a reconciliation item records any absorbed cost. CT-13 measured the loss: every in-flight request, and the log rows since the last batch, up to about 5 s, which no counter shows. The configuration persists. A provider can cause such a crash (BF-77), so the process is restarted automatically and an alert is raised. |
+| Bifrost (crash) | In-flight requests break; evidence for them may never be written | The affected requests follow the failure branches of section 8.5, mostly row 2a: a gateway fault is never charged from an estimate, so where no usage was reported the hold is released or expires and a reconciliation item records any absorbed cost. CT-13 measured the loss: every in-flight request, and the log rows since the last batch, up to about 5 s, which no counter shows. The configuration persists. Docker restarts the process in development. The one crash that a provider is known to cause (BF-77) is prevented by the template. |
 | AI provider | The models routed to it fail | Provider errors release the hold. With one route per model in v1 (ADR-14) the model is unavailable until the provider recovers or staff change the route. |
 | PostgreSQL | No hold can be placed | Core fails closed: no reservation means no dispatch. A request already dispatched completes; its settlement is retried in process and then recovered by the worker from gateway evidence. Bifrost itself goes on answering inference without its database, but its log rows are lost and its `/health` turns to 503, at once when PostgreSQL is stopped and after about 10 s when it hangs. It recovers without a restart (BF-75). |
-| Valkey | Rate limiting and the authentication cache degrade | Core authenticates from PostgreSQL and uses a conservative in-process limiter. No money is at risk (ADR-18). |
-| `core-edge` (crash) | Requests it was serving break | Their holds stay held until the lease lapses; the worker then settles them from evidence, or the sweeper expires them (section 8.5, row 13) |
+| Valkey | Nothing today, because Core does not use it yet. Later, rate limiting and the authentication cache degrade | Core authenticates from PostgreSQL and uses a conservative in-process limiter. No money is at risk (ADR-18). |
+| `core-edge` (crash) | Requests it was serving break | Their holds stay held until the lease lapses; the worker then settles them from evidence, or the sweeper expires them (section 8.5, row 13). `TestFaults` in `tests/e2e` kills Core at each step of a request. |
 | `core-worker` (down) | Deferred settlements, lapsed-lease recovery, late captures, sweeps, rollups, notices, probes, drift checks and reconciliation pause | Inline settlement continues, so normal requests are unaffected. Holds awaiting deferred settlement stay held, which temporarily lowers those customers' available balance. Work resumes when the worker returns; nothing is lost because the queue is in PostgreSQL. |
 | Reverse proxy | Everything public is unreachable | Depends on the hosting target (OD-11); not designed |
 | Vendor datasheet host | None in steady state, if the datasheets are pinned to BDRouter-held copies | Without pinned copies, a first boot with an empty database fails when either datasheet is unreachable (BF-72 [Verified (main; identifier present at tag)]; confirmed by CT-01). A later start with both unreachable is healthy. |
-| Bifrost log pipeline (rows dropped) | Evidence is missing for some requests | The dropped-log counter rises, the windows are marked `evidence_incomplete`, and missing evidence is treated as "unverified", not as an error |
-| Bifrost queue full (overload) | Requests wait | With the template they wait without a signal until a timeout ends them. With `drop_excess_requests: true` Bifrost answers 503 at once and Core releases the hold (BF-74). The owner decides which (section 7.3). |
+| Bifrost log pipeline (rows dropped) | Evidence is missing for some requests | The dropped-log counter rises, the reconciliation run is marked `evidence_incomplete`, and missing evidence is never taken for missing usage |
+| Bifrost queue full (overload) | New requests are refused | Bifrost answers 503 at once and sends nothing (BF-74, `drop_excess_requests: true`); Core releases the hold and answers 503. The size of the queue is a working value (section 7.3). |
 
 ### 14.2 Single-replica data plane
 
@@ -1448,14 +1538,14 @@ The vendor-documented multi-node mode that uses file-only configuration is not a
 
 | Tier | v1 | Path when load grows |
 |---|---|---|
-| `core-edge`, `core-api` | Processes hold no durable state, so more than one can run behind the proxy | Add instances. Limits and leases are already shared through Valkey. |
+| `core-edge`, `core-api` | Processes hold no durable state, so more than one can run behind the proxy | Add instances. Limits and concurrency leases will be shared through Valkey. |
 | `core-worker` | Jobs claim rows with `FOR UPDATE SKIP LOCKED` | Add workers; they do not collide |
 | PostgreSQL | One server | High-volume tables are already partitioned by month. Replication and failover depend on the hosting target and are not designed. |
 | Valkey | One instance | Not a store of record, so it can be replaced or resized without data migration |
 | Bifrost | One replica | Section 14.2 |
-| Wallet row | Each request updates its wallet row twice: once to reserve and once to settle. An organization with very high concurrency contends on that one row. | Measured in the load test. The documented path, not built in v1, is leased sub-balances or micro-batched captures. |
+| Wallet row | Each request updates its wallet row twice: once to reserve and once to settle. An organization with very high concurrency contends on that one row. | `make measure-wallet` compares one wallet with many on the machine where it runs; there is no target to judge it by (OD-15). The documented path, not built in v1, is leased sub-balances or micro-batched captures. |
 
-The lock order is always reservation, then wallet, then ledger, then the request row, and settlement touches the wallet row once, which keeps contention predictable and avoids deadlocks between settlement paths.
+The lock order is always reservation, then wallet, then ledger, then the request row, then the outbox, and settlement touches the wallet row once, which keeps contention predictable and avoids deadlocks between settlement paths.
 
 The target scale (requests per second, number of tenants) is owner decision OD-15. It sets the sizing and the target of the load test CT-15. The vendor's published performance figures for Bifrost are Unverified (BF-62) and are not used for sizing.
 
@@ -1470,13 +1560,13 @@ Financial risks and security risks have their own registers in [Billing design](
 | 1 | Bifrost single replica is a single point of failure for inference | Any Bifrost outage stops all inference | Clean degradation, drain mode, no financial state in Bifrost; high-availability options in section 14.2 |
 | 2 | Every gateway configuration change needs a restart | Adding a model or rotating a key interrupts inference | Drain runbook (section 7.5); accepted limit of v1 |
 | 3 | Bifrost release churn and breaking changes in the unreleased v3.0.0 | An upgrade can break the adapter or the configuration | Pin by version and digest (ADR-26); anti-corruption layer (ADR-04); contract suite gates every upgrade |
-| 4 | Bifrost facts were verified by reading; the Phase 1 contract tests then ran the pinned release against a mock provider | Eleven of the 25 tests found a deviation. What no test touches, and what a real provider does, can still differ. | Results and proposed dispositions in Appendix B.4, awaiting the owner; CT-15 to CT-17 are still to run; the suite runs again before every upgrade |
+| 4 | Bifrost facts were verified by reading; the Phase 1 contract tests then ran the pinned release against a mock provider | Ten of the 25 tests find a deviation (eleven before the template switched telemetry off). What no test touches, and what a real provider does, can still differ. | Results and proposed dispositions in Appendix B.4, awaiting the owner; CT-15 to CT-17 are still to run; the suite runs again before every upgrade |
 | 5 | Providers that do not use the OpenAI wire format are unverified | Usage and cap handling may differ for Anthropic, Gemini, Bedrock and others | CT-17 per launch model before it can be listed |
-| 6 | Streaming usage reliability per provider is unverified | A stream may end with zero usage | `usage_reliability` gate on listing (a model can be active only when `provider_models.usage_reliability` is `verified`, which CT-17 sets); deferred settlement; alert for delisting |
-| 7 | Drain bills undelivered output; cancel bills estimates | Either policy can displease a customer | Drain is exact and bounded by the cap; owner decision OD-02. The estimate of a cancel can exceed the delivered output (CT-08), so the shrunken hold limits the charge. |
-| 8 | Bifrost logs are lossy, so evidence can be missing | Deferred settlement and reconciliation depend on evidence | Dropped-log counter, `evidence_incomplete` marking, Core estimates where permitted, absorbed cost recorded. The counter does not show rows lost in a crash and starts at 0 after a restart (BF-76), so a restart also marks the window. |
+| 6 | Streaming usage reliability per provider is unverified | A stream may end with zero usage | `usage_reliability` gate on listing (a model can be active only when `provider_models.usage_reliability` is `verified`, which CT-17 sets); deferred settlement; the alerts `usage_unknown` and `usage_invalid` |
+| 7 | Drain bills undelivered output; cancel bills estimates | Either policy can displease a customer | Drain is exact and bounded by the cap; it is the working default and the only policy that is built. Owner decision OD-02. The estimate of a cancel can exceed the delivered output (CT-08), so the shrunken hold limits the charge. |
+| 8 | Bifrost logs are lossy, so evidence can be missing | Deferred settlement and reconciliation depend on evidence | Dropped-log counter, `evidence_incomplete` marking, Core estimates where permitted, absorbed cost recorded. The counter does not show rows lost in a crash and starts at 0 after a restart (BF-76), so a counter that decreased marks the run too. A restart between two equal values stays unnoticed. |
 | 9 | Vendor datasheets influence gateway behaviour | A vendor-side change could alter what is sent upstream | Pin both datasheets to BDRouter-held copies; compatibility plugin off; CT-01, CT-20. The URLs can be changed through `/api` and stay changed; the drift check has to compare them (CT-21). |
-| 10 | Contention on a hot wallet row | Throughput ceiling for a very active organization | Measured in the load test; documented scale path (section 14.3) |
+| 10 | Contention on a hot wallet row | Throughput ceiling for a very active organization | `make measure-wallet` shows the effect on one machine; the load test (CT-15) decides at the target scale; documented scale path (section 14.3) |
 | 11 | Input-token estimation for Bangla and mixed-script text | An estimate that is too low causes overages; too high refuses affordable requests | Upper-bound estimator with a per-family factor and a safety margin; overage metric to tune it |
 | 12 | Provider price changes and unsupported price dimensions | Margin can turn negative unnoticed | Versioned provider costs; margin reconciliation (R6); models with unsupported dimensions are not listed |
 | 13 | Exchange-rate management | A stale or wrong rate misprices every request | Versioned rates with approval, maximum age, fail closed |
@@ -1486,12 +1576,13 @@ Financial risks and security risks have their own registers in [Billing design](
 | 17 | Payment gateway capabilities are unknown | The payment port may not fit a real gateway | Port with a `Capabilities` operation; manual top-up first; OD-04 |
 | 18 | Legal and regulatory review is outstanding | Data protection, e-commerce, payment and tax rules may impose requirements | Nothing is asserted; review is needed before launch (OD-05, OD-13, OD-14) |
 | 19 | The hosted Bifrost documentation was unreachable | The documentation source in the repository was read instead and may differ from the hosted site | Code was preferred over documentation; contract tests decide |
-| 20 | One provider answer with a negative token count ends the Bifrost process (BF-77) | A faulty or hostile provider interrupts every customer, and can do so again after each restart | Restart policy (done in development) and alert; proposed: telemetry plugin off, and the defect reported to the Bifrost project (nothing has been sent); CT-13 on every new release |
-| 21 | `config.json` is not authoritative for everything (BF-30, BF-64) | A change through `/api` to the datasheet URLs, a key value, skills or prompt folders survives every restart | Admin credential held by one process only; proposed: wider drift check, rotate route forbidden, recoveries in section 7.5 |
+| 20 | One provider answer with a negative token count ends the Bifrost process (BF-77) | A faulty or hostile provider interrupts every customer, and can do so again after each restart | Telemetry plugin off in the template (working default, awaiting the owner), which the lint and CT-13 check; restart policy in development. Proposed: an alert on a restart, and the defect reported to the Bifrost project (nothing has been sent). |
+| 21 | `config.json` is not authoritative for everything (BF-30, BF-64) | A change through `/api` to the datasheet URLs, a key value, skills or prompt folders survives every restart | Admin credential refused by `edge` and held by the worker only once the processes run apart; proposed: wider drift check, rotate route forbidden, recoveries in section 7.5 |
 | 22 | A profile key can stop working long after a start that looked good (BF-30) | Every request fails, and nothing was changed at that time | Repeated canary; Core refuses a value without the prefix at its start |
 | 23 | Fragments of customer content reach Bifrost's log table: upstream error texts and function names (CT-22) | ADR-25 cannot be claimed without a limit | Proposed: exceptions named in the privacy statement, short retention, access to database `bifrost` restricted |
-| 24 | Bifrost changes parameters without a report: a cap below 16, and the sampling parameters of OpenAI reasoning models (BF-63) | A hold could be too small; a customer's setting would be ignored silently | Minimum cap of 16 in Core; proposed: the catalog marks such models and Core refuses these parameters with 400 `unsupported_parameter` |
-| 25 | More than one key per provider breaks the timeout hierarchy (section 8.4) | Core's backstop would fire before Bifrost has finished | Proposed: one key per provider at first, lint rule for the formula |
+| 24 | Bifrost changes parameters without a report: a cap below 16, and the sampling parameters of OpenAI reasoning models (BF-63) | A hold could be too small; a customer's setting would be ignored silently | Minimum cap of 16 in Core (working default, awaiting the owner); proposed: the catalog marks such models and Core refuses these parameters with 400 `unsupported_parameter` |
+| 25 | More than one key per provider breaks the timeout hierarchy (section 8.4) | Core's backstop would fire before Bifrost has finished | One key per provider in the template (working default, awaiting the owner); rule 8 of the lint refuses a file that breaks the formula |
+| 26 | The limits of Phase 2 (90 s idle, 30 s and 4 MiB for a slow customer, 1,000 requests and 1,000 waiting per provider) are working values | Under real load they can refuse, disconnect or queue too early or too late. No limit on parallel requests of one customer exists before Phase 3. | Load test (CT-15) at the target scale (OD-15); limits of step 3 |
 
 ---
 
@@ -1504,8 +1595,8 @@ The full list of owner decisions, OD-01 to OD-17, is in the [PRD](./PRD.md). Non
 | Id | Decision | Why the architecture needs it | Recommendation |
 |---|---|---|---|
 | OD-01 | Wallet currency, and who sets the exchange rate and spread | ADR-11; the price and hold calculation | BDT wallets with USD price lists; needs finance and legal confirmation |
-| OD-02 | Disconnect policy: drain or cancel per model | ADR-16; failure branches 10 and 11 | Drain as the default |
-| OD-03 | The charging policy table | Section 8.5 depends on each row | The defaults in [Billing design](./BILLING_DESIGN.md), each to be confirmed |
+| OD-02 | Disconnect policy: drain or cancel per model | ADR-16; failure branches 10 and 11 | Drain as the default. It is what Phase 2 built, as a working default; `cancel` is not built |
+| OD-03 | The charging policy table | Section 8.5 depends on each row | The defaults in [Billing design](./BILLING_DESIGN.md), each to be confirmed. Phase 2 built them as working defaults |
 | OD-04 | Payment gateway or gateways for BDT, merchant onboarding, minimum top-up | ADR-22; the webhook path and the need for a public HTTPS origin | None; manual top-up first |
 | OD-07 | Launch providers and models | Which providers appear in `config.json`; which CT-17 runs are needed | None |
 | OD-08 | Whether to offer BYOK, and the fee model | ADR-23; the second Bifrost instance | None; designed as a later phase |
@@ -1522,19 +1613,19 @@ The full list of owner decisions, OD-01 to OD-17, is in the [PRD](./PRD.md). Non
 
 These are design points this document leaves open. They are settled by the detailed design of the phase that needs them, except where an item says that the owner decides.
 
-1. **The exact canary request: settled in Phase 1.** It is described in section 7.2. Open is only what an alert on it looks like where nothing polls `/readyz`.
-2. **Concrete timeout values: chosen in Phase 1.** They are in section 8.4. Open are Core's stream idle timeout, which comes with streaming, and the lint rule for the formula.
-3. **Mapping of the remaining failure branches to `outcome` values.** The outcome of an expired hold is fixed: `abandoned` (section 8.7). For the other branches section 8.5 gives the intended mapping, finalised with the Phase 2 state-machine tests.
-4. **Whether Bifrost's metrics or trace export are used at all.** Section 13.6 treats both as optional. Any use must first be checked for authentication and for content capture.
-5. **Dispositions that await the owner.** Eleven gate tests failed. Appendix B.4 lists the consequence of each; those marked "proposed" are in force only after the owner agrees. CT-15, CT-16 and CT-17 are dispositioned in the phase that runs them.
+1. **The exact canary request: settled in Phase 1.** It is described in section 7.2. Open is an alert on it: a failed canary turns readiness off and raises none.
+2. **Concrete timeout values: chosen, and compared by the lint.** They are in section 8.4. Open is whether they fit real providers and real load.
+3. **Mapping of the failure branches to `outcome` values: built in Phase 2.** Section 8.5 gives it, with the tests. Two cases depend on when Core stopped and not on what the provider did, and are for the owner to confirm with OD-03. A stream that the provider broke off is not charged; after a crash of Core the same call is charged when its evidence has usage that the provider reported. A success without usable usage is charged from an estimate; after a crash of Core, or a lost connection, it is not.
+4. **Whether Bifrost's metrics or trace export are used at all.** The metrics are switched off with the telemetry plugin (section 7.3). Trace export stays optional and is not enabled; any use must first be checked for authentication and for content capture.
+5. **Dispositions that await the owner.** Ten gate tests fail. Appendix B.4 lists the consequence of each; those marked "proposed" are the owner's to decide. Where the code or the template already follows one, it is a working default that can be reversed. CT-15, CT-16 and CT-17 are dispositioned in the phase that runs them.
 6. **Labels for unregistered configuration keys.** Several settings in section 7.3 are marked "profile key": their existence was read at the tag, but their behaviour has no entry in the fact register. The contract tests observed the behaviour of some of them (`disable_content_logging`, the two per-request overrides, `disable_store`, `vk_rotation_cooldown`); for the others, `log_retention_days` among them, only the existence is known.
 7. **The pinned image digest: recorded.** It is in `deploy/bifrost/VERSION` and under BF-04. What remains open is the mirror: the owner confirms its location, then the image is copied with its digest unchanged.
-8. **The route from `db-net` to Bifrost.** `core-api` and `core-admin` would reach Bifrost over the database network once the processes run apart (section 12.2). To be solved before the Phase 2 staging deployment.
+8. **The route from `db-net` to Bifrost: closed in Phase 2.** Bifrost has its own database network, `gw-db-net` (section 12.2). Open is the same layout for a deployment in which the processes run apart; no file for one exists.
 9. **The full datasheets.** The pinned copies are a five-model sample (section 7.3). The full files must be obtained, reviewed and pinned before a real model is configured.
 10. **Bifrost's model-list refresh.** Whether `framework.pricing.live_models_sync_interval` keeps its default or is set to `0` is decided before the first built-in provider is declared (section 7.3). The fetch at start stays in either case.
 11. **How the consoles reach their APIs in development.** The consoles run on ports 5173 and 5174 and the APIs on 8081 and 8082, which are different origins, and Core sends no cross-origin headers. In `.env.example`, `ADMIN_BASE_URL` names the console's port, where no admin API answers, although the staff console uses that setting as its API address. To be settled before a console makes its first API call; ADR-30 recommends one origin per console and its API.
-12. **Settings of Bifrost that the contract tests raised.** For the owner to decide: the telemetry plugin off (BF-77), and `drop_excess_requests` with a queue size (BF-74).
-13. **A customer cap below 16.** Raise it to 16, as Core does now, or refuse it with HTTP 400 (ADR-08). For the owner to decide.
+12. **Settings of Bifrost that the contract tests raised.** The template switches the telemetry plugin off (BF-77) and `drop_excess_requests` on, with 1,000 concurrent and 1,000 waiting requests per provider (BF-74). Both are working defaults, awaiting the owner, and each is reversed in `config.json` and in the lint. The numbers need a load test.
+13. **A customer cap below 16.** Raise it to 16, as Core does (working default, awaiting the owner), or refuse it with HTTP 400 (ADR-08).
 14. **How a profile key is changed.** In both processes together under drain mode, or with a second variable and an overlap (section 7.4). For the owner to decide.
 
 ---
@@ -1583,8 +1674,8 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 | Mandatory inference authentication | `client.enforce_auth_on_inference` (code default true on fresh deployments) makes a credential mandatory and answers 401 `virtual_key_required` without one. A direct provider key also satisfies it. | Verified (tag); CT-02 confirms | Set to true explicitly; CT-02 | BF-31 |
 | Deny-by-default provider access per virtual key | Provider configurations with `allowed_models` and `key_ids`; an empty list allows nothing. A bare model name triggers weighted provider selection and automatically added fallbacks. This holds with top-level `version: 2` (the value the profile sets explicitly; with `1` an empty list allows everything; Verified (tag), see section 7.3). | Verified (main; identifier present at tag); CT-03 confirms, also the difference between `version` 1 and 2 | The profile lists exactly the allowed providers, models and keys; Core always names the provider | BF-33 |
 | Rate limiting | Open source. Counters are in process memory, checked against usage recorded after the response; concurrent requests overshoot; a crash can lose about 10 seconds of counters. | Verified (main; identifier present at tag) | **Not used for tenants.** Core rate-limits with Valkey. | BF-32 |
-| Budget management | Open source. US-dollar floating-point caps with no currency field and no BDT. Enforcement is a check of recorded usage against the limit; usage is added asynchronously after the response and flushed to the database every 10 seconds. No reservation, no hold, no estimate of the incoming request. | Verified (main; identifier present at tag) | **Not used for tenants.** Optional as a coarse provider-level guard only; the real guard is Core's spend-rate alarm. | BF-32 |
-| Retries | Per provider (`network_config.max_retries`, default 0), with failure classification and key rotation. A provider can be called `max_retries` + number of keys times. With `max_retries` 1 and one key an exhausted platform key gives 502 `provider_credentials_exhausted`; with 0, or with several refused keys, the raw upstream 401, 402 or 403 comes through. Retry detail exists only in logs. | Verified (tag) for the default; Verified (main) for the remainder; CT-12 corrects the number of calls and the 502 | `max_retries` 1; one key per provider proposed; one customer charge for the serving attempt | BF-47 |
+| Budget management | Open source. US-dollar floating-point caps with no currency field and no BDT. Enforcement is a check of recorded usage against the limit; usage is added asynchronously after the response and flushed to the database every 10 seconds. No reservation, no hold, no estimate of the incoming request. | Verified (main; identifier present at tag) | **Not used for tenants.** Optional as a coarse provider-level guard only; the real guard will be Core's spend-rate alarm (not built yet). | BF-32 |
+| Retries | Per provider (`network_config.max_retries`, default 0), with failure classification and key rotation. A provider can be called `max_retries` + number of keys times. With `max_retries` 1 and one key an exhausted platform key gives 502 `provider_credentials_exhausted`; with 0, or with several refused keys, the raw upstream 401, 402 or 403 comes through. Retry detail exists only in logs. | Verified (tag) for the default; Verified (main) for the remainder; CT-12 corrects the number of calls and the 502 | `max_retries` 1; one key per provider (working default); one customer charge for the serving attempt | BF-47 |
 | Fallbacks | Sequential `provider/model` strings in the body field `fallbacks`. One logical request can cause several upstream calls. The serving route is reported in `extra_fields.routing_info` and in `x-bifrost-routing-info-*` headers. | Verified (main); CT-24 confirms | **Not used** in v1 (ADR-14); with an explicit provider exactly one provider is attempted | BF-47 |
 | Load balancing: weighted key selection | Open source: weighted selection among a provider's stored keys | Verified (main; identifier present at tag) | Available through `config.json` when a provider has several platform keys | BF-11 |
 | Load balancing: weighted provider selection | Open source: triggered when a virtual key is used with a bare model name | Verified (main; identifier present at tag) | Not used; Core always sends `provider/model` | BF-33 |
@@ -1610,17 +1701,17 @@ One row per capability. "Status" describes the open-source gateway at v2.9.2 unl
 | Dropped-log counter | `GET /api/logs/dropped` exists. A log row is written only after the request completes; a row in status `processing` is not evidence. It is in memory, starts at 0 after a restart and does not count rows lost in a crash. | Verified (tag) for the route; field content read on `main`; CT-13 and CT-25 | `EvidenceHealth()`; marks reconciliation windows `evidence_incomplete` | BF-67 |
 | Per-request usage webhook | None; outbound webhooks exist only for asynchronous-job events | Not supported | Evidence is pulled, not pushed | BF-61 |
 | Caching | A semantic cache plugin exists. It needs a vector store (Redis with a search module, Weaviate, Qdrant, Pinecone, pgvector or chromem); plain Valkey without a search module does not work. The cache is opt-in per request and isolated per virtual key by default. A hit replays the original usage tokens. | Verified (main; identifier present at tag) | **Not used** in v1 (ADR-24) | BF-59 |
-| Observability: logging plugin, Prometheus telemetry, OpenTelemetry plugin | Open source. The telemetry plugin ends the process on a negative token count (BF-77). | Verified (main; identifier present at tag); CT-13 | Logging plugin used for evidence; telemetry proposed to be switched off; OpenTelemetry not used (section 13.6) | BF-11, BF-77 |
+| Observability: logging plugin, Prometheus telemetry, OpenTelemetry plugin | Open source. The telemetry plugin ends the process on a negative token count (BF-77). | Verified (main; identifier present at tag); CT-13 | Logging plugin used for evidence; telemetry switched off in the template; OpenTelemetry not used (section 13.6) | BF-11, BF-77 |
 | Observability: alerting and the Datadog, BigQuery, Kafka, Pub/Sub and Splunk connectors | Not in the open-source gateway | Enterprise-only | Not available; alerts come from Core | BF-10 |
 | Pricing and model-parameter datasheets | Fetched from vendor-hosted URLs (24-hour synchronisation for pricing); no embedded copy. Both must be reachable on first boot with an empty database or the boot fails. Their content also drives compatibility parameter handling and cancel-billing behaviour. Both URLs can be pinned from `config.json`, also to `file://` paths. | Verified (main; identifier present at tag); `file://` support read at the tag; CT-01 confirms the start behaviour and the pinned files | Pinned to BDRouter-held files, today the vendor's five-model sample; the URLs belong in the drift check (CT-21) | BF-60, BF-72 |
-| Overload and loss of the database | A full queue lets requests wait, or gives 503 `request_dropped` with `drop_excess_requests`. Without PostgreSQL inference goes on, `/health` answers 503 and log rows are lost. | Observed by CT-25 and CT-27 | Error mapping and readiness (section 7.2) | BF-74, BF-75 |
+| Overload and loss of the database | A full queue lets requests wait, or gives 503 `request_dropped` with `drop_excess_requests`. Without PostgreSQL inference goes on, `/health` answers 503 and log rows are lost. | Observed by CT-25 and CT-27 | `drop_excess_requests` on; error mapping and readiness (section 7.2) | BF-74, BF-75 |
 | Stop and crash | SIGTERM finishes the requests in flight and writes their rows; a kill or crash breaks them and loses up to one log batch | Observed by CT-13 | Runbook, stop grace period, restart policy | BF-76 |
 
 ### A.5 Administration, configuration and extension
 
 | Capability | Status in Bifrost OSS v2.9.2 | Verification label | How BDRouter uses it | Fact id |
 |---|---|---|---|---|
-| Admin authentication | One admin username and password, presented as Basic, as a Bearer token holding the base64 of `user:pass`, or as a session cookie from `POST /api/session/login`. Configured under `governance.auth_config` with `is_enabled: true`; the top-level `auth_config` is deprecated. Basic and Bearer-base64 run a bcrypt comparison on every request. With a configuration store but no auth configuration, a setup token locks `/api`. With no configuration store there is no admin authentication at all. | Verified (tag); CT-02 and CT-25 confirm the refusal without a credential, and the session | Enabled; credential held only by `core-worker`; session cookie on hot paths | BF-53, BF-69 |
+| Admin authentication | One admin username and password, presented as Basic, as a Bearer token holding the base64 of `user:pass`, or as a session cookie from `POST /api/session/login`. Configured under `governance.auth_config` with `is_enabled: true`; the top-level `auth_config` is deprecated. Basic and Bearer-base64 run a bcrypt comparison on every request. With a configuration store but no auth configuration, a setup token locks `/api`. With no configuration store there is no admin authentication at all. | Verified (tag); CT-02 and CT-25 confirm the refusal without a credential, and the session | Enabled; credential held only by `core-worker` when the processes run apart (section 12.3); one reused session cookie | BF-53, BF-69 |
 | Admin API keys, role-based access control, single sign-on | Not in the open-source gateway | Enterprise-only | Not available; the single admin credential is treated as full control | BF-10 |
 | Configuration and stores | `config.json` and/or a database configuration store (SQLite by default, or PostgreSQL). Log store: SQLite, PostgreSQL (16 or newer enforced) or ClickHouse. Bifrost runs its own migrations into un-prefixed tables with no schema option. Secrets can be given as `env.VAR` references. | Verified (tag) for the store configuration shape and environment references; Verified (main) for the remainder; CT-01 confirms PostgreSQL for both stores | PostgreSQL for both stores, in a separate database `bifrost` (ADR-19) | BF-54 |
 | Configuration authority | `source_of_truth`: `split` (default) merges file sections into the database store and keeps database-only rows and dashboard or API edits; `config.json` makes every section present in the file authoritative at each start. Four things escape it: the datasheet URLs, a key value rotated over REST, skills and prompt folders. A section missing from the file is not authoritative. | Verified (tag); CT-21 confirms edits and pruning and corrects the four exceptions | `config.json` mode with every unused section declared empty (ADR-29); drift check | BF-64 |
@@ -1643,7 +1734,7 @@ A contract test runs the pinned Bifrost image against a scriptable mock provider
 
 Gates:
 
-- **Phase 1 gate:** CT-01 to CT-14 and CT-18 to CT-28. Phase 1 exits when the suite is green, or each failure has been dispositioned according to B.3. The result of the first run is in [B.4](#b4-outcomes-of-the-phase-1-run).
+- **Phase 1 gate:** CT-01 to CT-14 and CT-18 to CT-28. Phase 1 exits when the suite is green, or each failure has been dispositioned according to B.3. The results are in [B.4](#b4-outcomes-of-the-phase-1-run).
 - **CT-15** belongs to Phase 9 (hardening and launch readiness) and needs the target scale (OD-15).
 - **CT-16** belongs to Phase 8 (BYOK).
 - **CT-17** runs before any model is made active and needs provider accounts supplied by the owner (OD-07, OD-13). It is the only test that covers providers that do not use the OpenAI wire format.
@@ -1701,7 +1792,9 @@ Phase 1 gate tests that have no row here (CT-02, CT-04, CT-06, CT-12, CT-13, CT-
 
 ### B.4 Outcomes of the Phase 1 run
 
-The whole gate suite ran on 2026-12-24 against `sha256:1d0a243b…`: **14 tests pass and 11 fail.** None was inconclusive. A test fails when one of its assertions does, even if the design can live with the result; such a test stays a FAIL with a disposition and never becomes a pass. The 11 failed tests contain 20 failed checks. `tests/contract/dispositions.json` has the consequence of each, and the suite fails if a new deviation appears or a listed one disappears. "Predefined" consequences come from B.3 and cover 4 of the 20 checks. **The other 16 are proposed and await the owner.**
+**Status since Phase 2: 15 tests pass and 10 fail, each failure with a disposition.** The template now switches the telemetry plugin off, so CT-13 passes; the outcome of every other test is unchanged. The 10 failed tests contain 19 failed checks, 4 with a predefined and 15 with a proposed consequence, all in `tests/contract/dispositions.json`. Three tests also check the changed template: CT-02 that `/metrics` answers 404 with the admin session, CT-13 with a control that the process still ends with the plugin on, and CT-21 that a restart switches the plugin off again after a change through `/api`. The rest of this section is the record of the Phase 1 run; notes in the table say what changed.
+
+The whole gate suite ran on 2026-12-24 against `sha256:1d0a243b…`: **14 tests pass and 11 fail.** None was inconclusive. A test fails when one of its assertions does, even if the design can live with the result; such a test stays a FAIL with a disposition and never becomes a pass. The 11 failed tests contain 20 failed checks. At that run `tests/contract/dispositions.json` had the consequence of each. The suite fails if a new deviation appears or a listed one disappears. "Predefined" consequences come from B.3 and cover 4 of the 20 checks. **The other 16 are proposed and await the owner.**
 
 All tests ran against the mock provider, so none says anything about a real provider or another wire format.
 
@@ -1718,19 +1811,19 @@ All tests ran against the mock provider, so none says anything about a real prov
 | CT-09 | **FAIL** (3 of 21 checks) | The request timeout carries no usage. The idle timeout does, but its event has no status; a stream silent before its first chunk gives 500. | Hold released and cost absorbed for the request timeout (predefined). The adapter reads `billed_usage` whatever the status, and takes the 500 for a gateway fault (proposed) |
 | CT-10 | **FAIL** (1 of 8 checks) | An overlapping duplicate can overwrite the tokens of a finished row. | Uniqueness in Core only; an `attempt_id` is never reused (predefined) |
 | CT-11 | Pass | Core's headers are sufficient. More control headers exist than were read (BF-55). | — |
-| CT-12 | **FAIL** (2 of 25 checks) | Number of calls is `max_retries` + number of keys. An exhausted key gives 502 with the template. | Both forms of an exhausted key are a platform fault with an alert; one key per provider at first; lint rule for the formula of section 8.4 (proposed) |
-| CT-13 | **FAIL** (1 of 18 checks) | One negative token count ends the process. Restart and crash otherwise as designed for. | Not covered by B.3. Restart policy and alert in every deployment; telemetry plugin off; report to the Bifrost project (proposed) |
+| CT-12 | **FAIL** (2 of 25 checks) | Number of calls is `max_retries` + number of keys. An exhausted key gives 502 with the template. | Both forms of an exhausted key are a platform fault with an alert; one key per provider at first; lint rule for the formula of section 8.4 (proposed; all three are built) |
+| CT-13 | **FAIL** (1 of 18 checks); **pass since Phase 2** | One negative token count ends the process. Restart and crash otherwise as designed for. | Not covered by B.3. Restart policy and alert in every deployment; telemetry plugin off (in the template since Phase 2); report to the Bifrost project (proposed) |
 | CT-14 | **FAIL** (1 of 29 checks) | `/chatgpt_passthrough` ignores the empty block. | Path-filtering proxy mandatory once a built-in `openai` is declared (predefined). Egress limited to the providers' hosts (proposed) |
 | CT-18 | **FAIL** (1 of 21 checks) | The usage is as read. Errors of the provider have no `error_type`. | As CT-06 (proposed) |
 | CT-19 | Pass | No tokens in the row after an early disconnect; draining gives exact usage. | — |
 | CT-20 | **FAIL** (2 of 20 checks) | A cap below 16 is raised to 16. Sampling parameters of a reasoning model are removed. Neither is reported. | ADR-08 restated with a minimum of 16, raise or refuse; the catalog marks reasoning models and Core refuses the parameters (proposed) |
 | CT-21 | **FAIL** (4 of 38 checks) | Value without prefix works until the cooldown ends; a changed variable has no cooldown; a value rotated over REST and changed datasheet URLs survive. | ADR-06 and ADR-29 re-evaluated (B.3): static profile kept, repeated canary, key change under drain or with a second variable, rotate route forbidden, wider drift check (proposed) |
 | CT-22 | **FAIL** (2 of 22 checks) | Upstream error text and function names are stored. The rest is content-free, and the cancel estimate works. | Stop and review. The two exceptions named in ADR-25 and the privacy statement; short retention (proposed) |
-| CT-23 | Pass | All places are known. The re-encoding is proven for non-streamed chat only. | — |
+| CT-23 | Pass | All places are known. The re-encoding of chat, streamed or not, is proven by tests of Core (ADR-13). | — |
 | CT-24 | Pass | As read. | — |
 | CT-25 | Pass | The session survives a restart; the counter does not. Without PostgreSQL a valid session gets 401. | — |
 | CT-26 | **FAIL** (2 of 12 checks) | Timers fire on time and before Core's; the two stream cases differ as in CT-09. | As CT-09: predefined for the request timeout, proposed for the missing status of the idle timeout |
-| CT-27 | Pass | 503 `request_dropped` only when switched on, otherwise requests wait. `/health` 503 without PostgreSQL. | — |
+| CT-27 | Pass | 503 `request_dropped` only when switched on, otherwise requests wait; the template switches it on since Phase 2. `/health` 503 without PostgreSQL. | — |
 | CT-28 | Pass | As read. A start with another key fails. | — |
 
 Not tested: the passthrough prefixes of Azure, Bedrock and SageMaker, Bifrost's default timeouts, and everything that belongs to CT-15, CT-16 and CT-17.
@@ -1835,4 +1928,4 @@ These facts were observed by running `sha256:1d0a243b…` on 2026-12-24. Where a
 | BF-74 | **Overload.** With `client.drop_excess_requests: true` and a full queue Bifrost answers 503 with `error.type` `request_dropped`, `is_bifrost_error` true and no `error_type`, and sends nothing to the provider. Without the setting the request waits and nothing signals it. | Observed (CT-27) |
 | BF-75 | **Without PostgreSQL** inference goes on answering 200. `/health` answers 503, at once when the database is stopped and after about 10 s when it does not respond. Log rows are lost and counted, a valid admin session gets 401 and a login 500. Bifrost recovers without a restart. | Observed (CT-25, CT-27) |
 | BF-76 | **Stop and crash.** On SIGTERM Bifrost takes no new connection, finishes the requests in flight, streams included, and loses no log row; the clean-up afterwards is limited to 30 s (read at the tag). A kill breaks the requests in flight and loses the rows of up to one log batch without counting them. The configuration persists in both cases. | Observed (CT-13) |
-| BF-77 | **A negative token count ends the process.** A non-streamed chat answer with a negative `prompt_tokens` or `completion_tokens`, or an embeddings answer with a negative prompt count, makes the built-in telemetry plugin panic (`counter cannot decrease in value`). The process exits with code 2, all other requests in flight break, and no row is written for the request. Streams, and negative cached or reasoning counts, do not cause it. With the plugin switched off (`{"name": "telemetry", "enabled": false}`) the process goes on and passes the negative count to the caller. | Observed (CT-13) |
+| BF-77 | **A negative token count ends the process.** A non-streamed chat answer with a negative `prompt_tokens` or `completion_tokens`, or an embeddings answer with a negative prompt count, makes the built-in telemetry plugin panic (`counter cannot decrease in value`). The process exits with code 2, all other requests in flight break, and no row is written for the request. Streams, and negative cached or reasoning counts, do not cause it. With the plugin switched off (`{"name": "telemetry", "enabled": false}`) the process goes on and passes the negative count to the caller. The template switches it off since Phase 2. | Observed (CT-13) |

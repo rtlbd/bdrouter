@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning); Phase 1 is in progress |
-| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
+| **Phase** | 0 (architecture planning). The parts that Phases 1 and 2 need are built (section 10.3); nothing is deployed |
+| **Date** | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -13,9 +13,10 @@ This document is the home of the PostgreSQL design of BDRouter: the two database
 of the database `bdrouter` with its columns, keys, constraints and recommended indexes, the partitioning
 strategy, the data invariants and how each one is enforced, the handful of SQL statements on which the safety
 of customer money depends, the append-only and audit rules, data retention, and the migration policy. It is a
-design document, and every SQL fragment shown is an illustration of a design, not code to be run. Phase 1
-wrote the first migrations, for a subset of the tables (section 10.3). Where a migration settled a point, the
-section concerned says so and names the file. No database exists outside development and tests.
+design document, and every SQL fragment shown is an illustration of a design, not code to be run. Phases 1 and
+2 wrote migrations `0001` to `0011`, for a subset of the tables (section 10.3). Where a migration settled a point,
+the section concerned says so and names the file. A table that section 10.3 does not list is planned and does not
+exist. No database exists outside development and tests.
 
 Topics that belong to other documents are summarised in two or three sentences and linked. The component
 design, the request lifecycle and the list of architecture decisions are in
@@ -154,15 +155,15 @@ The schema follows from a small number of architecture decisions. Each is stated
 | `approval_requests.payload` | The exact change being approved (identifiers, old and new values, amounts; for kind `wallet_adjustment` the ledger type of the posting; for a credit, an explicit refundable mark when one is intended). | Secrets, credentials. |
 | `provider_models.capabilities` | Boolean capability flags: `streaming`, `tools`, `vision`, `json_mode`, `reasoning`, `prompt_caching`. | Anything else. |
 | `wallet_reservations.price_snapshot` | Price version ids, the exchange-rate id, the inputs of the estimate, the output cap. | Request content. |
-| `usage_records.estimation_detail` | How an estimated usage figure was produced (method, counts). | Request or response text. |
+| `usage_records.estimation_detail` | How an estimated usage figure was produced: `method` (`gateway_tokenizer` or `core_upper_bound`), `fields` (the names of the counts that are estimated) and `uncapped_charge_micros` (the price before the limit of the hold). | Request or response text. |
 | `payment_intents.metadata` | Non-sensitive context of a top-up (for a manual claim: a reference to the supporting evidence). | Card numbers, wallet PINs, gateway tokens. |
 | `payment_events.payload` | A minimised copy of a payment notification. | Card or mobile-wallet credentials. |
 | `audit_logs.before`, `audit_logs.after` | The changed fields of the target row, after redaction. | Password hashes, key hashes, token hashes, encrypted secrets, ciphertext. |
 | `security_events.detail` | Context of a security event (counts, key prefix, reason). | Submitted passwords, full API keys, session tokens. |
 | `idempotency_keys.response_body` | A stored response, only for endpoints on an explicit non-secret allow-list. | Any response that contains a secret (API key creation and rotation, TOTP enrolment, recovery-code generation, later bring-your-own-key creation). |
-| `outbox_events.payload` | Identifiers only. | Amounts, content, secrets. |
-| `reconciliation_runs.summary`, `reconciliation_items.expected`, `reconciliation_items.observed` | Counts, token figures, costs and identifiers. | Request content, secrets. |
-| `system_settings.value` | One configuration value. | Secrets of any kind. |
+| `outbox_events.payload` | Identifiers only; today `{"request_id": "<uuid>"}` for both topics. | Amounts, content, secrets. |
+| `reconciliation_runs.summary`, `reconciliation_items.expected`, `reconciliation_items.observed` | Counts, token figures, amounts, costs, times, states and identifiers. | Request content, secrets. |
+| `system_settings.value` | One configuration value; today a whole number for each of the three keys (section 4.9). | Secrets of any kind. |
 
 ---
 
@@ -199,7 +200,7 @@ flowchart LR
 | Role | Used by | May | May not |
 |---|---|---|---|
 | `bdrouter_owner` | `bdrouter migrate` only | Own every object in `bdrouter`; run DDL; create the two extensions; own the trigger and maintenance functions. | Be used by a long-running process. Its credential is not present on the hosts or containers that run `edge`, `api`, `admin` or `worker`. |
-| `bdrouter_app` | `bdrouter edge`, `api`, `admin`, `worker` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on ordinary tables; `SELECT` and `INSERT` only on the append-only tables; `UPDATE` of single columns on the tables with a stricter class, among them `wallets` (section 8.1); `EXECUTE` on the maintenance functions listed in 2.4. | Run DDL; `TRUNCATE` anything; `UPDATE` or `DELETE` rows of `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `audit_logs` or `security_events`; `DELETE` a wallet or change its organization or currency; disable triggers (it owns no table). |
+| `bdrouter_app` | `bdrouter edge`, `api`, `admin`, `worker` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on ordinary tables; `SELECT` and `INSERT` only on the append-only tables; `UPDATE` of single columns on the tables with a stricter class, among them `wallets`, `wallet_reservations` and `inference_requests` (section 8.1); `EXECUTE` on the maintenance functions listed in 2.4. | Run DDL; `TRUNCATE` anything; `UPDATE` or `DELETE` rows of `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `audit_logs` or `security_events`; `DELETE` a wallet, a reservation or a request, or change its organization, wallet or currency; change `system_settings` (no function of Core does so yet); disable triggers (it owns no table). |
 | `bdrouter_ro` | Reporting and read-only support access | `SELECT` on the tables and columns needed for reporting. | Write anything. Recommended in addition: no access to secret-bearing columns (2.3). |
 | `bifrost` | Bifrost | Own database `bifrost` and everything in it. | Connect to `bdrouter`. |
 
@@ -249,6 +250,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON organizations /* ... */ TO bdrouter_app;
 GRANT SELECT, INSERT, UPDATE (balance_micros, reserved_micros, non_refundable_micros, updated_at)
    ON wallets TO bdrouter_app;
 
+-- wallet_reservations: no DELETE; who, what and how much a hold is about stays as it was written
+GRANT SELECT, INSERT, UPDATE (status, captured_micros, closed_by, closed_at, lease_owner, lease_until)
+   ON wallet_reservations TO bdrouter_app;
+
 -- append-only tables: no UPDATE, no DELETE, no TRUNCATE
 GRANT SELECT, INSERT
    ON ledger_accounts, ledger_transactions, ledger_entries, audit_logs, security_events TO bdrouter_app;
@@ -269,6 +274,9 @@ that can disable every protection onto a long-running host. Running both tasks b
 under the owner role, is workable for retention but not for partitions, where a forgotten run stops
 inference. Partitioning `security_events` by time and dropping old partitions is a sound alternative for
 that table if its volume turns out to be high. The choice is confirmed when the tables are built.
+
+Neither function exists after Phase 2. The partitions that migration `0005` created end with December 2027
+(section 5.3), and `security_events` is not created yet.
 
 ---
 
@@ -669,7 +677,7 @@ approves or rejects it, and only an approved row allows the change to be applied
 - Checks — fixed: `kind` and `status` value lists;
   `decided_by IS NULL OR decided_by <> requested_by OR single_operator`.
 - Checks — proposed: `status NOT IN ('approved','rejected') OR (decided_by IS NOT NULL AND decided_at IS NOT NULL)`;
-  `(amount_micros IS NULL) = (currency IS NULL)`.
+  `(amount_micros IS NULL) = (currency IS NULL)`; `currency ~ '^[A-Z]{3}$'` (migration `0009`).
 - Indexes: `(created_at) WHERE status = 'pending'` (the approval queue); `(subject_type, subject_id)`;
   `(decided_at) WHERE single_operator` (the daily review list).
 - Rules that a `CHECK` cannot express and Core enforces in the deciding transaction: `single_operator = true`
@@ -708,7 +716,7 @@ starts with `sk-bf-`, the prefix Bifrost reserves for its own virtual keys (BF-3
 | `rpm_limit` | `integer` | yes | | Per-key requests per minute; null means the organization limit applies. |
 | `tpm_limit` | `integer` | yes | | Per-key tokens per minute. |
 | `expires_at` | `timestamptz` | yes | | |
-| `last_used_at` | `timestamptz` | yes | | Updated asynchronously after settlement, never on the request path. |
+| `last_used_at` | `timestamptz` | yes | | Updated asynchronously after the request was closed, never on the request path: the consumer of the outbox sets it to the start time of the request, and only forward (section 4.9). A request that never got a hold leaves no trace here. |
 | `revoked_at` | `timestamptz` | yes | | |
 | `created_at` | `timestamptz` | no | `now()` | |
 
@@ -890,7 +898,7 @@ Rules common to the three version tables:
   caches versions by id; the cache can never change a price, only delay the moment a new version is seen.
 - **Fail closed.** If no valid price or exchange-rate version exists, or the exchange rate is older than the
   system setting `fx_max_age`, requests are refused with 503 `pricing_unavailable`. Phase 1 implements the first
-  condition. The age is not checked yet, because `system_settings` does not exist and no value has been chosen
+  condition. The age is not checked yet: `fx_max_age` is a planned key (section 4.9), and no value has been chosen
   (Q20 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2).
 - **Immutability.** A trigger rejects `DELETE` and rejects every `UPDATE` except the one that sets
   `effective_to` from null to a value (migration `0003`). In addition, `effective_to` is the only column of
@@ -993,10 +1001,12 @@ The exchange rate used to convert USD prices into the wallet currency.
   `rate = round(mid_rate * (1 + spread_bps * 0.0001), 10)`, so the three columns cannot disagree. The
   multiplication is exact in `numeric`, and PostgreSQL's `round(numeric, integer)` rounds ties away from
   zero, which is half up for the positive values the first two checks guarantee. This is the same rule as
-  [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 3.5.
+  [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 3.5. Both currencies are three capital letters (migration
+  `0009`).
 - Index: `(base_currency, quote_currency, effective_from DESC)`.
 - Note: who sets the rate and the spread is part of owner decision OD-01. The age compared with `fx_max_age`
-  is measured from `effective_from` of the current version.
+  is measured from `effective_from` of the current version. Nothing checks the age yet: `fx_max_age` is not among
+  the settings that exist (section 4.9).
 
 ### 4.6 Wallet and ledger
 
@@ -1061,14 +1071,14 @@ still has one and ends `reserved → released`. A hold is an encumbrance, not a 
 | `wallet_id` | `uuid` | no | | |
 | `request_id` | `uuid` | no | | The id of the `inference_requests` row. Logical reference (section 5.5). |
 | `original_amount_micros` | `bigint` | no | | The hold as first taken. Never changes. |
-| `amount_micros` | `bigint` | no | | The current hold. It may only shrink (the cancel path shrinks it to the worst-case charge of what was already relayed). |
+| `amount_micros` | `bigint` | no | | The current hold. It may only shrink, and not in the step that closes the hold. Shrinking belongs to the cancel path, which is not built (section 7.2); until then it equals `original_amount_micros`. |
 | `status` | `text` | no | `'held'` | `held`, `captured`, `released`, `expired`. |
 | `captured_micros` | `bigint` | yes | | The amount charged; set when the status becomes `captured`. It can exceed `amount_micros` (overage). |
-| `closed_by` | `text` | yes | | Which actor closed the hold. `inline`: the serving process at the end of the request. `worker`: deferred settlement and lapsed-lease recovery, including a late capture. `sweeper`: expiry only, of a hold past `expires_at` with no terminal evidence. `staff`: the exceptional manual resolution of a reconciliation item. |
+| `closed_by` | `text` | yes | | Which actor closed the hold. `inline`: the serving process at the end of the request. `worker`: deferred settlement and lapsed-lease recovery, including a late capture. `sweeper`: expiry only, of a hold past `expires_at` that nothing could be charged for: a last lookup found no usable usage of the provider or failed, the request waits for a person, or it was never dispatched. `staff`: the exceptional manual resolution of a reconciliation item; no function writes it yet. |
 | `price_snapshot` | `jsonb` | no | | The price version ids, the `fx_rate_id`, the inputs of the estimate and the output cap pinned at reservation. |
-| `lease_owner` | `text` | yes | | Identifier of the Core process that is serving the request. |
-| `lease_until` | `timestamptz` | yes | | Renewed while the request is live. A hold with a live lease is left alone by the background jobs. |
-| `expires_at` | `timestamptz` | no | | Database `now()` + maximum request duration + gateway retry budget + evidence grace. |
+| `lease_owner` | `text` | yes | | Identifier of the Core process that is serving the request. Only that process can renew the lease. |
+| `lease_until` | `timestamptz` | yes | | Set at reservation to `now()` + the maximum request duration + 1 minute. A stream renews it every minute. A hold with a live lease is left alone by the sweeper and by the recovery of crashed requests; a parked request (`settling`) is the worker's whatever the lease says. |
+| `expires_at` | `timestamptz` | no | | Database `now()` + maximum request duration (the setting `max_request_duration`) + gateway retry budget (5 minutes) + evidence grace (10 minutes). The two last ones are constants of the code. |
 | `created_at` | `timestamptz` | no | `now()` | |
 | `closed_at` | `timestamptz` | yes | | |
 
@@ -1078,14 +1088,23 @@ still has one and ends `reserved → released`. A hold is an encumbrance, not a 
 - Checks — fixed: the value lists of `status` and `closed_by`.
 - Checks — proposed: `amount_micros >= 0 AND amount_micros <= original_amount_micros`;
   `(status = 'held') = (closed_at IS NULL)`; `(status = 'held') = (closed_by IS NULL)`;
-  `status <> 'captured' OR captured_micros IS NOT NULL`.
-- Trigger — proposed, as defence in depth behind the compare-and-set of section 7.2: on `UPDATE`, reject a
-  growing `amount_micros`, reject any change to `wallet_id`, `request_id`, `original_amount_micros`,
-  `price_snapshot` or `created_at`, and reject any status change other than the four allowed transitions. It
-  is not part of the Phase 1 migrations and arrives with the other writers of the status in Phase 2.
-- Indexes: `(lease_until) WHERE status = 'held'` (the worker finds holds whose lease has lapsed);
-  `(expires_at) WHERE status = 'held'` (the sweeper); `(wallet_id) WHERE status = 'held'` (verification of
-  I3 per wallet); `(closed_at) WHERE status <> 'held'` (archival).
+  `status <> 'captured' OR captured_micros IS NOT NULL`. Migration `0008` adds two:
+  `status = 'captured' OR captured_micros IS NULL`, and the closer that belongs to each status: `captured` by
+  `inline` or `worker`; `released` by `inline`, `worker` or `staff`; `expired` by `sweeper` only.
+- Trigger `transition` — proposed, as defence in depth behind the compare-and-set of section 7.2; created by
+  migration `0008`. It runs after each `UPDATE`, for every role including the owner, and refuses:
+  - a change of `id`, `wallet_id`, `request_id`, `original_amount_micros`, `price_snapshot` or `created_at`;
+  - any change of a row that is not `held`, other than `expired` → `captured`;
+  - a growing `amount_micros`, and any change of it in the statement that closes the hold, because the wallet gets
+    back the amount of the row;
+  - a status change other than the four transitions below, and `expired` → `captured` by anyone but the worker.
+- Privileges: `bdrouter_app` may insert a hold, and may update only `status`, `captured_micros`, `closed_by`,
+  `closed_at`, `lease_owner` and `lease_until` (migration `0008`); it never had the right to delete one (`0004`).
+  `amount_micros` is left out because no function of Core shrinks a hold. One that does needs a migration that grants
+  the column.
+- Indexes, created by migration `0008`: `(lease_until) WHERE status = 'held'` (the worker finds holds whose lease
+  has lapsed); `(expires_at) WHERE status = 'held'` (the sweeper); `(wallet_id) WHERE status = 'held'` (verification
+  of I3 per wallet). Planned, not created: `(closed_at) WHERE status <> 'held'` (archival).
 
 Allowed status transitions (ADR-17). `captured` and `released` are terminal.
 
@@ -1094,7 +1113,7 @@ stateDiagram-v2
   [*] --> held
   held --> captured: usage known, charge posted
   held --> released: nothing billable
-  held --> expired: sweeper finds no terminal evidence
+  held --> expired: sweeper finds no usage to charge
   expired --> captured: late capture when evidence arrives
   captured --> [*]
   released --> [*]
@@ -1262,9 +1281,11 @@ The debit and credit lines. Append-only.
   `ledger_accounts(id, currency)`); `wallet_balance_after_micros` is present exactly when the account is a
   `customer_wallet` account. Migration `0004` has the first two: the trigger also runs for the header row and
   refuses a header without entries (a single entry can never balance), and the composite foreign key proves
-  the currency. The third is not built yet.
-- Indexes: `(transaction_id)`; `(account_id, id)` (account statement, incremental balance verification from a
-  checkpoint).
+  the currency. Migration `0009` has the third, as a separate trigger before the insert
+  (`wallet_balance_after`). It checks that the value is there, not that it is right; R1 compares the values with each
+  other and with the wallet (I2).
+- Indexes: `(transaction_id)` (migration `0004`); `(account_id, id)` (account statement, incremental balance
+  verification from a checkpoint; migration `0009`).
 - Append-only — fixed: `UPDATE` and `DELETE` are not granted to `bdrouter_app` and are blocked by trigger.
   A correction is a new `reversal` or `adjustment` transaction, never an edit.
 - Rule: the entries of a transaction are inserted in the same database transaction as its header. Nothing is
@@ -1274,20 +1295,28 @@ The debit and credit lines. Append-only.
 #### `ledger_balance_checkpoints`
 
 Periodic snapshots of an account balance, so that balances can be verified without summing the whole history.
+Created by migration `0010`. The reconciliation job R1 writes them, for `customer_wallet` accounts only: a full run
+for every account that moved, an incremental run once an account has collected 1,000 entries since its last
+checkpoint.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `account_id` | `uuid` | no | | |
 | `as_of_entry_id` | `uuid` | no | | The checkpoint covers every entry of the account with an id up to and including this one. |
 | `balance_micros` | `bigint` | no | | Net balance of the account at that point, expressed on the account's normal side (proposed convention). |
+| `currency` | `char(3)` | no | | Currency of the account. Added by migration `0010`. |
 | `created_at` | `timestamptz` | no | `now()` | |
 
-- Primary key: `(account_id, as_of_entry_id)` — proposed. Foreign key: `account_id` →
-  `ledger_accounts(id)`.
+- Primary key: `(account_id, as_of_entry_id)` — proposed. Foreign keys: `(account_id, currency)` →
+  `ledger_accounts(id, currency)`, which also proves the currency; `as_of_entry_id` → `ledger_entries(id)`.
+- Privileges: `bdrouter_app` may only insert and read. Core therefore cannot correct a wrong checkpoint. A full run
+  of R1 does not rely on checkpoints, and compares the newest one of each account with its entries.
 - Note on ordering: entry ids are UUIDv7 values generated before the posting transaction commits, so an
   entry with a slightly smaller id can commit slightly later. A checkpoint is therefore cut only at an id
   whose embedded time is older than the longest possible posting transaction; after that point no entry with
-  a smaller id can still appear.
+  a smaller id can still appear. Core uses 10 minutes. The time comes from the clock of the host, so a host whose
+  clock is more than 10 minutes behind could still post an entry before a checkpoint. Incremental runs would then
+  report a false mismatch until the next full run, which happens once a day.
 
 ### 4.7 Requests and usage
 
@@ -1317,25 +1346,29 @@ that call live in this table.
 | `billing_mode` | `text` | no | `'managed'` | `managed`, `byok`. Always `managed` in the first release. |
 | `status` | `text` | no | | `reserved`, `in_flight`, `settling`, `settled`, `released`. |
 | `outcome` | `text` | yes | | Null while open; then one of `success`, `upstream_error`, `gateway_error`, `platform_error`, `client_cancelled`, `timeout`, `content_filtered`, `abandoned`. |
-| `termination_cause` | `text` | yes | | Why Core itself closed the upstream connection. Written *before* the connection is closed, so that a later evidence lookup can tell a deliberate close from a failure. Vocabulary not yet fixed (section 14.2); Phase 1 writes `core_backstop_timeout` and `gateway_connection_lost`. The second one is not a deliberate close: the gateway's answer was lost. |
+| `termination_cause` | `text` | yes | | Why Core itself closed the upstream connection. Written *before* the connection is closed, so that a later evidence lookup can tell a deliberate close from a failure. Migration `0008` fixes the list: `core_backstop_timeout` (the maximum request duration was over), `core_idle_timeout` (a stream was silent for longer than the gateway allows), `core_shutdown` (Core had to stop before the call ended), `gateway_connection_lost`. The last one is not a deliberate close: the gateway's answer was lost or cannot be read. A customer who disconnects has no value here, because every call is drained. An inline close clears the column; the worker and the sweeper keep it, because it explains the charge. |
+| `settle_rule` | `text` | yes | | What deferred settlement may do with the request (migration `0008`): `estimate_allowed`, `provider_usage_only`, `manual_review`. Null means the same as `provider_usage_only`. See below. |
+| `pending_outcome` | `text` | yes | | The outcome that the serving process saw when it parked the request (migration `0008`). The values of `outcome` without `abandoned`. It becomes the outcome when the worker closes the request. |
+| `output_estimate` | `integer` | yes | | Upper bound of the output tokens that Core received, at most the output cap (migration `0008`). A count, never content. |
+| `evidence_until` | `timestamptz` | yes | | Until when the worker waits for evidence before it settles without it (migration `0008`). Database `now()` + 10 minutes when a request is parked. The expiry of a hold sets it to `now()` + 24 hours, the end of the search for late evidence. Both lengths are constants of the code. |
 | `attempt_id` | `uuid` | no | | UUIDv7 generated by Core for the single upstream call and sent to the gateway as its request id. Customer-supplied ids never reach the gateway. |
 | `gateway_instance` | `text` | yes | | Which gateway instance served the call; evidence is fetched from that instance. |
 | `served_provider` | `text` | yes | | The provider the gateway reports as having served the call. |
 | `served_model` | `text` | yes | | The model the gateway reports as having served the call. Like `served_provider`, this is text from outside: Core stores at most 200 bytes, without NUL characters and invalid UTF-8. |
 | `upstream_status` | `integer` | yes | | HTTP status received from the gateway. |
-| `upstream_retries` | `integer` | yes | | Retries the gateway made against the provider, when known. The gateway reports retry detail only in its logs (BF-47; Verified (main)), so this is filled from evidence. |
+| `upstream_retries` | `integer` | yes | | Retries the gateway made against the provider, when known. The gateway reports retry detail only in its logs (BF-47; Verified (main)), so this is filled from evidence. Null when the evidence reports none. |
 | `fault_domain` | `text` | yes | | For failed requests, who was at fault: `caller`, `policy`, `provider`, `gateway`. Null on success. |
 | `http_status` | `integer` | yes | | HTTP status returned to the customer. |
 | `error_type` | `text` | yes | | The `type` of the error returned to the customer. |
 | `error_code` | `text` | yes | | The `code` of the error returned to the customer. |
-| `output_cap` | `integer` | yes | | The effective output cap sent upstream. Null for embeddings. At least 16 in Phase 1, because the gateway raises a smaller cap to 16 without reporting it (observed on the pinned image, CT-20). This is provisional: whether Core raises or refuses a smaller cap is for the owner (Q18 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2). |
-| `settle_after` | `timestamptz` | yes | | For status `settling`: the earliest time the worker should try again. |
-| `settle_attempts` | `integer` | no | `0` | Number of deferred settlement attempts so far. |
+| `output_cap` | `integer` | yes | | The effective output cap sent upstream. Null for embeddings. At least 16, because the gateway raises a smaller cap to 16 without reporting it (observed on the pinned image, CT-20). This is a working default: whether Core raises or refuses a smaller cap is for the owner (Q18 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2). |
+| `settle_after` | `timestamptz` | yes | | The earliest time the worker should look again. Set for status `settling`, and for a `released` request whose hold expired while evidence may still arrive. A claim moves it forward. Every other close clears it. For `manual_review` it names the time at which the hold ends, and the worker does not claim the row. |
+| `settle_attempts` | `integer` | no | `0` | Number of claims by the worker or the sweeper so far. |
 | `started_at` | `timestamptz` | no | `now()` | |
-| `first_byte_at` | `timestamptz` | yes | | When the first output reached Core. |
+| `first_byte_at` | `timestamptz` | yes | | When the first output reached Core. Nothing writes it yet: Core stores `ttfb_ms`, which it measures itself. |
 | `completed_at` | `timestamptz` | yes | | |
 | `duration_ms` | `integer` | yes | | |
-| `ttfb_ms` | `integer` | yes | | Time to first byte. |
+| `ttfb_ms` | `integer` | yes | | Time from admission to the first output. Null without streaming and when there was no output. |
 | `created_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `id` — fixed. Partitioned `BY RANGE (id)`, monthly (section 5).
@@ -1350,11 +1383,40 @@ that call live in this table.
   `status NOT IN ('settled','released') OR outcome IS NOT NULL`;
   `status <> 'settling' OR settle_after IS NOT NULL`;
   `fault_domain IS NULL OR fault_domain IN ('caller','policy','provider','gateway')`.
-- Indexes (defined on the parent, so every partition gets them): `(org_id, id DESC)` (request list of the
-  console, `GET /orgs/{org_id}/requests`, with a cursor on `id`); `(attempt_id)` (matching gateway evidence
-  to a request); `(settle_after) WHERE status = 'settling'` (the deferred settlement worker, which claims
-  rows with `FOR UPDATE SKIP LOCKED`); `(id) WHERE status IN ('reserved','in_flight')` (detection of stuck
-  requests). An index on `(api_key_id, id DESC)` is added only if per-key request lists need it.
+- Checks of migration `0008`: the value lists of `termination_cause`, `settle_rule` and `pending_outcome`;
+  `output_estimate >= 0`; and two that carry the charging rule:
+  - `settle_rule IS NULL OR status NOT IN ('reserved','in_flight')`. A request that its process has not given up has
+    no rule, so a crash leaves none.
+  - `estimate_allowed` needs an empty `termination_cause`, an `output_estimate`, an `evidence_until` and a
+    `pending_outcome` of `success`, `client_cancelled` or `content_filtered`.
+- Privileges: `bdrouter_app` may insert a request, and may update only what Core writes after the insert: `status`,
+  `outcome`, `termination_cause`, `settle_rule`, `pending_outcome`, `output_estimate`, `evidence_until`,
+  `settle_after`, `settle_attempts`, `served_provider`, `served_model`, `upstream_status`, `upstream_retries`,
+  `fault_domain`, `http_status`, `error_type`, `error_code`, `first_byte_at`, `ttfb_ms`, `completed_at` and
+  `duration_ms`. Identity, route, `attempt_id`, `output_cap` and the times of the insert stay as written. It may not
+  delete a request (migration `0008`).
+- Indexes, created by migration `0008` on the parent, so every partition gets them:
+  `(settle_after) WHERE status IN ('settling','released') AND settle_after IS NOT NULL` (the worker);
+  `(id) WHERE status IN ('reserved','in_flight')` (open requests).
+- Indexes planned, not created: `(org_id, id DESC)` (request list of the console, `GET /orgs/{org_id}/requests`, with
+  a cursor on `id`); `(attempt_id)` (matching gateway evidence to a request). An index on `(api_key_id, id DESC)` is
+  added only if per-key request lists need it.
+
+What deferred settlement may do. An estimate may be charged only after a success without usable usage, and only the
+process that saw the success knows that. It therefore writes the permission in the statement that sets the status
+`settling`. The worker cannot find it out later: the gateway's evidence looks the same after a crash of Core. One
+estimate needs no rule, because the serving process settles it itself, at most at the hold: a stream that the gateway
+ended for silence, with a count that the gateway marked as estimated.
+
+| `settle_rule` | Written when | The worker may |
+|---|---|---|
+| `estimate_allowed` | The model answered, and its usage is missing, zero, marked as estimated, or impossible | charge usage that the provider reported, found in evidence, in full; else an estimate, never above the hold |
+| `provider_usage_only`, or null | Core did not see how the call ended (`termination_cause` says why), or Core crashed, or the row is older than migration `0008` | charge only usage that the provider reported, found in evidence; else release without a charge |
+| `manual_review` | The reported output is above the cap that Core sent | capture nothing. A critical item is opened, and the hold ends by its expiry |
+
+These rules are the charging policy of [BILLING_DESIGN.md](./BILLING_DESIGN.md) sections 7 and 8. `manual_review` and
+the treatment of impossible counts are working defaults (Q19 and Q22 there) that await the owner, like the policy
+itself (OD-03).
 
 Status transitions:
 
@@ -1365,7 +1427,7 @@ stateDiagram-v2
   reserved --> released: dispatch did not happen
   in_flight --> settled: usage known, hold captured
   in_flight --> released: nothing billable or hold expired
-  in_flight --> settling: usage not yet known
+  in_flight --> settling: usage not yet known, or manual review
   settling --> settled: evidence or permitted estimate
   settling --> released: nothing billable or hold expired
   released --> settled: late capture only
@@ -1380,9 +1442,12 @@ the same transaction.
 |---|---|---|
 | `reserved`, `in_flight`, `settling` | `held` | The request is open and its hold encumbers the wallet. |
 | `settled` | `captured` | Exactly one `usage_records` row exists (invariant I4). |
-| `released` | `released` | Nothing was charged. There is no `usage_records` row, or one with a zero charge (for example to record absorbed provider cost). A release that follows a Core crash or a Core backstop timeout also raises a reconciliation item. |
-| `released` with outcome `abandoned` | `expired` | The sweeper closed the hold without terminal evidence (`closed_by = sweeper`) and raised a reconciliation item. An expired hold always puts its request in `released` with outcome `abandoned`. |
-| `settled` (after `released`) | `captured` (after `expired`) | Late capture by the worker (`closed_by = worker`): evidence arrived after expiry. This is the only transition out of `released`; a request whose hold is `released` stays released. The charge is posted, the wallet's `reserved_micros` is not touched again, and a reconciliation item is raised. |
+| `released` | `released` | Nothing was charged. There is no `usage_records` row, or one with a zero charge (for example to record absorbed provider cost). A release by the worker of a request that was dispatched also raises a reconciliation item (`released_after_platform_fault`, `warning`). |
+| `released` with outcome `abandoned` | `expired` | The sweeper closed the hold because no usage was found that may be charged (`closed_by = sweeper`), and raised a reconciliation item (`hold_expired`, `warning`). An expired hold always puts its request in `released` with outcome `abandoned`. |
+| `settled` (after `released`) | `captured` (after `expired`) | Late capture by the worker (`closed_by = worker`): evidence arrived after expiry, within the 24 hours of `evidence_until`. This is the only transition out of `released`; a request whose hold is `released` stays released. The charge is posted, the wallet's `reserved_micros` is not touched again, the outcome is replaced, and a reconciliation item is raised (`late_capture`, `info`). |
+
+The database does not compare the two rows, because no constraint can see both. R2 does, with the item codes
+`request_never_closed` and `hold_request_mismatch` (section 6).
 
 #### `usage_records`
 
@@ -1391,8 +1456,10 @@ and optionally a zero-charge row for a released one. A row is written in the tra
 hold and is never changed afterwards.
 
 The token columns hold only counts from 0 to 2,147,483,647, the range of `integer`. When the gateway reports a
-count outside it, Core writes no usage record: it leaves the request in `settling` with its hold, and raises an
-alert ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 7.1).
+count outside it for an answered request, Core treats the usage as unknown: it raises an alert and parks the request
+with the rule `estimate_allowed`. The worker then uses the evidence if that is usable, else an estimate of at most
+the hold, marked as an estimate. This is a working default that awaits the owner
+([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 7.1, Q22).
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -1410,7 +1477,7 @@ alert ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 7.1).
 | `total_tokens` | `integer` | no | `0` | |
 | `usage_source` | `text` | no | | `provider_reported`, `gateway_reported`, `gateway_estimated`, `core_estimate`, `none` (ADR-15, the usage source hierarchy). |
 | `estimated` | `boolean` | no | `false` | True when any part of the usage is an estimate. |
-| `estimation_detail` | `jsonb` | yes | | How the estimate was made. |
+| `estimation_detail` | `jsonb` | yes | | How the estimate was made (section 1.3). Null when `estimated` is false. |
 | `provider_cost_usd` | `numeric(20,10)` | no | | Provider cost of the usage the customer was charged for, computed by Core from the pinned `provider_price_versions` row. `0` on a zero-charge record. Stored rounded half up to ten decimal places; a reporting value, never an input to the charge. |
 | `absorbed_cost_usd` | `numeric(20,10)` | yes | | Provider cost that BDRouter bears with no customer charge, when a figure is known (for example a stream truncated by the provider); null when no figure is known. Disjoint from `provider_cost_usd`: the total provider cost (COGS) of a request is `provider_cost_usd + coalesce(absorbed_cost_usd, 0)`. Margin, R4, R6 and the per-provider spend-rate alarm use that sum. Stored rounded half up to ten decimal places. |
 | `list_price_usd` | `numeric(20,10)` | no | | The customer price in USD before conversion. Stored rounded half up to ten decimal places; a reporting value, never an input to the charge. |
@@ -1441,9 +1508,9 @@ alert ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 7.1).
   `usage_source <> 'none' OR charge_micros = 0`; `provider_cost_usd >= 0`;
   `absorbed_cost_usd IS NULL OR absorbed_cost_usd >= 0`; `charge_micros > 0 OR provider_cost_usd = 0` (a
   zero-charge record carries its cost only in `absorbed_cost_usd`). Migration `0006` also refuses `NaN` in the three
-  USD columns. A negative `list_price_usd` is still accepted (section 10.3).
-- Indexes: `(org_id, request_id DESC)` (usage detail in the console and in the admin search);
-  `(ledger_transaction_id) WHERE ledger_transaction_id IS NOT NULL` (verification of invariant I7).
+  USD columns. Migration `0009` adds `list_price_usd >= 0` and `currency ~ '^[A-Z]{3}$'`.
+- Indexes: `(ledger_transaction_id) WHERE ledger_transaction_id IS NOT NULL` (verification of invariant I7; migration
+  `0009`). Planned, not created: `(org_id, request_id DESC)` (usage detail in the console and in the admin search).
 - Recommended in addition to the fixed append-only list: `UPDATE` and `DELETE` on this table are not
   granted to `bdrouter_app`. No lifecycle step changes a usage record after it is written.
 - Use: the per-provider spend-rate alarm, the margin reconciliation (R6), both computed from
@@ -1453,12 +1520,12 @@ alert ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 7.1).
 
 #### `usage_rollups_hourly` and `usage_rollups_daily`
 
-Aggregates for the usage screens and for reporting. The two tables have the same columns; only the bucket
-width differs. They are **derived data**: the worker recomputes a whole bucket from `inference_requests`
-joined with `usage_records` whenever an outbox event marks that bucket dirty. The write is an idempotent
-upsert of the recomputed totals, never an increment, so a redelivered event cannot double-count, and both
-tables can be rebuilt from scratch at any time. A customer's balance is always read from `wallets`, never
-from a rollup.
+Planned, not created. Aggregates for the usage screens and for reporting. The two tables have the same columns;
+only the bucket width differs. They are **derived data**: the worker recomputes a whole bucket from
+`inference_requests` joined with `usage_records` whenever an outbox event marks that bucket dirty. The write is an
+idempotent upsert of the recomputed totals, never an increment, so a redelivered event cannot double-count, and
+both tables can be rebuilt from scratch at any time. A customer's balance is always read from `wallets`, never from
+a rollup.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -1495,9 +1562,9 @@ from a rollup.
 
 #### `request_rejections_hourly`
 
-Counts of requests rejected before reservation, so that the console can answer "why are my calls failing".
-Core accumulates the counts in process memory and flushes them periodically; the table is **approximate by
-design** (a crash loses the unflushed counts) and is never used for billing.
+Planned, not created. Counts of requests rejected before reservation, so that the console can answer "why are my
+calls failing". Core accumulates the counts in process memory and flushes them periodically; the table is
+**approximate by design** (a crash loses the unflushed counts) and is never used for billing.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -1649,6 +1716,9 @@ A refund is always against one payment intent.
 
 ### 4.9 Operations
 
+`outbox_events`, `reconciliation_runs`, `reconciliation_items` (migration `0010`) and `system_settings` (migration
+`0011`) exist. `audit_logs`, `security_events` and `idempotency_keys` are planned and not created.
+
 #### `audit_logs`
 
 The record of who changed what. Every write through the admin API produces a row, and so do the customer
@@ -1745,7 +1815,7 @@ delivers events after commit, at least once; consumers are idempotent.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | `uuid` | no | | |
-| `topic` | `text` | no | | What happened (topic names are defined with the consumers: rollup recomputation, low-balance notices, `last_used_at` updates). |
+| `topic` | `text` | no | | What happened: `request_settled` or `request_released`. A new topic comes with a migration that extends the list. |
 | `payload` | `jsonb` | no | | Identifiers only. |
 | `created_at` | `timestamptz` | no | `now()` | |
 | `available_at` | `timestamptz` | no | `now()` | Earliest delivery time; moved forward on a failed attempt. |
@@ -1753,8 +1823,17 @@ delivers events after commit, at least once; consumers are idempotent.
 | `processed_at` | `timestamptz` | yes | | |
 
 - Primary key: `id`.
+- Checks (migration `0010`): the list of `topic`; `payload` is a JSON object; `attempts >= 0`.
 - Index: `(available_at, id) WHERE processed_at IS NULL` (the worker claims a batch with
   `FOR UPDATE SKIP LOCKED`).
+- Privileges: `bdrouter_app` may insert and read, update `available_at`, `attempts` and `processed_at`, and delete.
+- Writers: every transaction that closes a hold, whoever the closer is, inserts one event as its last statement.
+- Consumer: a job of the worker takes up to 100 events at a time. For both topics it checks the closed request with
+  the rules of R1 and R2 that concern one request, and moves `api_keys.last_used_at` forward. A claim also moves
+  `available_at` by a back-off from 1 to 64 minutes, so an event whose processing failed comes back. An event that is
+  older than 15 minutes raises an alert.
+- Processed events are deleted 7 days after `processed_at`, by the daily full run of R1.
+- Planned consumers, not built: rollup recomputation and low-balance notices.
 
 #### `reconciliation_runs`
 
@@ -1766,14 +1845,24 @@ One execution of a reconciliation job over a time window.
 | `kind` | `text` | no | | `ledger_integrity` (R1), `request_settlement` (R2), `gateway_evidence` (R3 and R3b), `margin` (R6), `provider_invoice` (R4), `payments` (R5). |
 | `window_start` | `timestamptz` | no | | |
 | `window_end` | `timestamptz` | no | | |
-| `status` | `text` | no | | `running`, `succeeded`, `failed`. |
-| `summary` | `jsonb` | yes | | Counts and totals, including whether the window was marked `evidence_incomplete`. For `gateway_evidence` runs it also holds the count and cost per provider of platform-initiated calls (the platform expense); the summary keys are proposed. |
+| `status` | `text` | no | `'running'` | `running`, `succeeded`, `failed`. |
+| `summary` | `jsonb` | yes | | Counts and totals. Null for a failed run. The keys written today are listed below. For `gateway_evidence` runs (planned) it also holds the count and cost per provider of platform-initiated calls (the platform expense); the summary keys are proposed. |
 | `started_at` | `timestamptz` | no | `now()` | |
 | `finished_at` | `timestamptz` | yes | | |
 
 - Primary key: `id`.
-- Checks — fixed: the value lists of `kind` and `status`. Proposed: `window_end > window_start`.
+- Checks — fixed: the value lists of `kind` and `status`. Proposed: `window_end > window_start`. Migration `0010` adds
+  that `finished_at` is null exactly while the status is `running`, and that `summary` is a JSON object.
 - Index: `(kind, window_start DESC)`.
+- Privileges: `bdrouter_app` may insert and read, and update `status`, `summary` and `finished_at`.
+- Built in Phase 2: the kinds `ledger_integrity` and `request_settlement`. The other four are in the list, and nothing
+  writes them yet.
+- A full run reads everything and has `window_start` 1970-01-01. It is due when none has succeeded for 24 hours. Any
+  other run is incremental: its window starts where the last successful run of its kind ended.
+- Keys of `summary`: `found` (violations by item code), `opened` (new items), `truncated` (checks that reached their
+  limit of 1,000 findings), `checkpoints` (new checkpoints, for `ledger_integrity`). For `request_settlement` also
+  `dropped_records` (the gateway's counter of lost evidence), `evidence_incomplete` (the counter has changed since
+  the last run) and `evidence_unknown` (the gateway did not answer).
 
 #### `reconciliation_items`
 
@@ -1782,12 +1871,14 @@ One discrepancy, or one fact worth a human look.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | `uuid` | no | | |
-| `run_id` | `uuid` | yes | | The run that found the item. Proposed nullable: the settlement path also raises items outside any run (an expired hold, a late capture, a release after a Core crash or a Core backstop timeout). |
-| `subject_type` | `text` | no | | For example `inference_request`, `wallet`, `payment_intent`, `gateway_log`. |
+| `run_id` | `uuid` | yes | | The run that found the item. Proposed nullable: the settlement path also raises items outside any run (an expired hold, a late capture, a release of a dispatched request by the worker, an output above the cap), and so does the consumer of the outbox. |
+| `code` | `text` | no | | What was found, in lower-case snake case (migration `0010`). The codes in use are listed below. |
+| `subject_type` | `text` | no | | `inference_request`, `wallet`, `ledger_transaction`, `ledger_account`, `gateway`. The phases that build payments and the comparison with the gateway's logs extend the list. |
 | `subject_id` | `text` | no | | Text, because the subject can be a gateway log row that has no Core identifier (proposed type). |
 | `expected` | `jsonb` | yes | | What Core's records say. |
 | `observed` | `jsonb` | yes | | What the other source says (a snapshot of the evidence). |
 | `delta_micros` | `bigint` | yes | | The monetary difference, when there is one. |
+| `currency` | `char(3)` | yes | | Currency of `delta_micros`; present exactly when the difference is (migration `0010`). |
 | `severity` | `text` | no | | `info`, `warning`, `critical`. |
 | `status` | `text` | no | `'open'` | `open`, `resolved`, `ignored`. |
 | `resolution_ledger_transaction_id` | `uuid` | yes | | The correcting ledger transaction, when the resolution moved money. |
@@ -1797,14 +1888,30 @@ One discrepancy, or one fact worth a human look.
 
 - Primary key: `id`. Foreign keys: `run_id` → `reconciliation_runs(id)`;
   `resolution_ledger_transaction_id` → `ledger_transactions(id)`; `resolved_by` → `staff_users(id)`.
-- Checks — fixed: the value lists of `severity` and `status`.
+- Checks — fixed: the value lists of `severity` and `status`. Migration `0010` adds: the form of `code`, the list of
+  `subject_type`, the form of `currency`; `(delta_micros IS NULL) = (currency IS NULL)`;
+  `(status = 'open') = (resolved_at IS NULL)`; and an open item has no `resolved_by` and no
+  `resolution_ledger_transaction_id`.
+- Unique (migration `0010`): `(code, subject_type, subject_id) WHERE status = 'open'`. A finding that several runs see
+  stays one open item; Core inserts with `ON CONFLICT DO NOTHING`.
 - Indexes: `(run_id)`; `(severity, created_at) WHERE status = 'open'` (the work queue);
   `(subject_type, subject_id)`.
+- Privileges: `bdrouter_app` may only insert and read. Resolving an item is a function of the Admin API, which is not
+  built. It comes with a migration that grants the columns it changes.
 - Rule: a correction is always a new ledger transaction referenced here, never an edit of existing rows.
+- Codes in use:
+
+  | Written by | Severity | Codes |
+  |---|---|---|
+  | Settlement (worker, sweeper, serving process) | as named | `late_capture` (`info`); `hold_expired` and `released_after_platform_fault` (`warning`); `usage_above_cap` (`critical`) |
+  | R1 | `critical` | `ledger_unbalanced`, `wallet_balance_mismatch`, `wallet_reserved_mismatch`, `non_refundable_negative`, `checkpoint_mismatch`, `usage_without_capture`, `capture_without_usage`, `capture_amount_mismatch`, `posting_without_approval` |
+  | R2 | `critical` | `request_without_usage`, `unexpected_usage`, `hold_overdue`, `request_never_closed`, `hold_request_mismatch` |
 
 #### `system_settings`
 
-Runtime configuration that staff may change without a deployment. Every change is audited.
+Runtime configuration that staff may change without a deployment. Every change is audited. Both are the design: the
+settings screen of the Admin API and the audit log are not built, and `bdrouter_app` can only read the table. Until
+then a value changes with a migration, or by hand with the owner role.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
@@ -1814,16 +1921,26 @@ Runtime configuration that staff may change without a deployment. Every change i
 | `updated_at` | `timestamptz` | no | `now()` | |
 
 - Primary key: `key` — fixed. Foreign key: `updated_by` → `staff_users(id)`.
+- Check `system_settings_value_check` (migration `0011`): only the three keys below, and only a whole number in the
+  range of its key. A value that Core cannot use is refused when it is written, not when a customer sends a request.
+- Core keeps the values for at most 30 seconds. When it knows no value that recent and cannot read all three, it
+  refuses inference with 503.
 
-Known keys. The values are set during implementation and by the owner; none is fixed here.
+Keys that exist. A key arrives with a migration, together with the code that reads it. The values are working
+defaults that await the owner; they were constants of the code before.
+
+| Key | Value | Allowed | Meaning |
+|---|---|---|---|
+| `reservation_safety_bps` | 500 | 0 to 10,000 | Safety margin added to every hold, in basis points. |
+| `platform_output_cap` | 32,768 | 16 to 2,147,483,647 | Platform-wide upper bound of the output cap, in tokens. |
+| `max_request_duration` | 300 | 1 to 300 | Longest call to the gateway, in seconds; an input of `wallet_reservations.expires_at` and of the lease. The shutdown grace of Core and the stop timeouts of its containers are built for 300, so a larger value needs more than a changed row. |
+
+Planned keys, not created:
 
 | Key | Meaning |
 |---|---|
 | `inference_drain` | When on, the inference ingress refuses new requests with 503 and a `retry-after`, so that the gateway can be restarted (ADR-29). |
 | `fx_max_age` | Maximum age of the current exchange-rate version before requests fail closed. |
-| `reservation_safety_bps` | Safety margin added to every hold. |
-| `platform_output_cap` | Platform-wide upper bound of the output cap. |
-| `max_request_duration` | Longest time a request may run; an input of `wallet_reservations.expires_at`. |
 | `single_operator_daily_cap_micros` | Daily ceiling on amounts approved under the single-operator exception. |
 | `email_verification_required` | Whether an unverified e-mail address blocks use of the account. |
 
@@ -1897,8 +2014,9 @@ unique constraint. `inference_requests.attempt_id` is therefore indexed but not 
 - The job calls the narrowly scoped function of section 2.4; the runtime role itself has no DDL rights.
 - Partitions of both tables for the same month are created together, with identical bounds.
 - An alert fires if the newest existing partition ends less than one month ahead.
-- Phase 1 has no such job. Migration `0005` creates the partitions of December 2026 to December 2027 (UTC) and
-  the `DEFAULT` partitions of both tables; a row of any other month lands in `DEFAULT` (section 5.7).
+- Neither the job nor the alert exists yet, and Phase 2 did not build them. Migration `0005` creates the partitions of
+  December 2026 to December 2027 (UTC) and the `DEFAULT` partitions of both tables; a row of any other month lands
+  in `DEFAULT` (section 5.7).
 - No role has a privilege on a partition itself. Every query goes through the parent table.
 
 ### 5.4 Tables deliberately not partitioned
@@ -1947,7 +2065,7 @@ Each partitioned table has a `DEFAULT` partition that accepts any row no monthly
 pre-creation, or a badly wrong host clock), so that a reservation or a settlement never fails for lack of a
 partition.
 
-- The default partition must stay empty. An alert fires as soon as it holds a row.
+- The default partition must stay empty. An alert fires as soon as it holds a row (planned, like the job of 5.3).
 - A row there is still protected by the primary key, so correctness is not affected; only pruning and
   retention are.
 - PostgreSQL refuses to create a new partition whose range covers rows that currently sit in the default
@@ -1972,20 +2090,21 @@ enforced at the strongest level that can express it:
   under a defined lock, so the invariant can only break through a programming error.
 - **Reconciliation** — a scheduled job detects a violation after the fact and raises a
   `reconciliation_items` row. Reconciliation levels R1 to R6 are defined in
-  [BILLING_DESIGN.md](./BILLING_DESIGN.md); R1 and R2 arrive in Phase 2, R3 (with R3b) and R6 in Phase 6,
-  R4 in Phase 9 (the hardening phase of the first release), and R5 with Phase 7 (payment gateway).
+  [BILLING_DESIGN.md](./BILLING_DESIGN.md); R1 and R2 are built (Phase 2, `apps/core/internal/reconciliation`), R3
+  (with R3b) and R6 arrive in Phase 6, R4 in Phase 9 (the hardening phase of the first release), and R5 with Phase 7
+  (payment gateway).
 
 | Id | Invariant | Constraint level | Transaction design | Reconciliation |
 |---|---|---|---|---|
-| I1 | Per ledger transaction and currency, the sum of debits equals the sum of credits. | Deferred constraint trigger on `ledger_entries`; `amount_micros > 0`; append-only grants and triggers; a trigger that refuses an entry for a header of another database transaction (`0006`). | Header and entries are inserted in one transaction. | R1, continuous and daily. |
-| I2 | `wallets.balance_micros` equals the net of all `ledger_entries` on that wallet's `customer_wallet` account. | None can express it directly. | The wallet row is updated, and the entry with `wallet_balance_after_micros` is written, in the same transaction under the wallet row lock. | R1: incrementally (the latest `wallet_balance_after_micros` equals `balance_micros`; sums from the last `ledger_balance_checkpoints` row), and in full in the daily job. |
-| I3 | `wallets.reserved_micros` equals the sum of `wallet_reservations.amount_micros` over holds in status `held`. | `reserved_micros >= 0` acts as a tripwire. | `reserved_micros` changes only in the transaction that inserts a hold, shrinks it, or wins its compare-and-set close, and only by the amount of that hold (section 7). | R1. |
-| I4 | Every `inference_requests` row in status `settled` has exactly one `usage_records` row; a `released` row has none or one with a zero charge. | Primary key of `usage_records` (at most one). | The usage record is inserted in the transaction that sets the status. | R2. |
-| I5 | No reservation stays `held` past `expires_at` plus the sweeper interval without a live lease. | None; it is a liveness property. | Lease renewal by the serving process; worker and sweeper close what is left. | R2. |
+| I1 | Per ledger transaction and currency, the sum of debits equals the sum of credits. | Deferred constraint trigger on `ledger_entries`; `amount_micros > 0`; append-only grants and triggers; a trigger that refuses an entry for a header of another database transaction (`0006`). | Header and entries are inserted in one transaction. | R1, continuous and daily (`ledger_unbalanced`). |
+| I2 | `wallets.balance_micros` equals the net of all `ledger_entries` on that wallet's `customer_wallet` account. | None can express it directly. A trigger makes sure that every entry of a wallet account, and no other, carries a balance (`0009`). | The wallet row is updated, and the entry with `wallet_balance_after_micros` is written, in the same transaction under the wallet row lock. | R1 (`wallet_balance_mismatch`): the sum of the entries equals `balance_micros`, and the balances that the entries carry form one unbroken chain up to it. Incrementally from the last `ledger_balance_checkpoints` row, and in full in the daily job, which also checks the checkpoints (`checkpoint_mismatch`). |
+| I3 | `wallets.reserved_micros` equals the sum of `wallet_reservations.amount_micros` over holds in status `held`. | `reserved_micros >= 0` acts as a tripwire. The trigger `transition` refuses a changed amount in the step that closes a hold (`0008`). | `reserved_micros` changes only in the transaction that inserts a hold, shrinks it, or wins its compare-and-set close, and only by the amount of that hold (section 7). | R1 (`wallet_reserved_mismatch`). |
+| I4 | Every `inference_requests` row in status `settled` has exactly one `usage_records` row; a `released` row has none or one with a zero charge. | Primary key of `usage_records` (at most one). | The usage record is inserted in the transaction that sets the status. | R2 (`request_without_usage`, `unexpected_usage`). |
+| I5 | No reservation stays `held` past `expires_at` plus the sweeper interval without a live lease. | None; it is a liveness property. | Lease renewal by the serving process; worker and sweeper close what is left. | R2 (`hold_overdue`). It allows the sweeper one more minute on top of its interval, for its lookups at the gateway. |
 | I6 | Every `payment_intents` row with `verified_at IS NOT NULL` and status `succeeded` has exactly one `topup` ledger transaction, and every `topup` transaction references exactly one such intent. | Unique `idempotency_key` (`topup:<intent_id>`); the partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`; proposed check that a succeeded intent carries its ledger transaction. | The intent row is locked, credited and marked in one transaction. | R5, which arrives with Phase 7 (see the note below). |
-| I7 | Every `usage_records` row with `charge_micros > 0` has exactly one `usage_capture` ledger transaction of the same amount, and the reverse. | Proposed check `(charge_micros > 0) = (ledger_transaction_id IS NOT NULL)`; unique `idempotency_key` (`usage:<request_id>`); foreign key. | Both rows are written in the settlement transaction. | R1 (also compares the amounts). |
-| I8 | `0 <= non_refundable_micros`; refunds never exceed the refundable balance. | `non_refundable_micros >= 0`; `refunded_micros + charged_back_micros <= credit_micros` on the intent. | The conditional `UPDATE` of section 7.4 admits a refund only against the refundable balance. | No level is fixed for I8. Recommended: R1, as a plain check ([BILLING_DESIGN.md](./BILLING_DESIGN.md), section 14.1); the per-payment cap can additionally be compared in R5 once it exists. |
-| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved `approval_requests` row. Customer-claim top-ups are covered by I6. | Proposed check that `adjustment`, `goodwill_credit`, `refund` and `writeoff` carry `approval_request_id` (for the other types a check on `type` alone cannot tell a staff-initiated posting from a system posting, section 4.6); foreign key; the maker-checker check on `approval_requests`. | The posting transaction re-reads the approval row and requires `status = 'approved'`. A constraint trigger verifies the status and the kind again at commit whenever a posting names an approval (proposed; `0006`). It cannot see a posting that should name one and does not. | R1. |
+| I7 | Every `usage_records` row with `charge_micros > 0` has exactly one `usage_capture` ledger transaction of the same amount, and the reverse. | Proposed check `(charge_micros > 0) = (ledger_transaction_id IS NOT NULL)`; unique `idempotency_key` (`usage:<request_id>`); foreign key. | Both rows are written in the settlement transaction. | R1 (`usage_without_capture`, `capture_without_usage`, and `capture_amount_mismatch` for the amounts). |
+| I8 | `0 <= non_refundable_micros`; refunds never exceed the refundable balance. | `non_refundable_micros >= 0`; `refunded_micros + charged_back_micros <= credit_micros` on the intent. | The conditional `UPDATE` of section 7.4 admits a refund only against the refundable balance. | R1, as a plain check that the value is not negative (`non_refundable_negative`; [BILLING_DESIGN.md](./BILLING_DESIGN.md), section 14.1). Refunds do not exist yet, so nothing else can be compared; the per-payment cap can additionally be compared in R5 once it exists. |
+| I9 | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved `approval_requests` row. Customer-claim top-ups are covered by I6. | Proposed check that `adjustment`, `goodwill_credit`, `refund` and `writeoff` carry `approval_request_id` (for the other types a check on `type` alone cannot tell a staff-initiated posting from a system posting, section 4.6); foreign key; the maker-checker check on `approval_requests`. | The posting transaction re-reads the approval row and requires `status = 'approved'`. A constraint trigger verifies the status and the kind again at commit whenever a posting names an approval (proposed; `0006`). It cannot see a posting that should name one and does not. | R1 (`posting_without_approval`). It reports a posting of these types without an approved request of the right kind; a `topup` only when it names an approval or `created_by` names a staff user. |
 
 Notes:
 
@@ -1996,9 +2115,20 @@ Notes:
 - **I9 and the approval vocabulary.** Staff-initiated write-offs, reversals and chargebacks use kind
   `wallet_adjustment` with the ledger type named in the payload; staff-entered top-ups use `manual_topup`;
   the kind list is unchanged.
+- **Two rows that must agree.** A hold and its request are closed in one transaction, and no invariant above names
+  them together. R2 has two checks for it: `request_never_closed` (an open request without an open hold) and
+  `hold_request_mismatch` (a closed request whose hold ended another way, or was captured with another amount than
+  the usage record).
+- **What a run reads.** All checks of a run read one snapshot, so traffic causes no false finding. An incremental run
+  looks at new ids and at the current state; the outbox names the requests that began long before they were settled
+  (section 4.9).
 - **Property test.** That I3 and I7 hold under every interleaving of the inline settlement, the deferred
   settlement worker, the sweeper and late evidence is an exit criterion of the money-core phase
-  ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md)).
+  ([DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md)). The tests are in
+  `apps/core/internal/settlement/interleaving_integration_test.go`: all orders of the actors for three cases, random
+  orders for thirteen, and real concurrency with two workers. After the steps they check I1 to I4 and I7, and that
+  hold and request agree. `apps/core/internal/reconciliation/integration_test.go` breaks each rule on purpose and
+  expects exactly the items that the violation causes, each once.
 
 ---
 
@@ -2035,9 +2165,9 @@ One short transaction inserts the request and its hold and then tries to encumbe
 BEGIN;
 
 INSERT INTO inference_requests
-       (id, org_id, api_key_id, model_id, provider_model_id, gateway_profile_id,
+       (id, org_id, api_key_id, model_id, provider_model_id, gateway_profile_id, gateway_instance,
         endpoint, stream, billing_mode, status, attempt_id, output_cap)
-VALUES (:request_id, :org_id, :api_key_id, :model_id, :provider_model_id, :gateway_profile_id,
+VALUES (:request_id, :org_id, :api_key_id, :model_id, :provider_model_id, :gateway_profile_id, :gateway_instance,
         :endpoint, :stream, 'managed', 'reserved', :attempt_id, :output_cap);
 
 INSERT INTO wallet_reservations
@@ -2102,12 +2232,18 @@ is an estimate, which may never be charged above the hold (ADR-15). Inline settl
 `{held}`. Only the worker passes `{held,expired}`, and only with the target status `captured`: that is the
 late capture (`closed_by = worker`). The sweeper passes `{held}` with the target status `expired`.
 
+As built (`apps/core/internal/wallet/closing.go`), there is one statement for each target status, and each names a
+single predecessor. The worker tries `held` first and then `expired`; nothing leads from `expired` back to `held`, so
+no state slips through between the two. The statement of the sweeper has two more conditions,
+`expires_at <= now()` and no live lease, so a renewal of the lease that commits first wins. The trigger of section
+4.6 refuses, for every role, a transition or a closer that the table below does not list.
+
 Allowed transitions and their effect on the wallet. Any pair not listed is refused.
 
 | From | To | Typical actor (`closed_by`) | `reserved_micros` | `balance_micros` | Also written |
 |---|---|---|---|---|---|
 | `held` | `captured` | `inline`, `worker` | − `amount_micros` | − charge | usage record; `usage_capture` ledger transaction when the charge is positive |
-| `held` | `released` | `inline`, `worker`, `staff` | − `amount_micros` | unchanged | optionally a zero-charge usage record; a reconciliation item when the release follows a Core crash or a Core backstop timeout |
+| `held` | `released` | `inline`, `worker`, `staff` | − `amount_micros` | unchanged | optionally a zero-charge usage record; a reconciliation item when the worker releases a request that was dispatched |
 | `held` | `expired` | `sweeper` | − `amount_micros` | unchanged | a reconciliation item |
 | `expired` | `captured` | `worker` (late evidence) | **unchanged** | − charge | usage record; ledger transaction; a reconciliation item |
 
@@ -2115,15 +2251,19 @@ The last row is the reason `status_before` matters: an expired hold has already 
 `reserved_micros`, so a late capture must post the charge without subtracting the hold a second time.
 
 Evidence rules that decide which transition an actor may attempt (the full list is in
-[ARCHITECTURE.md](./ARCHITECTURE.md)): a hold with a live lease is left alone; gateway evidence that is
-still being written is treated as "not yet", never as "no usage"; the sweeper expires a hold only after
-`expires_at` and only when there is no terminal evidence.
+[ARCHITECTURE.md](./ARCHITECTURE.md)): a request that is still being served, which a live lease shows, is left
+alone; gateway evidence that is still being written is treated as "not yet", never as "no usage"; the sweeper
+expires a hold only after `expires_at`, and only when a last lookup gave no provider usage that may be charged. A
+lookup that fails does not stop the expiry, because a customer's money must not stay blocked while the gateway is
+away. The worker then looks for evidence for 24 more hours, unless nothing was dispatched or the rule is
+`manual_review`.
 
-Shrinking a hold. On the cancel path Core lowers a hold to the worst-case charge of what was already
-relayed. The same pattern applies: lock the `held` row, set the smaller `amount_micros`, and give the
-difference back to the wallet in the same transaction. The same transaction then sets the request to
-`settling` with `settle_after`; in line with the common lock order the `inference_requests` row is updated
-after the reservation and the wallet.
+Shrinking a hold (design; not built). The cancel path is not built: Core drains every call, which is a working
+default (OD-02). `bdrouter_app` therefore has no right to update `amount_micros` (section 4.6). On the cancel path
+Core lowers a hold to the worst-case charge of what was already relayed. The same pattern applies: lock the `held`
+row, set the smaller `amount_micros`, and give the difference back to the wallet in the same transaction. The same
+transaction then sets the request to `settling` with `settle_after`; in line with the common lock order the
+`inference_requests` row is updated after the reservation and the wallet.
 
 ```sql
 -- ILLUSTRATIVE ONLY.
@@ -2182,7 +2322,8 @@ the reservation; steps 3 and 4 insert rows that no other transaction can see.
    The key is the second guard.
 5. **Update the request**: status `settled`, the outcome, the completion time, the served route and the
    timings. The request row is the last existing row the transaction locks.
-6. **Insert the outbox event** (identifiers only), in the same transaction.
+6. **Insert the outbox event** (`request_settled`, or `request_released` for the two closes below), with the id of the
+   request only, in the same transaction.
 
 Then commit. The deferred trigger verifies at that moment that debits equal credits (I1).
 
@@ -2198,33 +2339,51 @@ Points to note:
   difference, and the balance may go negative.
 - A **release** is the same outline with `:to = 'released'`, without step 4, with
   `reserved_micros = reserved_micros - amount_micros` as the only wallet change, and with step 3 only when a
-  zero-charge usage record is wanted. A release that follows a Core crash or a Core backstop timeout also
-  writes a `reconciliation_items` row, because the provider cost, if any, is absorbed.
+  zero-charge usage record is wanted. When the worker releases a request that was dispatched, it also writes a
+  `reconciliation_items` row (`released_after_platform_fault`), because the provider cost, if any, is absorbed.
 - An **expiry** is a release performed by the sweeper with `:to = 'expired'` and `closed_by = sweeper`, plus
   a `reconciliation_items` row; the request becomes `released` with outcome `abandoned`. The sweeper does
-  nothing else: lapsed-lease recovery, deferred settlement and late capture are done by the worker
-  (`closed_by = worker`).
+  nothing else as a closer: lapsed-lease recovery, deferred settlement and late capture are recorded with
+  `closed_by = worker`, also when the last lookup of the sweeper's job finds usage and captures the hold.
+- Before the worker changes the request row it locks it and checks again: the status is one it may close, the lease
+  of an open request has not been renewed, the rule is not `manual_review`, and the rule as it is now allows an
+  estimate if the charge is one. Otherwise the transaction is rolled back.
 
-Claiming deferred work. The worker picks requests that wait for evidence without blocking on rows another
-worker already holds:
+Parking a request (`settling`) is one `UPDATE` of the request row from `in_flight`, which also writes the rule, the
+pending outcome, the estimate and the time for evidence (section 4.7). The hold is not touched. For `manual_review`
+the same transaction opens the critical item.
+
+Claiming deferred work. The background jobs pick requests without blocking on rows another worker already holds:
 
 ```sql
--- ILLUSTRATIVE ONLY.
-SELECT id, attempt_id
-  FROM inference_requests
- WHERE status = 'settling'
-   AND settle_after <= now()
-   AND id >= :oldest_possible_id          -- an id range, so that old partitions are skipped
- ORDER BY settle_after
+-- ILLUSTRATIVE ONLY. The queue of parked requests.
+SELECT r.id
+  FROM inference_requests r
+  JOIN wallet_reservations h ON h.request_id = r.id
+ WHERE r.status = 'settling'
+   AND r.settle_rule IS DISTINCT FROM 'manual_review'
+   AND h.status = 'held'
+   AND r.settle_after <= now()
+ ORDER BY r.settle_after
  LIMIT :batch
-   FOR UPDATE SKIP LOCKED;
+   FOR UPDATE OF r SKIP LOCKED;
 ```
 
-The claim is its own short transaction: it advances `settle_after` (a time-based claim, so that no other
-worker picks the row up while this one works on it), increments `settle_attempts` and commits. Evidence is
-fetched with no transaction open. The settle transaction then follows the common lock order and touches the
-request row last. A late inline settlement that races the worker therefore cannot deadlock with it: whichever
-wins the hold proceeds, and the other gets zero rows from the compare-and-set of 7.2.
+There are four queues, all of this form (`apps/core/internal/billing/deferred.go`):
+
+| Queue | Rows | Job |
+|---|---|---|
+| parked | `settling`, hold `held`, rule not `manual_review`, `settle_after` has come | worker |
+| orphaned | `reserved` or `in_flight`, hold `held`, no live lease, `settle_after` null or over | worker |
+| expired | `released`, hold `expired`, `settle_after` has come | worker: late capture |
+| overdue | any open request, hold `held`, past `expires_at`, no live lease | sweeper |
+
+The claim is its own short transaction: it advances `settle_after` (a time-based claim, so that no other worker
+picks the row up while this one works on it; 5 seconds at first, doubling up to 5 minutes), increments
+`settle_attempts` and commits. Evidence is fetched with no transaction open. The settle transaction then follows
+the common lock order and touches the request row last. A late inline settlement that races the worker therefore
+cannot deadlock with it: whichever wins the hold proceeds, and the other gets zero rows from the compare-and-set of
+7.2.
 
 ### 7.4 Refund admission
 
@@ -2274,11 +2433,14 @@ admits no refunds ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 10.5), which
 
 | Class | Tables | Runtime role may | Enforced by |
 |---|---|---|---|
-| Append-only | `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; proposed: `ledger_accounts` | `INSERT`, `SELECT` | Privileges (fixed for the first four); triggers (fixed for `ledger_entries`, proposed for `ledger_accounts`, `ledger_transactions` and `audit_logs`, see 8.2). |
+| Append-only | `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; proposed: `ledger_accounts` | `INSERT`, `SELECT` | Privileges (fixed for the first four); triggers (fixed for `ledger_entries`, proposed for `ledger_accounts`, `ledger_transactions` and `audit_logs`, see 8.2). `audit_logs` and `security_events` do not exist yet. |
 | Versioned | `provider_price_versions`, `model_price_versions`, `fx_rates` | `INSERT`, `SELECT`; one `UPDATE` that closes `effective_to` | Privileges (`UPDATE` on the column `effective_to` only); trigger; exclusion constraint. |
-| Guarded state | `wallet_reservations` | `INSERT`, `SELECT`; status transitions and shrinking only; no `DELETE` | The compare-and-set (fixed); privileges; proposed trigger. |
+| Guarded state | `wallet_reservations` | `INSERT`, `SELECT`; `UPDATE` of the columns of a status transition and of the lease only; no `DELETE` | The compare-and-set (fixed); privileges and trigger (`0008`). |
 | Guarded columns | `wallets` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the balance, reserved and non-refundable amounts and of `updated_at` only; no `DELETE` | Privileges (`0007`); constraints of section 4.6. |
-| Write-once | `usage_records` | `INSERT`, `SELECT` | Privileges. |
+| Guarded columns | `inference_requests` (proposed) | `INSERT`, `SELECT`; `UPDATE` of what Core writes after the insert (section 4.7); no `DELETE` | Privileges and checks (`0008`). |
+| Guarded columns | `outbox_events`, `reconciliation_runs` (proposed) | `INSERT`, `SELECT`; `UPDATE` of the delivery state or of the end of a run (section 4.9); `DELETE` on `outbox_events` only | Privileges (`0010`). |
+| Write-once | `usage_records`; proposed: `ledger_balance_checkpoints`, and `reconciliation_items` until the Admin API resolves items | `INSERT`, `SELECT` | Privileges. |
+| Read-only | `system_settings`, until the Admin API changes settings | `SELECT` | Privileges (`0011`). |
 | Ordinary | everything else | `INSERT`, `SELECT`, `UPDATE`, `DELETE` | Constraints of section 4. |
 
 Corrections to money never edit history. A wrong posting is corrected by a new `reversal` or `adjustment`
@@ -2299,8 +2461,9 @@ disable or replace them. A file number in the last column names the migration th
 | Posting approval | `ledger_transactions` | Deferred constraint trigger: a posting that names an approval needs an approved one of the right kind (I9). | proposed; `0006` |
 | Version immutability | the three version tables | Only the closing of `effective_to` is allowed. | proposed; `0003` |
 | Version approval | the three version tables | An inserted version refers to an approved request of the right kind (section 4.5). | proposed; `0003` |
-| Transition guard | `wallet_reservations` | Only the allowed transitions; `amount_micros` only shrinks. | proposed |
-| Hash chain | `audit_logs` | Assign `seq`, `prev_hash` and `row_hash` on insert (8.3). | proposed mechanism for a fixed property |
+| Transition guard | `wallet_reservations` | Only the allowed transitions; a closed row does not change; `amount_micros` only shrinks, and never in the closing step (section 4.6). For every role including the owner. | proposed; `0008` |
+| Balance on wallet entries | `ledger_entries` | `wallet_balance_after_micros` is set on entries of a `customer_wallet` account, and on no other. | proposed; `0009` |
+| Hash chain | `audit_logs` | Assign `seq`, `prev_hash` and `row_hash` on insert (8.3). | proposed mechanism for a fixed property; not created |
 
 `security_events` is protected by privileges only, because its expired rows are deleted by a maintenance
 function (section 2.4); a blanket trigger would block that function too.
@@ -2354,7 +2517,7 @@ differs from the confirmed schedule, the confirmed schedule prevails.
 | `sessions`, `staff_sessions` | 30 days after expiry or revocation | Scheduled deletion by the worker | Index on `expires_at`. |
 | `email_tokens` | 7 days after expiry or use | Scheduled deletion | |
 | `idempotency_keys` | 24 hours (`expires_at`) | Scheduled deletion | Index on `expires_at`. |
-| `outbox_events` | 7 days after `processed_at` (proposed here) | Scheduled deletion | Unprocessed events are never deleted. |
+| `outbox_events` | 7 days after `processed_at` (proposed here) | Scheduled deletion; built, with the daily full run of R1 | Unprocessed events are never deleted. |
 | `security_events` | 90 days | The maintenance function of section 2.4 | Contains IP addresses. |
 | `audit_logs` | To be set with legal input; not shorter than the ledger | Not deleted row by row; the hash chain makes rows immutable | Contains IP addresses and user agents. |
 | `ledger_accounts`, `ledger_transactions`, `ledger_entries`, `wallets`, `wallet_reservations`, `approval_requests` | To be set with legal and accounting input | Not deleted during the retention period | Append-only or closed by status. |
@@ -2367,7 +2530,7 @@ differs from the confirmed schedule, the confirmed schedule prevails.
 | `provider_price_versions`, `model_price_versions`, `fx_rates` | Same as the ledger | Never deleted | Usage records reference them. |
 | Catalog tables, `api_keys`, `organizations`, `organization_members`, `org_*`, `staff_users`, `system_settings` | Life of the system | Closed by status, not deleted | |
 | `reconciliation_runs`, `reconciliation_items` | Same as the ledger (proposed here) | Not deleted during the retention period | Items may reference correcting ledger transactions. |
-| `ledger_balance_checkpoints` | Operational | Older checkpoints may be pruned once a newer one has been verified | |
+| `ledger_balance_checkpoints` | Operational | Older checkpoints may be pruned once a newer one has been verified; nothing prunes them yet | `bdrouter_app` has no `DELETE`. |
 
 Further points:
 
@@ -2395,7 +2558,7 @@ Further points:
 | History | The record is `migration.history`: `version`, `name`, `checksum` (SHA-256 of the file) and `applied_at`. The runner creates it in a schema of its own, on which no other role has any privilege, so that the default privileges of section 2.3 do not let `bdrouter_app` change it. The runner refuses to continue when an applied file has changed, or when the database has a migration that the binary does not know. |
 | Scope | Database `bdrouter` only. Core never migrates, alters or reads the `bifrost` database. |
 | Bootstrap | Creating the two databases and the four roles is not a migration. It is done by the bootstrap step with the server's administrative account (section 2.2). |
-| Seed data | Rows the system cannot run without are created by migration: the system ledger accounts for each wallet currency, the `manual` clearing account, the `managed-default` gateway profile and the default system settings. Catalog rows, prices and exchange rates are business data entered through the admin API, not seeds. The development seed of the walking skeleton is separate from migrations; it also creates a staff user and the approved requests (kinds `price_change` and `fx_change`) for its ILLUSTRATIVE price and exchange-rate versions (section 4.5). It is a separate program (`apps/core/cmd/devseed`), not part of the `bdrouter` binary, and connects as `bdrouter_app`. Its ILLUSTRATIVE starting balance of 500 BDT is a `goodwill_credit` posting with an approved request of that kind, because a `topup` would need a payment intent (I6); the balance is therefore non-refundable. The verification flags and the probe time of its model are fixtures that describe the mock upstream, not the result of a check. |
+| Seed data | Rows the system cannot run without are created by migration: the system ledger accounts for each wallet currency, the `manual` clearing account, the `managed-default` gateway profile and the default system settings (three keys, section 4.9). Catalog rows, prices and exchange rates are business data entered through the admin API, not seeds. The development seed of the walking skeleton is separate from migrations; it also creates a staff user and the approved requests (kinds `price_change` and `fx_change`) for its ILLUSTRATIVE price and exchange-rate versions (section 4.5). It is a separate program (`apps/core/cmd/devseed`), not part of the `bdrouter` binary, and connects as `bdrouter_app`. Its ILLUSTRATIVE starting balance of 500 BDT is a `goodwill_credit` posting with an approved request of that kind, because a `topup` would need a payment intent (I6); the balance is therefore non-refundable. The verification flags and the probe time of its model are fixtures that describe the mock upstream, not the result of a check. |
 | Secrets | A migration never contains a secret, a credential or a real key. |
 
 ### 10.1 Expand and contract
@@ -2412,12 +2575,13 @@ against the same schema during a deployment:
 ### 10.2 Rules for changes on a live database
 
 - A new `CHECK` or foreign key on an existing table is added `NOT VALID` and validated in a second step, so
-  that the table is not locked while existing rows are checked.
+  that the table is not locked while existing rows are checked. Migrations `0001` to `0011` do it in one step, and
+  build their indexes the same way, because no live database exists. The rules here bind from the first one on.
 - Changing an enumeration means replacing its `CHECK` constraint in the same way. Adding a value is an
   expand step; removing one is a contract step after no row uses it.
 - Indexes on large tables are built concurrently. On a partitioned table this is done partition by
   partition and the results are attached to the parent index. PostgreSQL does not build an index concurrently
-  inside a transaction, so the runner of Phase 1, which runs every file in one, needs a second mode before the
+  inside a transaction, so the present runner, which runs every file in one, needs a second mode before the
   first such index.
 - A column is made `NOT NULL` only after a backfill and a validated check.
 - A migration never rewrites or deletes rows of an append-only table. If a ledger or audit table needs a
@@ -2449,27 +2613,46 @@ The foundation migrations of Phase 1 create nineteen tables:
 | `0006_ledger_and_price_guards.sql` | None. Closes gaps of `0003` to `0005`: entries only with their header, `ledger_accounts` append-only, the approval of a posting checked at commit, no `NaN` | — |
 | `0007_wallet_columns.sql` | None. Narrows what `bdrouter_app` may change in `wallets` | — |
 
-The checks, unique constraints and foreign keys that section 4 proposes for these tables were created with
-them, except the foreign key of `api_keys.created_by` (section 4.3). Not created yet:
+The migrations of Phase 2 (money core) create five more tables and leave `0001` to `0007` as they were:
 
-- the transition trigger on `wallet_reservations`, the check on `wallet_balance_after_micros` (section 4.6),
-  and the re-check of the active-model rule at commit (section 4.4);
-- the `last_canary_*` columns of `gateway_profiles` (section 4.4);
-- the indexes of section 4 that serve lists, the worker, the sweeper and archival. They arrive with the
+| File | Tables | What it does | Rows |
+|---|---|---|---|
+| `0008_settlement.sql` | None | `inference_requests`: four columns (`settle_rule`, `pending_outcome`, `output_estimate`, `evidence_until`), the value list of `termination_cause`, the checks of the estimate permission. `wallet_reservations`: two checks and the trigger `transition`. The indexes of the worker, the sweeper and R1. Column-level `UPDATE` for `bdrouter_app` on both tables, and no `DELETE` on `inference_requests` | — |
+| `0009_ledger_checks.sql` | None | The trigger `wallet_balance_after` on `ledger_entries`; the currency check on `usage_records`, `fx_rates` and `approval_requests`; `list_price_usd >= 0`; two indexes for reconciliation | — |
+| `0010_outbox_and_reconciliation.sql` | `outbox_events`, `reconciliation_runs`, `reconciliation_items`, `ledger_balance_checkpoints` | Their checks, indexes and privileges (sections 4.6 and 4.9) | — |
+| `0011_system_settings.sql` | `system_settings` | The check of keys and values, and the privileges (section 4.9) | `reservation_safety_bps`, `platform_output_cap`, `max_request_duration` |
+
+Rows of Phase 1 stay valid. A request that Phase 1 parked has no `settle_rule`, so the worker charges only usage that
+the provider reported. The tests are `apps/core/migrations/schema_integration_test.go` (privileges, constraints) and
+`settlement_integration_test.go` in the same folder (transitions, the estimate permission, the new tables, the
+settings, use of the indexes, and a database filled at `0007` and then migrated).
+
+The checks, unique constraints and foreign keys that section 4 proposes for the tables of `0001` to `0011` were
+created, except the foreign key of `api_keys.created_by` (section 4.3). Planned and not created yet:
+
+- every table of section 4 that no migration above names: the identity tables other than `organizations`,
+  `staff_recovery_codes`, `staff_sessions`, the rollups and `request_rejections_hourly`, the payment tables,
+  `audit_logs`, `security_events` and `idempotency_keys`;
+- the re-check of the active-model rule at commit, and the `last_canary_*` columns of `gateway_profiles`
+  (section 4.4);
+- the two maintenance functions of section 2.4, and with them partitions after December 2027;
+- the indexes of section 4 that serve lists, the search by `attempt_id` and archival. They arrive with the
   queries that need them.
 
 What the database still does not enforce. Core does not do any of this, so each point is a second line of defence
-that is missing, not a wrong posting. The response to each is a proposal of this document (section 14.2):
+that is missing, not a wrong posting. The response to each is a proposal of this document (section 14.2).
+Migrations `0008` and `0009` closed two points of the Phase 1 list: the references of requests and holds, and the form
+of currencies and list prices. What remains:
 
 - One approval request can cover several postings, and the trigger compares neither the ledger type nor the amount
   nor the organization of the posting with the payload of the request.
 - `bdrouter_app` can change an approval request after the posting that refers to it.
 - A staff-initiated `reversal`, `chargeback` or `topup` without any approval is accepted, because the type alone
-  does not tell it from a posting of the system (section 4.6).
-- `bdrouter_app` can still change the references of other rows, such as `wallet_reservations.wallet_id`,
-  `inference_requests.org_id` and `api_keys.org_id`.
-- `fx_rates`, `approval_requests` and `usage_records` accept any three characters as a currency, and
-  `usage_records.list_price_usd` may be negative.
+  does not tell it from a posting of the system (section 4.6). R1 reports it afterwards, a `topup` only when it names a
+  staff user (section 6, I9).
+- `bdrouter_app` can still change every column of `api_keys`, `org_id` included, and delete the row.
+- Nothing in the database compares the status of a request with the status of its hold, or the captured amount with
+  the usage record. Core changes them in one transaction, and R2 compares them (section 6).
 - `created_xid` belongs to one database cluster. After a logical restore into a new cluster, where the counter
   starts again, an old header could carry the id of a future transaction. This follows from how the ids work and
   has not been tried. The restore procedure of Phase 9 must cover it.
@@ -2572,14 +2755,15 @@ defines none of its tables.
 ### 12.3 How Core uses the evidence without touching the database
 
 The worker signs in to Bifrost's management API with a session login (BF-69; Verified (tag)) and reads,
-over private HTTP: a single log row by `attempt_id` (for deferred settlement), log rows by time window (for
-reconciliation R3), and the counter of dropped log rows (so that a window with losses is marked
-`evidence_incomplete` instead of being trusted).
+over private HTTP: a single log row by `attempt_id` (for deferred settlement), and the counter of dropped log rows
+(so that a window with losses is marked `evidence_incomplete` instead of being trusted). Both are built. Log rows by
+time window (for reconciliation R3) are planned with R3.
 The routes are Verified (tag) (BF-45, BF-67), and they behaved as read on the pinned image (CT-07 and CT-25,
 both pass). Three observations bind the worker: the counter of dropped rows starts at zero again when Bifrost
-restarts, so its value must be compared with the previous one; the time of a row is the start of its request, so
-a window can still gain rows after it was read; and one query returns at most 1,000 rows. The worker is not part
-of Phase 1. Whatever Core learns is copied into its own tables: usage into `usage_records`, snapshots
+restarts, so its value is compared with the one in the `summary` of the previous run of R2 (section 4.9), and a
+restart between two equal values cannot be seen; the time of a row is the start of its request, so
+a window can still gain rows after it was read; and one query returns at most 1,000 rows. The last two concern R3.
+Whatever Core learns is copied into its own tables: usage into `usage_records`, snapshots
 into `reconciliation_items`. Nothing in `bdrouter` holds a reference that needs the `bifrost` database in
 order to be interpreted.
 
@@ -2610,7 +2794,9 @@ order to be interpreted.
 ## 13. Sizing notes
 
 No target scale has been set (owner decision OD-15), so this section gives relationships, not capacity
-numbers. Nothing here has been measured.
+numbers. Only one point has a measurement: contention on one wallet row, on a development machine
+(`make measure-wallet`, test T16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 13.5). It describes that machine
+and is no capacity figure.
 
 ### 13.1 Rows and writes per request
 
@@ -2618,13 +2804,13 @@ For one billable inference request:
 
 | Table | Inserts | Updates |
 |---|---|---|
-| `inference_requests` | 1 | 2 or more (in flight; settled; more for deferred settlement) |
+| `inference_requests` | 1 | 2 or more (in flight; settled; one more to park and one for each claim of deferred settlement) |
 | `wallet_reservations` | 1 | 1 to close, plus lease renewals on long streams |
 | `wallets` | 0 | 2 (reserve, settle) |
 | `usage_records` | 1 | 0 |
 | `ledger_transactions` | 1 when the charge is positive | 0 |
 | `ledger_entries` | 2 when the charge is positive | 0 |
-| `outbox_events` | 1 or more | 1 (processed) |
+| `outbox_events` | 1 | 2 (claimed; processed), and a deletion after 7 days |
 | Rollups, `api_keys.last_used_at` | — | asynchronous, batched |
 
 A request rejected before reservation writes nothing synchronously.
@@ -2653,7 +2839,9 @@ figures scale linearly with the request rate.
 
 - Rows of `wallets`, `wallet_reservations` and `inference_requests` are updated after insertion and produce
   dead row versions. `wallets` uses a lowered `fillfactor`; the vacuum settings of the other two are tuned
-  with measurements. Updates that change a column used by a partial index (`status`) cannot be heap-only.
+  with measurements. Updates that change a column used by a partial index (`status`) cannot be heap-only. Since
+  migration `0008` this also holds for `lease_until` and `settle_after`, so each renewal of a lease and each claim
+  writes index entries.
 - Every index on the two partitioned tables is paid on every request. The recommended set in section 4.7 is
   deliberately small; an index is added only for a measured query.
 - The unpartitioned money tables (`wallet_reservations`, `ledger_transactions`, `ledger_entries`) grow
@@ -2689,8 +2877,8 @@ exists and does not resolve any of them.
 | Id | Decision | Where it touches the schema | Recommendation in the design |
 |---|---|---|---|
 | OD-01 | Wallet currency, and who sets the exchange rate and spread | `wallets.currency`, `fx_rates`, seeded ledger accounts | BDT wallets with USD prices and a staff-managed, versioned rate. The schema works for any currency. Needs finance and legal confirmation. |
-| OD-02 | Disconnect policy: drain or cancel, per model | `provider_models.on_disconnect`, `provider_models.cancel_billing` | Drain by default; cancel only as an explicit per-model choice once the provider's cancel billing is verified. |
-| OD-03 | The charging policy, row by row | Which situations write a `usage_records` row with a zero charge, an estimate flag or an absorbed cost | The table of recommended defaults in [BILLING_DESIGN.md](./BILLING_DESIGN.md). |
+| OD-02 | Disconnect policy: drain or cancel, per model | `provider_models.on_disconnect`, `provider_models.cancel_billing` | Drain by default; cancel only as an explicit per-model choice once the provider's cancel billing is verified. Phase 2 builds draining only, as a working default. |
+| OD-03 | The charging policy, row by row | Which situations write a `usage_records` row with a zero charge, an estimate flag or an absorbed cost | The table of recommended defaults in [BILLING_DESIGN.md](./BILLING_DESIGN.md), built in Phase 2 as a working default. The checks of `settle_rule` (section 4.7) depend on it. |
 | OD-04 | Payment gateway or gateways, merchant onboarding, minimum top-up | Values of `payment_intents.provider` and `method`; when `payment_events` is first written; `gateway_clearing` accounts | None is assumed. Manual top-up claims first. |
 | OD-05 | VAT or other tax treatment, invoices and receipts | `payment_intents.tax_micros`, the `tax_payable` account, possible invoice tables; retention of financial records | The columns exist and stay zero until decided. Needs an accountant's or a lawyer's opinion. |
 | OD-06 | Refund policy, promotional or sign-up credit, credit expiry | `wallets.non_refundable_micros`, `refunds`, the refund admission rule, the later `credit_grants` table | No automatic credit in the first release; a goodwill credit or credit-direction adjustment is non-refundable unless its approval payload explicitly marks it refundable. |
@@ -2705,21 +2893,22 @@ exists and does not resolve any of them.
 ### 14.2 Schema details still to be settled
 
 These are design details, not owner decisions. Each has a proposal in this document and is settled when the
-corresponding migration is written and reviewed. "Phase 1 chose" marks a point that a migration now answers;
-like the rest of the schema it awaits the owner's review. The numbers are kept so that references stay valid.
+corresponding migration is written and reviewed. "Phase 1 chose" and "Phase 2 chose" mark a point that a migration
+now answers; like the rest of the schema it awaits the owner's review. The numbers are kept so that references stay
+valid.
 
 | # | Open point | Proposal here |
 |---|---|---|
-| 1 | The runtime role has no DDL rights, yet a worker must pre-create partitions. | A narrowly scoped function owned by the owner role (section 2.4). Not built in Phase 1, whose migration creates the partitions up to December 2027 (section 5.3). |
-| 2 | Vocabularies not yet fixed: `inference_requests.termination_cause`; how a fault inside Core itself is expressed in `fault_domain` (the four fixed values describe the gateway call); `model_routes.last_probe_status`; how a probe requested through the Admin API is queued for the worker; `security_events.actor_type`; outbox topics; audit action names; `subject_type` and `reference_type` values; the keys of `reconciliation_runs.summary`. | Fixed in the phase that first writes each column; each becomes a `CHECK` list where the column allows it. For `inference_requests.endpoint` Phase 1 chose `chat_completions` and `embeddings` (migration `0005`). For `termination_cause` Phase 1 writes two provisional values (section 4.7); the full list is Q7 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. |
+| 1 | The runtime role has no DDL rights, yet a worker must pre-create partitions. | A narrowly scoped function owned by the owner role (section 2.4). Not built after Phase 2; migration `0005` creates the partitions up to December 2027 (section 5.3). |
+| 2 | Vocabularies not yet fixed: `inference_requests.termination_cause`; how a fault inside Core itself is expressed in `fault_domain` (the four fixed values describe the gateway call); `model_routes.last_probe_status`; how a probe requested through the Admin API is queued for the worker; `security_events.actor_type`; outbox topics; audit action names; `subject_type` and `reference_type` values; the keys of `reconciliation_runs.summary`. | Fixed in the phase that first writes each column; each becomes a `CHECK` list where the column allows it. For `inference_requests.endpoint` Phase 1 chose `chat_completions` and `embeddings` (migration `0005`). Phase 2 chose the four values of `termination_cause` (migration `0008`; Q7 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2), two outbox topics and five values of `reconciliation_items.subject_type` (migration `0010`), and the first keys of `summary` (section 4.9; no check). For a fault inside Core, such as a shutdown or a crash, Core stores no `fault_domain`; the outcome `platform_error` or the termination cause names it. The others are open. |
 | 3 | Whether a `cost_plus` price version leaves its price columns null, and how such a price is shown in the public catalog. | Null, with the displayed price derived from the current provider price and the markup. Phase 1 chose null, as a check (migration `0003`); the display in the catalog is still open. |
-| 4 | The key name, in `system_settings`, of the percentage beyond which a price or exchange-rate change can never be approved under the single-operator exception. | Named in the pricing phase, with the other keys of section 4.9. |
+| 4 | The key name, in `system_settings`, of the percentage beyond which a price or exchange-rate change can never be approved under the single-operator exception. | Named in the pricing phase, with the planned keys of section 4.9. |
 | 5 | Several fixed tables listed no `created_at` (`provider_price_versions`, `model_price_versions`, `fx_rates`, `gateway_profiles`, `staff_recovery_codes`). | Add `created_at` to each. Phase 1 chose this for the first four (migrations `0002` and `0003`); `staff_recovery_codes` does not exist yet, and section 4.2 still shows it without the column. |
 | 6 | `approval_requests.amount_micros` had no currency column beside it. | Phase 1 chose a `currency` column, present exactly when the amount is (migration `0001`). |
-| 7 | `reconciliation_items.run_id` for items raised by the settlement path outside any run. | Nullable. |
+| 7 | `reconciliation_items.run_id` for items raised by the settlement path outside any run. | Nullable. Phase 2 chose this (migration `0010`). |
 | 8 | Rollups: `currency` is not a key column; which timestamp assigns a request to a bucket; the time zone of the daily bucket. | Add `currency` to the key if an organization can ever hold two currencies; bucket by the request's creation time; decide the daily boundary together with the console's reporting needs. |
 | 9 | Which key encrypts `user_mfa_factors.secret_encrypted` and `staff_users.totp_secret_encrypted`. | An application encryption key in the secrets inventory of [SECURITY.md](./SECURITY.md). |
-| 10 | I6 has no reconciliation until R5 exists; I8 is assigned to no reconciliation level. | Run both as plain checks with R1 (section 6). |
+| 10 | I6 has no reconciliation until R5 exists; I8 is assigned to no reconciliation level. | Run both as plain checks with R1 (section 6). Phase 2 built the one for I8, as far as I8 exists without refunds. The one for I6 comes with manual top-ups. |
 | 11 | Whether the five foreign keys on `inference_requests` stay declared. | Declared first (migration `0005`); decided by the load test. |
 | 12 | The spelling of ledger idempotency keys other than `usage:<request_id>` and `topup:<intent_id>`. | The table in section 4.6. Fixing these spellings closes Q8 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. The development seed writes `goodwill_credit:<approval_request_id>`, which does not fix the spelling. |
 | 13 | `refunds` has no currency column and no idempotency column of its own. | Currency from the payment intent; the refund id as the idempotency anchor (`refund:<refund_id>`, `refund_payout:<refund_id>`). |
@@ -2731,8 +2920,9 @@ like the rest of the schema it awaits the owner's review. The numbers are kept s
 | 19 | `gateway_profiles` has no place for the result of the last canary, which the gateway-health view of the Admin API must read from storage. | Three nullable columns, `last_canary_at`, `last_canary_status` and `last_canary_error` (section 4.4). Not created in Phase 1. |
 | 20 | One approval request can authorise several ledger postings, and nothing compares its payload with them (section 10.3). | A unique constraint on `(approval_request_id, type)` in `ledger_transactions`. The type is part of it because a refund and its payout may share one approval, which depends on Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 18.2. The comparison with the payload stays in the posting transaction and in R1. Needed before the first staff posting. |
 | 21 | An approval request can be changed after it was decided. | A trigger that refuses every change of a decided request, for every role. Needed before the approval functions of the Admin API. |
-| 22 | `bdrouter_app` can change the owner or the wallet of existing rows in `wallet_reservations`, `inference_requests` and `api_keys`. | Column-level `UPDATE` as migration `0007` does for `wallets`, in the phase that knows which columns its writers change. |
-| 23 | Currency columns outside `wallets` and `ledger_accounts` have no format check, and `usage_records.list_price_usd` may be negative. | The check of migration `0006` on the other tables, and `list_price_usd >= 0`. |
+| 22 | `bdrouter_app` can change the owner or the wallet of existing rows in `wallet_reservations`, `inference_requests` and `api_keys`. | Column-level `UPDATE` as migration `0007` does for `wallets`, in the phase that knows which columns its writers change. Phase 2 chose this for the first two tables (migration `0008`). `api_keys` is open; its functions arrive in Phase 3. |
+| 23 | Currency columns outside `wallets` and `ledger_accounts` have no format check, and `usage_records.list_price_usd` may be negative. | The check of migration `0006` on the other tables, and `list_price_usd >= 0`. Phase 2 chose both (migration `0009`). |
+| 24 | How a person closes a finding that cannot be undone. A ledger row cannot be edited, so after such an item is set to `resolved` or `ignored`, the next full run of R1 opens a new one. The same holds for a wrong checkpoint, which no role of Core can correct. | Settled with the function of the Admin API that resolves items, together with the columns it may change. |
 
 ### 14.3 Points settled by this design
 
@@ -2741,7 +2931,7 @@ design, pending owner review.
 
 - **Request status on expiry and late capture.** An expired hold gives `released` with outcome `abandoned`;
   a late capture moves the request `released → settled`, the only way out of `released`;
-  `reserved → released` is allowed (section 4.7). Exercised by the Phase 2 interleaving property tests.
+  `reserved → released` is allowed (section 4.7). Exercised by the interleaving tests of section 6.
 - **Token counts.** `usage_records.input_tokens` is the gross prompt token count (it includes cached read
   and cached write tokens, which are also stored as sub-counts) and `output_tokens` includes reasoning
   tokens.

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning); Phase 1 is in progress |
-| **Date** | 2026-12-20; Phase 1 notes added 2026-12-24 |
+| **Phase** | Phases 1 and 2 are built and await the owner's review |
+| **Date** | 2026-12-20; notes on Phases 1 and 2 added 2026-12-24 |
 | **Related** | [ARCHITECTURE.md](./ARCHITECTURE.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [API_SPECIFICATION.md](./API_SPECIFICATION.md) · [BILLING_DESIGN.md](./BILLING_DESIGN.md) · [SECURITY.md](./SECURITY.md) · [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,10 +16,12 @@ list of owner decisions (OD-01 to OD-17) that every other document refers to. It
 system is built: the design lives in the six sibling documents linked above, and this document summarises
 and links to them instead of repeating them.
 
-BDRouter is at an early stage. Phase 0 produced documentation only. Phase 1 is in progress: the repository
+BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 and 2 are built: the repository
 holds a development environment, continuous-integration workflows, contract tests of the gateway, placeholder web
-applications and a backend that bills one non-streaming chat request against a mock provider. Nothing in it can be
-used by a customer, and the owner has not reviewed the phase yet. There is no licence file, no production server, no domain, no
+applications and a backend that bills chat requests, with and without streaming, against a mock provider, and settles them
+after crashes and outages too. The rules on who pays in which case are working defaults (OD-02, OD-03). Nothing can be
+used by a customer, and the owner has not reviewed the two phases yet; the state is in
+[PHASE2_REPORT.md](./PHASE2_REPORT.md). There is no licence file, no production server, no domain, no
 hosting environment, no payment gateway, no merchant account, no AI provider account and no email provider.
 Nothing in this document assumes that any of them exists.
 
@@ -254,14 +256,14 @@ The detailed parameter lists, error codes and endpoint tables are in
 
 ### 5.3 Roadmap phases referenced by the requirements
 
-Phases are ordered by risk and dependency. There are no dates. Phase 1 is in progress; its state is in section 4
-of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
+Phases are ordered by risk and dependency. There are no dates. Phases 1 and 2 are built and await the owner's review;
+their state is in sections 4 and 5.1 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Phase | Name | What it delivers, in product terms |
 |---|---|---|
 | 0 | Repository analysis and architecture | The seven documents. Gate: owner review. |
 | 1 | Foundation, verification and a walking skeleton | Repository scaffold, development environment, the Bifrost contract tests, and one non-streaming chat request through Core and the gateway to a mock provider with a reserve and a settle. Needs nothing from outside. |
-| 2 | Money core hardening | The full wallet, ledger and reservation model; streaming; disconnect handling; deferred settlement; reconciliation R1 and R2. Milestone: first staging deployment, which needs the hosting decision (OD-11). |
+| 2 | Money core hardening | The full wallet, ledger and reservation model; streaming; disconnect handling; deferred settlement; reconciliation R1 and R2. Milestone, not reached: first staging deployment, which needs the hosting decision (OD-11). |
 | 3 | Identity and access | Customer accounts, sessions, optional TOTP, personal organizations, API keys, rate limits; staff users, fixed roles, audit log, approvals; minimal staff screens. |
 | 4 | Catalog and pricing | Providers, provider models, models, routes with probe, price versions, exchange rates with guard rails, drift check, drain mode, public catalog API. |
 | 5 | Top-ups, console, analytics | Manual top-up claims and review, the customer console, usage rollups, the embeddings endpoint, the staff-run account-deletion procedure. A private beta is possible here, given real provider accounts (OD-07, OD-13). |
@@ -452,7 +454,7 @@ stateDiagram-v2
 | FR-RES-01 | Before a request is sent to the gateway, the system must place a hold on the wallet. If the available amount is less than the hold, the request is refused with HTTP 402 `insufficient_balance`, stating the required and the available amount. | v1 | 1 |
 | FR-RES-02 | The admission check and the hold must be one atomic database operation, so that concurrent requests cannot spend the same balance twice. There is no read-then-write. | v1 | 1 |
 | FR-RES-03 | The hold must be an upper bound: an upper-bound estimate of input tokens, the effective output cap, worst-case rates (for example the higher of the input and cached-write rate when the model has prompt caching), the pinned exchange rate and a configurable safety margin. For embeddings the hold covers estimated input only. | v1 | 2 (simple form in Phase 1) |
-| FR-RES-04 | The effective output cap is the smallest of the customer's own limit (if given), the model's maximum output and a platform cap; if the customer gave none, the model's default output cap applies. The system never lowers the cap silently to make a request affordable. The applied cap is returned in the response header `x-bdrouter-max-output-tokens`. *Observed by CT-20:* the gateway cannot enforce a cap below 16. Phase 1 raises a smaller customer limit to 16; the alternative is to refuse it. The owner decides (proposal P1-01, question Q9). | v1 | 2 |
+| FR-RES-04 | The effective output cap is the smallest of the customer's own limit (if given), the model's maximum output and a platform cap; if the customer gave none, the model's default output cap applies. The system never lowers the cap silently to make a request affordable. The applied cap is returned in the response header `x-bdrouter-max-output-tokens`. *Observed by CT-20:* the gateway cannot enforce a cap below 16. Core raises a smaller customer limit to 16; the alternative is to refuse it. The owner decides (proposal P1-01, question Q9). | v1 | 2 |
 | FR-RES-05 | After the response, the system must settle: charge the actual usage, release the unused part of the hold, write the usage record and post the ledger transaction, all in one database transaction. | v1 | 1 |
 | FR-RES-06 | One request must lead to at most one capture, whatever combination of retries, crashes and background workers occurs. | v1 | 2 |
 | FR-RES-07 | Every dispatched request must end in exactly one of: capture, release, or deferred settlement. Settlement has three delivery layers: inline at the end of the request; the worker, which performs deferred settlement, recovers holds whose lease has lapsed and performs late captures; and the sweeper, which only expires holds that are past their expiry with no terminal evidence. | v1 | 2 |
@@ -678,7 +680,7 @@ give.
 |---|---|
 | NFR-PERF-01 | **Targets still to be set (OD-15).** The owner sets the target scale; from it the team sets: the added latency of BDRouter on a non-streaming request (median and 95th percentile), the added time to first byte on a streaming request, the sustained request rate, and the number of concurrent streams. None of these has a number today. |
 | NFR-PERF-02 | **Known cost of the design.** Every billable request performs a short database transaction before dispatch (the hold) and one after (the settlement). This is the price of prepaid correctness and is accepted; its latency contribution is measured, not assumed. |
-| NFR-PERF-03 | **Measurement.** A load test in Phase 9 (contract test CT-15) measures latency overhead, the gateway's log-drop behaviour at the target request rate, and contention on a busy wallet. |
+| NFR-PERF-03 | **Measurement.** A load test in Phase 9 (contract test CT-15) measures latency overhead, the gateway's log-drop behaviour at the target request rate, and contention on a busy wallet. A first measurement of the busy wallet, on a small machine and without a target, is in section 5 of [PHASE2_REPORT.md](./PHASE2_REPORT.md). |
 | NFR-PERF-04 | **Vendor figures are not used.** The gateway vendor's published overhead figures were measured by the vendor against mocked providers and are *Unverified*; no BDRouter target is derived from them. |
 | NFR-PERF-05 | **Bounded duration.** Every request has a maximum duration and every stream an idle timeout, both configurable; the gateway's timeouts are set shorter than Core's so that the gateway ends a stuck call first and, for a stream, reports the usage billed so far with its error; a non-streaming timeout reports no usage and, under the recommended charging policy (OD-03), is not charged *(Verified (tag))*. *Observed by CT-09 and CT-26, which failed:* the gateway's timeouts fire first, but only a stream that ends on the idle timeout reports usage; one that ends on the request deadline does not, and its cost is absorbed. |
 | NFR-PERF-06 | **Streaming must not be buffered.** Chunks are relayed as they arrive; BDRouter adds per-chunk decoding and re-encoding but does not wait for the full response. |
@@ -737,7 +739,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | NFR-MAINT-02 | All knowledge of the gateway lives in one adapter package behind one port (ADR-04, the anti-corruption layer). No other part of Core may mention gateway header names, gateway credentials or gateway response fields. Replacing the gateway means writing another adapter. |
 | NFR-MAINT-03 | Core integrates with the gateway over HTTP only (ADR-03): the stock, unmodified image; no fork, no custom plugin, no embedded gateway library, no SQL against the gateway's database. |
 | NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest was recorded in Phase 1 in `deploy/bifrost/VERSION` when the image was first pulled. The image is not mirrored yet: the proposed location awaits the owner's confirmation. An upgrade is a deliberate change that must pass the contract tests. |
-| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). In Phase 1, 25 of the 28 tests have run: 14 pass and 11 fail. Each failure has a consequence; most of these await the owner's approval. |
+| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). 25 of the 28 tests have run: 14 passed and 11 failed in Phase 1; 15 pass and 10 fail since a change of the gateway configuration in Phase 2. Each failure has a consequence; most of these await the owner's approval. |
 | NFR-MAINT-06 | The three API surfaces are described in OpenAPI 3.1, and the TypeScript client used by the web applications is generated from those descriptions. |
 | NFR-MAINT-07 | The data model keeps room for later features without migration of existing data where that is cheap (organization membership, billing mode, currency-agnostic amounts) and defers everything else explicitly. |
 
@@ -947,7 +949,7 @@ basis for one yet; targets are set after the private beta produces a baseline an
 ### 10.1 What does not exist today
 
 Nothing in the following list exists. No requirement in this document may be read as assuming otherwise, and
-Phase 1 needs none of it.
+Phases 1 and 2 were built without it.
 
 | Does not exist | Consequence for the plan | Decision |
 |---|---|---|
@@ -962,9 +964,9 @@ Phase 1 needs none of it.
 | A legal, tax or regulatory opinion | Nothing about Bangladesh law, tax, banking or payment rules is asserted anywhere in the documentation. | OD-05, OD-13, OD-14 |
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
 
-Phase 1, which is in progress, has taken one entry off this list: the first application code with its
-configuration, `.gitignore` and README. It is not a usable service. The continuous-integration workflows exist too
-and have passed on GitHub for the first pull request.
+Phase 1 took one entry off this list: the first application code with its configuration, `.gitignore` and README. It is not
+a usable service, also after Phase 2. The continuous-integration workflows exist too and have passed on GitHub for
+the pull request with Phases 1 and 2; `ci.yml` has not run on `main` yet.
 
 ### 10.2 Fixed constraints
 
@@ -1050,8 +1052,8 @@ results of the contract tests against the same digest. A note does not change a 
 | An unreleased version 3.0.0 on the main branch changes interfaces and defaults | HTTP-only integration behind one adapter limits the impact (ADR-03, ADR-04) | Verified (main) |
 | The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change. Observed by CT-01: the gateway starts from copies mounted as files, without internet access. The copies are the vendor's five-model sample; the full data sheets must be pinned before a real model is configured | Verified (main; identifier present at tag) |
 | A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag). Observed by CT-20, which failed: with all switches off, a limit below 16 still becomes 16, and some reasoning models lose sampling parameters, both without a report |
-| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-28) run against the pinned image before implementation relies on a fact. Of the 25 tests of Phase 1, 11 deviate from the reading; the consequences are in DEVELOPMENT_ROADMAP.md section 7.5. Every upgrade repeats the tests | — |
-| One faulty provider answer (a negative token count) can stop the gateway for all customers | Automatic restart; a further measure is proposed (P1-05). Core never charges an impossible count | Observed by CT-13, which failed |
+| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-28) run against the pinned image before implementation relies on a fact. Of the 25 tests of Phase 1, 11 deviated from the reading, and 10 do so since Phase 2; the consequences are in DEVELOPMENT_ROADMAP.md section 7.5. Every upgrade repeats the tests | — |
+| One faulty provider answer (a negative token count) can stop the gateway for all customers | Since Phase 2 the gateway plugin that fails is switched off (P1-05, working default), and the gateway restarts by itself. Core never charges an impossible count as reported; it uses an estimate (working default, OD-03) | Observed by CT-13, which failed in Phase 1 and passes with the plugin off |
 | One provider-native route of the gateway ignores the lock-down once a built-in OpenAI provider is configured | The gateway gets a path-filtering proxy in front of it before such a provider is configured | Observed by CT-14, which failed |
 | The name "Bifrost" is the vendor's; the Apache-2.0 licence grants no trademark rights | Owner decision on any use of the name in marketing (OD-16) | Verified (main; identifier present at tag) |
 
@@ -1179,8 +1181,8 @@ from are:
 | Decision | Why it comes first |
 |---|---|
 | OD-10 (repository licence) | Recommended before or during Phase 1: the repository is already public, and code published without a licence is "all rights reserved" by default. It does not block Phase 1 work; the licence file is added as soon as the owner decides. |
-| OD-11 (hosting target) | Needed for the first staging deployment, the milestone of Phase 2. |
-| OD-03 (charging policy) and OD-02 (disconnect policy) | Shape the settlement behaviour built in Phase 2. |
+| OD-11 (hosting target) | Needed for the first staging deployment, the milestone of Phase 2, which is carried forward until then. |
+| OD-03 (charging policy) and OD-02 (disconnect policy) | Shape the settlement behaviour. Phase 2 is built with the recommendations as working defaults and cannot be closed before the owner confirms or changes them. |
 | OD-13 (provider procurement) and OD-07 (launch providers and models) | Have long lead times outside engineering and gate the private beta. |
 | OD-01 (wallet currency) | BDT is the recommendation used as the working basis throughout (ADR-11); the owner decides, and confirmation is needed before prices and exchange rates are configured. |
 | OD-17 (staffing for approvals) | Decides whether real-money operations start with two approvers or with the single-operator exception. |
@@ -1199,4 +1201,4 @@ marked "Settled" has been decided by the design; it is kept so that the question
 | Q6 | Are hypotheses H1 to H8 in section 2 true? None has been validated. | Owner; before and during the private beta |
 | Q7 | Which target values apply to the proposed success metrics in section 9? | After the private beta produces a baseline; OD-15 |
 | Q8 | Settled: v1 has no self-service endpoint for email change or account deletion. Account deletion is a staff-run procedure (SECURITY.md section 12.6) available from Phase 5, before any private beta; the self-service versions are Later (FR-AUTH-14, FR-AUTH-15). | Only the sufficiency of the procedure remains, under OD-14 |
-| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09)? Customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3 |
+| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09)? Some are built as working defaults. Customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. All open questions together are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md) |

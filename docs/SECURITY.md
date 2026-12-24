@@ -3,20 +3,21 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning); Phase 1 is in progress |
-| Date | 2026-12-20; Phase 1 notes added 2026-12-24 |
+| Phase | 0 (architecture planning); updated in Phases 1 and 2 |
+| Date | 2026-12-20; Phase 1 and Phase 2 notes added 2026-12-24 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
 
 This document describes how BDRouter is meant to be secured: what has to be protected, where the trust boundaries
 are, which controls are required at each boundary, how secrets are handled, what is logged and detected, and which
-security risks remain open. It is a design document. Phase 1 is in progress: the repository holds a development
-environment, CI workflows, the first migrations, contract tests of the gateway and a Core that bills one kind of
-request against a mock provider. There is still no production server, domain, hosting environment, payment gateway,
-provider account or email provider. A control below is a requirement, not a description of something that runs,
-unless a note marked **Phase 1 status** says that it exists. Nothing here assumes a domain or a server; base URLs
-are written as placeholders such as `{INFERENCE_BASE_URL}`.
+security risks remain open. It is a design document. The repository holds a development environment, CI workflows,
+migrations, contract tests of the gateway and a Core that bills chat requests, streamed or not, against a mock
+provider. The staging milestone of Phase 2 is not built. There is still no production server, domain, hosting
+environment, payment gateway, provider account or email provider. A control below is a requirement, not a
+description of something that runs, unless a note marked **Phase 1 status** or **Phase 2 status** says that it
+exists. Nothing here assumes a domain or a server; base URLs are written as placeholders such as
+`{INFERENCE_BASE_URL}`.
 
 This document owns the security architecture, the secrets inventory, the privacy and data-retention
 proposals, the abuse-response procedure and the security risk register. Topics owned by other documents
@@ -101,7 +102,7 @@ BDRouter has three components (ADR-01):
 - **BDRouter Core** — one Go binary named `bdrouter` with the subcommands `edge` (public inference
   ingress), `api` (customer management API and payment webhooks), `admin` (staff admin API on its own
   listener), `worker` (background jobs), `migrate`, `staff` (operator command line) and `serve` (all
-  listeners in one process, for development and early staging). In a split deployment these run as the
+  listeners and the background jobs in one process, for development only). In a split deployment these run as the
   containers `core-edge`, `core-api`, `core-admin` and `core-worker`.
 - **Bifrost OSS** — an open-source AI gateway used as a private data plane (container `bifrost`). It holds
   the platform's AI provider keys and talks to the AI providers.
@@ -504,6 +505,10 @@ no rate limit yet. Every key that Core does not accept gets 401 `invalid_api_key
 belongs to a suspended organization or carries a model or address restriction, because Phase 1 cannot check those
 restrictions. The separate 403 answers of step 5 below arrive with Phase 3.
 
+**Phase 2 status.** The wallet part of step 5 exists, without a cache: after the key is accepted, and before the body
+is read, Core reads the wallet from PostgreSQL. An inactive wallet gets 403 `wallet_inactive`, and an active one with
+nothing available gets 402 `insufficient_balance`. The look can only refuse; the reserve statement still decides.
+
 **Storage.** The database stores `key_prefix`, `secret_hash` (HMAC-SHA-256 of the secret under a server-side
 pepper), `pepper_version` and `last4`. The plaintext secret is never stored: not in the table, not in an
 idempotency record (a replayed creation or rotation request returns 409 `idempotency_replay` with the key's
@@ -789,8 +794,9 @@ is specified in [ARCHITECTURE.md](./ARCHITECTURE.md); the public contract is in
 | Settle | Single compare-and-set on the reservation row (ADR-17) | — |
 
 Requests rejected before a hold exists (400, 401, 402, 403, 404, 413, 429, and 503 for drain mode,
-unavailable pricing or an unavailable model) store nothing per request; they are counted in
-`request_rejections_hourly`, and security-relevant ones are recorded in `security_events`.
+unavailable pricing or an unavailable model) store nothing per request; they are to be counted in
+`request_rejections_hourly`, and security-relevant ones recorded in `security_events`. Neither table exists yet.
+Of the steps above, the rate and concurrency limits, the per-IP limiter and the drain-mode check do not exist either.
 
 ### 6.2 Positive allow-list for the request body (ADR-13)
 
@@ -812,8 +818,9 @@ Chat completions in v1 (the authoritative table is in [API_SPECIFICATION.md](./A
 For embeddings, `input` is a string or an array of strings (token-array input is rejected), with configured
 maxima for item count and bytes.
 
-**Phase 1 status.** The allow-list exists for non-streaming chat with text parts. Unknown members, repeated members
-and members in another letter case get 400. Image parts and `stream: true` are refused as not supported yet.
+**Phase 2 status.** The allow-list exists for chat with text parts, with and without streaming. Unknown members,
+repeated members and members in another letter case get 400. Image parts, tools and `response_format` are refused as
+not supported yet.
 
 `fallbacks` deserves a note: it is a body field through which a caller can tell Bifrost to try other
 providers (BF-55, Verified (main; identifier present at tag)). Core rejects it from customers and never
@@ -959,8 +966,13 @@ that re-encoding drops them all.
   (P1-08).
 
 **Phase 1 status.** Tests run recorded answers of the pinned image through the whole of Core and find only documented
-fields and headers. They cover non-streaming chat, tool calls, provider errors and refusals. Streams, errors in
-mid-stream and embeddings are open until Core offers them.
+fields and headers. They cover non-streaming chat, tool calls, provider errors and refusals. Embeddings are open until
+Core offers them.
+
+**Phase 2 status.** Streams are re-encoded too. `TestStreaming` in `tests/e2e/relay_test.go` rebuilds every event of a
+stream from the documented fields and compares it byte for byte, for complete streams, for errors after the first
+chunk and for streams that fall silent. An error before the first chunk is an ordinary answer; there the test checks
+the status, the error code and the headers. It uses the pinned gateway and the mock provider, not a real one.
 
 ### 6.7 Limits
 
@@ -968,13 +980,14 @@ mid-stream and embeddings are open until Core offers them.
 |---|---|---|
 | Request body size | Reverse proxy and Core; Bifrost's `client.max_request_body_size_mb` set to match | 413 `request_too_large`. Phase 1 value: 10 MiB in Core and in Bifrost |
 | Number of messages and content parts | Not limited yet | **Open.** A body of 9 MB with three million empty messages is refused in under a second, but takes about 750 MB of memory first. A limit is proposed (P1-09); it is needed before customers have keys |
-| Header size, header read time, body read time | Core's HTTP server | Protects against slow-request attacks |
-| Slow consumer of a stream | Core, per-chunk write deadline | A reader that stops reading is treated as a customer disconnect (ADR-16) |
-| Size of a non-streaming gateway response read by Core | Core | Bounded by the output cap plus a margin |
-| Unauthenticated attempts per IP | Core, in process, before any cache or database lookup | Cheap by design; together with the key checksum it rejects garbage with no I/O |
-| Requests per minute per key and per organization | Core, Valkey atomic scripts | 429 with `retry-after` |
-| Tokens per minute | Core, on estimated tokens | 429 |
-| Concurrent requests per organization | Core, Valkey leases with expiry refreshed by the owning request | A crashed process cannot leak slots forever |
+| Header size, header read time, body read time | Core's HTTP server: 32 KiB, 10 s and 60 s | Exists. Protects against slow-request attacks |
+| Slow consumer of a stream | Core: 30 s for each piece of up to 64 KiB, and at most 4 MiB waiting for the customer | Exists. A reader that stops reading is treated as a customer disconnect (ADR-16). Core reads from the gateway at its own pace, so a slow reader cannot stretch a call into Core's time limit and avoid the charge |
+| Memory of slow streams, parallel streams of one customer | Not limited yet | **Open.** One slow stream can take about 8 MiB (4 waiting and 4 being written), and nothing limits how many streams a customer opens (section 20.2, item 25) |
+| Size of a gateway response read by Core | Core: 8 MiB for an answer, and for one event of a stream | Exists; far above the size of an ordinary answer within the platform cap of 32,768 tokens |
+| Unauthenticated attempts per IP | Core, in process, before any cache or database lookup | Not built. Cheap by design; together with the key checksum it rejects garbage with no I/O |
+| Requests per minute per key and per organization | Core, Valkey atomic scripts | Not built. 429 with `retry-after` |
+| Tokens per minute | Core, on estimated tokens | Not built. 429 |
+| Concurrent requests per organization | Core, Valkey leases with expiry refreshed by the owning request | Not built. A crashed process cannot leak slots forever |
 | Output tokens | Section 6.3 | Hard cap |
 | Request duration and stream idle time | Bifrost first, Core as a backstop | See the hierarchy below |
 | Reservation lifetime | PostgreSQL clock | Longer than any request can live |
@@ -992,11 +1005,17 @@ fire before Core's 300 s. Three points differ from the reading:
 
 - A stream that ends on the request deadline carries no usage; this happens only before the provider sends its
   headers. The predefined consequence applies: Core's backstop is the only path, and the cost is absorbed.
-- A stream that ends on the idle timeout carries the usage, but no status. Core must read it from every error event.
+- A stream that ends on the idle timeout carries the usage, but no status. Core reads the usage from every error event.
 - A refused key is replaced by another key in addition to the retries. The number of calls can reach the retries plus
   the number of keys, and the formula above has to use that sum. One key per provider is proposed at first (P1-06).
 
-When Valkey is unavailable, Core falls back to a conservative in-process limiter. Money safety never depends
+**Phase 2 status.** Core ends a call after `max_request_duration` (300 s, a system setting) and a stream that is silent
+for 90 s after its first event. Rule 8 of the configuration lint computes the longest time that Bifrost can take, with
+the retries and the keys, and refuses a template that exceeds 300 s, or whose idle timeout is not below Core's. It does
+not see a smaller `max_request_duration` in the database, nor the time that a request waits in the gateway's queue.
+
+When Valkey is unavailable, Core falls back to a conservative in-process limiter (not built; Core does not use Valkey
+yet). Money safety never depends
 on Valkey: the wallet hold is taken in PostgreSQL.
 
 ### 6.8 Cost-amplification and abuse controls
@@ -1084,6 +1103,8 @@ security-relevant settings are:
 | Datasheets | `framework.pricing.pricing_url` and `framework.pricing.model_parameters_url` pinned to BDRouter-held copies | 7.6 |
 | Unused features | No semantic cache; MCP, relays and every other unused section declared as empty; `feature_flags.flags.warp.enabled: false`; `framework.pricing.mcp_library_sync_interval: 0` | Smaller attack surface, fewer outbound calls (7.10) |
 | Logging plugin | Enabled | It is the source of settlement evidence |
+| Telemetry plugin | Disabled | An impossible token count of a provider ends the process while it is on (7.12). The gateway then has no `/metrics` (section 14.4) |
+| Full queue | `client.drop_excess_requests: true`, a queue and a concurrency of 1,000 | A full gateway answers at once instead of keeping requests waiting. Working values; no load has been measured |
 | Budgets and rate limits | Not used for customers | ADR-05 |
 
 A configuration lint in CI checks the template against this profile and fails the build when, for example,
@@ -1095,13 +1116,14 @@ file with an unknown top-level key, or with `log_retention_days` at the top leve
 healthy without a warning, and the validation function in the source at the tag has no caller outside tests.
 The lint is therefore the only protection against a misplaced or misspelled setting.
 
-**Phase 1 status.** The lint exists (`make bifrost-lint`, also run in CI) and passes on the template. It has
-seven rules, listed in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) work package 1.5. Rule 7 covers the
-file properties of the profile that rules 1 to 6 do not name; without it a file with content logging switched
-on would pass. The lint refuses every key that is not in the reviewed profile, at any level and in any other
-spelling, so plugins, exporters and object storage fail, and so does a literal credential in any form that
-Bifrost reads. Its limit: it does not judge the value of a listed key that no rule names, for example another
-`base_url`. A change to such a value needs a careful review.
+**Phase 1 status.** The lint exists (`make bifrost-lint`, also run in CI) and passes on the template. It has eight
+rules, listed in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) work package 1.5. Rule 7 covers
+the file properties of the profile that rules 1 to 6 do not name; without it a file with content logging switched on
+would pass. Since Phase 2 it also requires that the telemetry plugin is off. Rule 8 checks the timeouts (section
+6.7). The lint refuses every key that is not in the reviewed profile, at any level and in any other spelling, so
+other plugins, exporters and object storage fail, and so does a literal credential in any form that Bifrost reads.
+Its limit: it does not judge the value of a listed key that no rule names, for example another `base_url`. A change
+to such a value needs a careful review.
 
 **Observed by CT-22.** `POST /v1/async/chat/completions` works although nothing is configured for asynchronous jobs: it
 answers 202 and stores the answer in Bifrost's database. No setting that closes it is known. Core never calls it;
@@ -1123,7 +1145,10 @@ Rules:
 - Bifrost always runs with a configuration store, because without one there is no admin authentication
   (BF-53, Verified (tag)). For the same reason the vendor-documented file-only multi-node mode is not usable
   (ADR-20).
-- Only `core-worker` holds the credential. `core-edge`, `core-api` and `core-admin` do not.
+- Only `core-worker` holds the credential. `core-edge`, `core-api` and `core-admin` do not. Phase 2 status:
+  `bdrouter edge` refuses to start when it is given the credential, and `bdrouter worker` refuses to start without it.
+  A test of the repository checks that Compose gives it to `bifrost` and `core` only. The `core` container of the
+  development environment runs `serve`, which holds everything.
 - The worker logs in once with `POST /api/session/login` and reuses the session cookie, logging in again on
   a 401. HTTP Basic is not used on hot paths because it runs a bcrypt comparison on every request (BF-69,
   Verified (tag)).
@@ -1139,12 +1164,17 @@ so it is a secret of the same weight as the credential. While the gateway's data
 401 and a login fails. The worker must therefore not log in again in a tight loop, and a 401 alone is no sign of
 tampering.
 
+**Phase 2 status.** The worker reads three things: one log row by its id, the dropped-log counter and the health
+endpoint. It keeps one session, logs in again at most once per call, and after a failed login waits 1 second, doubling
+up to 1 minute. Tests against the pinned image cover the reading and an outage of the gateway's database.
+
 Accepted risk: Bifrost OSS has no read-only admin role (finer-grained admin access is Enterprise-only,
 BF-10), so the worker holds a full-control credential in order to read logs. Reading Bifrost's log tables
 with a read-only SQL role would give less privilege, but it is excluded by ADR-03 and ADR-19: Core must not
 depend on Bifrost's internal schema. The compensating controls are the worker having no public listener,
 the configuration file reverting any change at the next start, the drift check, and the
-path-filtering proxy (section 8.2) that limits the worker to the few read routes it needs.
+path-filtering proxy (section 8.2) that limits the worker to the few read routes it needs. **The drift check and the
+proxy do not exist yet.** Until then only Core's own code limits what the worker does with the credential.
 
 ### 7.4 Configuration authority and drift
 
@@ -1398,13 +1428,15 @@ Rules (ADR-26):
 - **Single replica.** Bifrost is a single point of failure for inference in v1 (ADR-20). Core degrades
   cleanly: new requests receive 503 and their holds are released. This is an availability risk, not an
   integrity risk.
-- **One answer can end the process.** *Observed by CT-13 (failed):* a non-streamed answer in which the provider
-  reports a negative prompt or completion count ends the whole gateway, with every request in flight, and the log
-  rows of the last seconds are lost. No customer can send such a count; a faulty or compromised upstream can. The
-  defect is in the telemetry plugin that is on by default; with the plugin off, the process kept running. The
-  development Compose file restarts the process, and `make dev-check` tests that. *Proposed:* disable the plugin and
-  report the defect to the Bifrost project (P1-05), and require a restart policy with an alert from every deployment
-  (P1-07). Core itself refuses impossible counts and does not charge them.
+- **One answer could end the process.** *Observed by CT-13 in Phase 1 (failed):* a non-streamed answer in which the
+  provider reports a negative prompt or completion count ends the whole gateway, with every request in flight, and
+  the log rows of the last seconds are lost. No customer can send such a count; a faulty or compromised upstream
+  can. The defect is in the telemetry plugin that is on by default; with the plugin off, the process keeps running.
+  *Phase 2 status:* the template disables the plugin (P1-05, working default, awaiting the owner), and the lint
+  requires that. CT-13 checks that the process survives such an answer, and that it still ends with the plugin on;
+  `make dev-check` repeats the first check in the development environment. The defect has not been reported to the
+  Bifrost project. The development Compose file restarts the process after any crash. *Proposed:* every deployment
+  has a restart policy with an alert (P1-07); the alert does not exist. Core itself never charges impossible counts.
 - **Stopping.** *Observed by CT-13:* on a stop signal the gateway finishes the requests in flight and writes their
   log rows. A platform that kills it earlier than the longest request takes loses both.
 - **Drain mode.** Changing gateway configuration needs a restart (ADR-29). The restart is done under
@@ -1441,9 +1473,10 @@ proposed by this document; the others are the agreed dispositions recorded in
 | CT-16 (Phase 8) | BYOK on the separate instance; a `sk-bf-` value is not a direct key; the key value never appears in logs or errors | BYOK does not ship * |
 | CT-17 (per launch model, real provider) | Usage and cap behaviour of the real provider | The model is not listed |
 
-**Results of Phase 1** (2026-12-24, on a developer machine; the run in CI is outstanding). Of the tests in this table,
+**Results of Phase 1** (2026-12-24, on a developer machine and in CI). Of the tests in this table,
 CT-01, CT-02, CT-03, CT-11, CT-23, CT-24, CT-25 and CT-28 passed. CT-14, CT-20, CT-21 and CT-22 **failed**, each with a
-disposition; CT-16 and CT-17 belong to later phases. CT-13 also failed, and it matters for availability (section 7.12).
+disposition; CT-16 and CT-17 belong to later phases. CT-13 also failed, and it matters for availability (section 7.12);
+since Phase 2 the template switches the cause off, and CT-13 has no recorded failure any more.
 
 | Failed test | Effect on the controls | Section |
 |---|---|---|
@@ -1467,18 +1500,19 @@ decided together with the hosting target (OD-11).
 
 ### 8.1 Segments
 
-The development environment uses four networks. A split production deployment should keep the same
+The development environment uses five networks. A split production deployment should keep the same
 separation, whatever technology provides it.
 
 | Segment | Purpose | Members in development | Members when Core runs as separate processes |
 |---|---|---|---|
 | `app-net` | Traffic from the reverse proxy to the applications | `core`, `web`, `admin`, `mailpit` | Reverse proxy, `core-edge`, `core-api`, `web`. `core-admin` and the `admin` console sit behind the separate staff listener, not behind the public proxy |
 | `gw-net` | Core to gateway | `core`, `bifrost`, `mock-upstream` | `core-edge`, `core-worker`, `bifrost` |
-| `db-net` | Access to PostgreSQL | `core`, `bifrost`, `postgres`, one-shot `postgres-init` and `migrate` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `bifrost`, `postgres` |
+| `db-net` | Core to PostgreSQL | `core`, `postgres`, one-shot `postgres-init`, `migrate` and `seed` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `postgres` |
+| `gw-db-net` | Gateway to PostgreSQL | `bifrost`, `postgres` | `bifrost`, `postgres` |
 | `cache-net` | Access to Valkey | `core`, `valkey` | `core-edge`, `core-api`, `core-admin`, `core-worker`, `valkey` |
 
-In development a single `core` container runs `bdrouter serve` and therefore sits on all four networks; that
-is acceptable for development and early staging only.
+In development a single `core` container runs `bdrouter serve` and therefore sits on every network except
+`gw-db-net`; that is acceptable for development only.
 
 ```mermaid
 flowchart LR
@@ -1492,7 +1526,7 @@ flowchart LR
   API -->|"db-net"| PG
   ADMIN -->|"db-net"| PG
   WORKER -->|"db-net"| PG
-  BIFROST -->|"db-net"| PG
+  BIFROST -->|"gw-db-net"| PG
   EDGE -->|"cache-net"| VALKEY[("valkey")]
   API -->|"cache-net"| VALKEY
   ADMIN -->|"cache-net"| VALKEY
@@ -1505,26 +1539,26 @@ Invariants:
 1. **Bifrost's port is never published**, in any environment. Bifrost is reachable only on `gw-net`, only
    from `core-edge` and `core-worker`.
 2. **No component other than Core talks to Bifrost.**
-3. The frontends (`web`, `admin`) never reach `db-net`, `cache-net` or `gw-net`. They are static
+3. The frontends (`web`, `admin`) never reach `db-net`, `gw-db-net`, `cache-net` or `gw-net`. They are static
    applications; they talk only to Core's APIs.
 4. `core-api` and `core-admin` hold no gateway credential and have no route to `gw-net`. Keeping the
    internet-facing management API and the staff API off the gateway network means a flaw in either cannot
    be turned into gateway access. Route probes requested through the admin API are queued and executed by
    `core-worker`.
 5. PostgreSQL and Valkey are not reachable from outside their segments. Bifrost shares the PostgreSQL
-   server with Core (ADR-19) and is separated from Core's data by database and role, not by network
-   (section 9.1).
+   server with Core (ADR-19). It has a network of its own to that server, but only database and role separate
+   it from Core's data (section 9.1).
 
-**Phase 1 status.** The development Compose file has the four networks. `gw-net`, `db-net` and `cache-net` have no
+**Phase 2 status.** The development Compose file has the five networks. All except `app-net` have no
 internet access and use Docker's isolated mode, because otherwise a Linux host reaches the gateway by its
 container address although no port is published; this needs Docker Engine 28 or newer. `make dev-check` tests
 the isolation on a throwaway stack, and so does a CI job (section 15.3).
 
-**Open gap for separate processes.** Bifrost listens on every interface of its container (section 7.11) and is a
-member of `db-net`, so every other member of `db-net` can reach its port there. In development this adds no
-route, because the single `core` service is on `gw-net` anyway. Once Core runs as separate processes, `core-api`
-and `core-admin` would have a route to the gateway, against invariants 1 and 4. The first staging deployment
-needs a separate database network for Bifrost or an equivalent restriction (section 20.2, item 20).
+**Why the gateway has a database network of its own.** Bifrost listens on every interface of its container
+(section 7.11). On a shared `db-net`, `core-api` and `core-admin` would have a route to the gateway, against
+invariants 1 and 4. Since Phase 2 Bifrost and PostgreSQL meet on `gw-db-net`, and `make dev-check` tests that a service
+on `db-net` alone cannot reach the gateway, by name or by address. This is the development layout; no deployment
+exists, and every deployment has to keep the separation (section 20.2, item 20).
 
 ### 8.2 The Core–Bifrost link
 
@@ -1545,7 +1579,8 @@ needs a separate database network for Bifrost or an equivalent restriction (sect
   `gw-net`. It was planned as optional, to become mandatory if CT-14 showed that passthrough cannot be closed by
   configuration, which is the case. The list has no prefix rules: `/v1/files`, `/v1/responses`, `/v1/async/...`,
   every `/openai/...`, `/anthropic/...` and `*_passthrough` route stay closed. The proxy must also be the only way to
-  Bifrost, which the open point about `db-net` (section 8.1) prevents today.
+  Bifrost: no other service may share a network with it, except PostgreSQL (section 8.1). Until the proxy exists,
+  `core-edge` and `core-worker` can reach every route of the gateway.
   The extended drift check of section 7.4, if the owner approves it, needs `GET /api/config` and the read routes of
   skills and prompt folders in addition; `core-worker` would then read more than logs and health (section 7.3).
 
@@ -1662,10 +1697,13 @@ GRANT SELECT, INSERT ON ledger_transactions, ledger_entries, audit_logs, securit
 default `CONNECT` right, and by default gives `bdrouter_app` only `SELECT` and `INSERT` on new tables; each
 migration grants more per table where it is needed. On `wallets` the role may read, insert, and change only the
 balance, the reserved amount, the non-refundable amount and the update time; it cannot move a wallet to another
-organization, change its status or delete it. A later function that needs more, such as freezing a wallet, needs a
-migration that grants it. The host-based rules (`pg_hba.conf`) list every allowed
-pair of role and database and refuse the rest. `audit_logs` and `security_events` do not exist yet (Phase 3),
-and connections in development are not encrypted.
+organization, change its status or delete it. Since Phase 2 the same holds for `wallet_reservations` and
+`inference_requests`: the role changes only the columns of their state, so a hold or a request keeps its
+organization, wallet, amount and price, and it deletes neither. It reads `system_settings` and cannot change them,
+and it can add reconciliation items and ledger checkpoints but not change them. A later function that needs more,
+such as freezing a wallet, needs a migration that grants it. The host-based rules (`pg_hba.conf`) list every allowed
+pair of role and database and refuse the rest. `audit_logs` and `security_events` do not exist yet (Phase 3), and
+connections in development are not encrypted.
 
 ### 9.2 Append-only tables and integrity constraints
 
@@ -1675,7 +1713,7 @@ and connections in development are not encrypted.
 | `audit_logs` | Append-only; hash-chained (section 14.1) |
 | `security_events` | Append-only for the application role |
 | Price and FX version tables | Version rows are immutable; a change inserts a new version; overlapping effective ranges are excluded by constraint |
-| `wallet_reservations` | Every close is one compare-and-set on the row (ADR-17); only the winning transaction may touch the wallet and the ledger |
+| `wallet_reservations` | Every close is one compare-and-set on the row (ADR-17); only the winning transaction may touch the wallet and the ledger. A trigger allows only the designed changes of state, freezes a closed row and applies to the owner role too |
 | `payment_intents` | One transaction reference can credit only once (partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`) |
 | `approval_requests` | The requester cannot decide their own request (section 5.5) |
 
@@ -1689,10 +1727,16 @@ That trigger protects against mistakes, not against a compromised Core: `bdroute
 `ledger_accounts` cannot be changed or deleted, and the kind and status of an approval are checked when the posting
 commits (section 10.3 of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 
+**Phase 2 status.** Migrations `0008` to `0011` add the trigger on `wallet_reservations`, the rule that every entry of
+a customer wallet carries the balance after it, and the narrower rights of section 9.1. The tests are in
+`apps/core/migrations/settlement_integration_test.go` and `schema_integration_test.go`. The worker runs the
+reconciliation jobs R1 and R2: they compare the ledger, the wallets, the holds, the requests and the usage records,
+and find a posting without an approval (I9). They detect a violation; they do not prevent it.
+
 What the database does not prevent today: an approval can be changed after the posting, one approval can cover
 several postings, its amount and organization are not compared with the posting, and a top-up, a reversal or a
-chargeback started by staff is accepted without one. `bdrouter_app` can also change the organization of an API key or
-an inference request and the wallet of a reservation. No staff function exists yet, so nothing uses these paths; they
+chargeback started by staff is accepted without one. `bdrouter_app` can also change the organization of an API key.
+No staff function exists yet, so nothing uses these paths; they
 are open question 23 of section 20.2.
 
 ### 9.3 Valkey (ADR-18)
@@ -1779,16 +1823,18 @@ do this with column-level grants on the two tables that hold such columns so far
    documentation or commit history. The repository is public.
 2. **No secret in an image.** Secrets are injected at run time.
 3. **Each process receives only the secrets it needs** (10.3). Core should refuse to start when it is given
-   a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 1 status:
-   `bdrouter serve` refuses to start when `MIGRATE_DATABASE_URL` is set; no other secret is checked this way yet.
+   a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 2 status:
+   `serve`, `edge` and `worker` refuse to start when `MIGRATE_DATABASE_URL` is set, and `edge` also when it is given
+   the gateway's admin credential. Other surplus secrets are not refused; for example, `worker` ignores the pepper and
+   the profile credential.
 4. **Gateway secrets are environment references.** The Bifrost configuration file contains `env.VAR`
    references only (BF-54, Verified (tag)); vault secret back ends in Bifrost are Enterprise-only (BF-10).
 5. **Secrets are not logged**, not placed in audit rows, not echoed by the operator command line, and not
    returned by any API after creation.
 6. **Every secret has an owner role, a rotation procedure and a known blast radius** (10.2).
 7. **Production and development secrets are disjoint.** Development values carry the `dev-only-` prefix; a
-   non-development start must refuse any value with that prefix. This guard is not implemented yet and must exist
-   before the first staging deployment (section 10.4).
+   non-development start must refuse any value with that prefix. Core does so since Phase 2. The secrets that only
+   PostgreSQL and the gateway receive are not checked yet (section 10.4).
 8. The production secret store (a managed secret service, encrypted files with restricted permissions, or
    another mechanism) is not chosen; it depends on OD-11.
 
@@ -1851,8 +1897,11 @@ Notes:
   profile behind its readiness check ([ARCHITECTURE.md](./ARCHITECTURE.md), section 12.3). `core-worker`
   holds it because it executes route probes (including those requested through the admin API, which are
   queued for it, section 8.1) and drift checks. `core-api` and `core-admin` hold no gateway credential.
-- In `bdrouter serve` mode one process holds every Core secret. That mode is for development and early
-  staging only; it removes the per-process separation described here.
+- Phase 2 status: `edge` and `worker` exist as separate subcommands, with the split of the table for the secrets that
+  exist. The worker does not need the profile credential yet, because probes and drift checks are not built. The
+  management and admin APIs still run in `serve` only.
+- In `bdrouter serve` mode one process holds every Core secret except the migration credential. That mode is for
+  development only; it removes the per-process separation described here.
 - Mail provider credentials (later) go to whichever Core process sends mail; that is fixed when the mail
   adapter is built.
 - Rotation commands receive the old and new key versions only for the duration of the run; `core-worker`
@@ -1867,13 +1916,15 @@ Notes:
   credential is `sk-bf-dev-only-managed-default`, because the gateway silently replaces a value that does not
   start with `sk-bf-` (section 7.5).
 - Core and the deployment scripts refuse a non-development start when any secret begins with `dev-only-` or
-  equals a known example value. **Not implemented; required before the first staging deployment** (the milestone
-  of Phase 2). Today no setting tells a process which environment it runs in, and Phase 1 has no
-  non-development start. A plain prefix test is not enough. The guard must also recognise `sk-bf-dev-only-`, look
-  at the password inside `DATABASE_URL` and `MIGRATE_DATABASE_URL`, and cover the secrets of PostgreSQL and the
-  gateway, which Core never sees and the deployment scripts have to check. Only the opposite guard exists: the
-  development seed refuses an `API_KEY_PEPPER` *without* the prefix, so that it cannot write fake credit into
-  another environment by accident.
+  equals a known example value. **Phase 2 status: Core does this.** Every subcommand that reads a secret refuses to
+  start when the value contains `dev-only-`, unless `BDROUTER_ENVIRONMENT` is `development`. A missing or any other
+  value counts as non-development. The text is found anywhere in the value: in `sk-bf-dev-only-`, in the password
+  inside `DATABASE_URL` and `MIGRATE_DATABASE_URL`, and also when it is percent-encoded. A test checks that the guard
+  recognises every secret of `.env.example`.
+- **Still missing:** the secrets of the PostgreSQL roles and of the gateway, which Core never sees. A deployment script
+  has to check them; no such script and no deployment exists. This is required before the first staging deployment.
+- The opposite guard exists as well: the development seed refuses an `API_KEY_PEPPER` *without* the prefix, so that it
+  cannot write fake credit into another environment by accident.
 - The rendered Bifrost configuration (with resolved values) is never committed; only the template with
   `env.` references is.
 
@@ -1897,11 +1948,13 @@ variables listed for it.
 | PostgreSQL password, `bdrouter_ro` | `BDROUTER_RO_PASSWORD` | `postgres-init` |
 | PostgreSQL password, `bifrost` | `BIFROST_DB_PASSWORD` | `postgres-init`, `bifrost` |
 | PostgreSQL superuser password | `POSTGRES_PASSWORD` | `postgres`, `postgres-init` |
-| Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` | `bifrost` |
+| Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` for the gateway, `GATEWAY_ADMIN_USERNAME`, `GATEWAY_ADMIN_PASSWORD` for Core; the same values | `bifrost`; `core` |
 | Bifrost setup token | `BIFROST_SETUP_TOKEN` | `bifrost` |
 | Bifrost encryption key | `BIFROST_ENCRYPTION_KEY` | `bifrost` |
 | Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core` |
 | Platform provider key | `MOCK_UPSTREAM_API_KEY`, for the mock upstream only; it accepts any value | `bifrost` |
+
+`BDROUTER_ENVIRONMENT` is not a secret. Compose sets it to `development` for `core`, `migrate` and `seed`.
 
 Names for secrets that do not exist yet (session, CSRF, authentication-cache, TOTP and Valkey secrets, and a
 second pepper version) are chosen when the feature is built.
@@ -2308,6 +2361,15 @@ configuration have a type of their own that never prints its value.
 The alerts of section 14.3 that Core can raise today are a log line and a counter in the metrics. Nothing evaluates
 them until monitoring is chosen (OD-11).
 
+**Phase 2 status.** More alerts exist in that form. Reconciliation raises one for a violation of the ledger, for a hold
+or request that does not close, and for a dropped-log counter that has grown. The request path and the worker raise one
+for a charge above the hold, output above the cap, missing or impossible usage, a time limit of Core that ended a call,
+and holds that expired. The table `security_events`, the drift check, R3b and the spend-rate alarm do not exist.
+
+**The gateway itself has no monitoring source.** Its `/metrics` went away with the telemetry plugin (section 7.12).
+Core shows only whether the canary passes and how its own calls end; a restart, the memory and the queue of the gateway
+need another source, for example the container runtime (section 20.2, item 26).
+
 ---
 
 ## 15. Supply chain and public-repository rules
@@ -2524,16 +2586,16 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-05 | **Tenant data leak** through a query that lacks the organization scope. | Medium | High | Organization derived from the principal; mandatory `org_id` in data access; no mass assignment; scoped idempotency keys; negative tests per endpoint | Isolation tests in CI; code review by code owners; customer report | Engineering lead |
 | SR-06 | **Server-side request forgery** through content URLs fetched by the gateway. | Medium | Medium | http(s) content URLs rejected; `data:` URIs only; gateway egress restricted to provider hosts | Rejected-parameter counters; egress-denied logs | Engineering lead; operations |
 | SR-07 | **Smuggling of gateway controls** through request headers or body fields (virtual key, direct key, fallbacks, cache or logging controls). | Medium | High | Upstream request built from scratch; no customer header forwarded; positive body allow-list; unknown fields rejected; Core-generated request ids; contract tests CT-11 and CT-23 (both passed) | Contract suite on every gateway upgrade; alert classes "gateway misconfiguration" and "gateway guard tripped" | Engineering lead |
-| SR-08 | **Bifrost exposure.** The gateway's port becomes reachable from outside Core. | Low to Medium (a single deployment mistake is enough) | High | Port never published; dedicated network segment; path-filtering proxy (mandatory after CT-14, not built); inference authentication enforced on the gateway; deployment review | Gateway log rows without a Core request (R3b); external port scan of the deployment | Operations lead |
-| SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check; dashboard unused; rotation procedure | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
+| SR-08 | **Bifrost exposure.** The gateway's port becomes reachable from outside Core. | Low to Medium (a single deployment mistake is enough) | High | Port never published; dedicated network segment; path-filtering proxy (mandatory after CT-14, not built); a database network of its own, so that no other database client reaches it; inference authentication enforced on the gateway; deployment review | Gateway log rows without a Core request (R3b); external port scan of the deployment | Operations lead |
+| SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check; dashboard unused; rotation procedure. The edge refuses the credential; the drift check and the path-filtering proxy do not exist yet | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
 | SR-10 | **Provider key leak** from the gateway's environment, database or a backup. | Low | High | Keys only in Bifrost's environment and database; at-rest encryption key set and stored apart; encrypted backups; egress allow-list; rotation procedure | Per-provider spend-rate alarm; provider invoice reconciliation (R4); provider notices | Operations lead |
 | SR-11 | **Compromised gateway image or datasheet.** | Low | High | Image pinned by digest, mirrored and scanned; datasheets pinned to reviewed copies; vendor hosts blocked at egress; upgrades gated by contract tests. Image signing status is Unverified; no signature was found in Phase 1, and the mirror and the scan do not exist yet | Image scan results; contract suite; drift check; behaviour alerts (dropped cap, conversion) | Engineering lead |
 | SR-12 | **Valkey poisoning** (forged cache entry, replayed entry, reset counters). | Low | Medium (High without the seal) | Sealed cache with Core-held MAC key and Core-enforced maximum age; no amounts or identity trusted from Valkey; ACL per process; isolated segment | MAC-failure counter; rate-limit anomalies | Engineering lead |
 | SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; changes to the guard-rail percentage and the daily cap audited, alerted and listed in the daily review; append-only ledger; no impersonation | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
-| SR-14 | **Secrets in the public repository.** | Medium | High | Ignore rules; secret scanning in CI and pre-commit; push protection; `dev-only-` placeholders; refusal to start with development values; environment references only in gateway configuration | Scanner alerts; periodic history scan | Engineering lead |
+| SR-14 | **Secrets in the public repository.** | Medium | High | Ignore rules; secret scanning in CI and pre-commit; push protection; `dev-only-` placeholders; Core refuses to start with development values outside development (section 10.4); environment references only in gateway configuration | Scanner alerts; periodic history scan | Engineering lead |
 | SR-15 | **CI compromise through fork pull requests.** | Medium | High | No secrets for fork-triggered workflows; read-only default token; actions pinned by commit SHA; protected environments with approval; code owners on workflow files | Review of workflow changes; audit of CI runs that accessed secrets | Engineering lead |
 | SR-16 | **Dependency compromise** (malicious or vulnerable package or base image). | Medium | High | Lockfiles with frozen installs; install scripts disabled; vulnerability scanning; update cool-down; minimal pinned base images; bill of materials | Scanner alerts; advisories | Engineering lead |
-| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
+| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. The pre-auth limiter, the rate, token and concurrency limits and the spend alarm are not built, and slow streams can fill Core's memory (section 6.7). Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
 | SR-18 | **Log injection and content leakage in logs.** | Medium | Medium | Structured logging with encoded fields; redaction list; bodies and upstream errors never logged; content logging disabled in the gateway. CT-22 failed: provider error texts and function names are stored in the gateway's log (section 12.1) | Periodic log sampling for secrets and content; scanner on log pipelines | Engineering lead |
 | SR-19 | **Webhook forgery or replay; forged browser return; false manual claim.** | Medium (once a gateway exists) | High | Server-side verification before any credit; de-duplication; `needs_review`; unique transaction reference; staff verification of manual top-up claims against the statement; body and rate limits on the webhook route | Payment reconciliation (R5); daily review; invariant I6 | Finance lead; engineering lead |
 | SR-20 | **BYOK key disclosure** (later): a customer's provider key leaks from storage, logs, errors or cross-tenant use. | Low to Medium | High | Separate gateway instance with no platform keys; envelope encryption bound to the tenant; `sk-bf-` prefix rejected; served-key verification; Core-authored errors; key value never logged; contract test CT-16 | Served-key mismatch alert; duplicate-fingerprint signal; log sampling | Engineering lead |
@@ -2545,7 +2607,7 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-26 | **Unreviewed legal and privacy obligations.** | Medium | High | Nothing asserted; legal review before launch; proposed retention schedule; sub-processor disclosure | Owner decision tracking (OD-05, OD-13, OD-14) | Platform owner |
 | SR-27 | **Account-recovery social engineering** (lost second factor, support reset). | Medium | Medium | Recovery codes; reset does not remove the second factor; a written, audited support procedure before TOTP is offered | Audit of support resets | Support lead |
 | SR-28 | **Plaintext link between Core and the gateway** is observed or altered. | Low | High | Same host or encrypted link as a deployment invariant; segment isolation | Deployment review; network policy tests | Operations lead |
-| SR-29 | **One provider answer stops the gateway for every customer.** A negative token count in a non-streamed answer ends the Bifrost process (CT-13, section 7.12). | Low | High | Automatic restart (exists in development); proposed: disable the telemetry plugin that fails; Core refuses impossible counts | Alert on a restart of the gateway; errors of requests in flight; readiness of Core | Engineering lead; operations lead |
+| SR-29 | **One provider answer stops the gateway for every customer.** A negative token count in a non-streamed answer ended the Bifrost process while its telemetry plugin was on (CT-13, section 7.12). | Low | High | The plugin is off in the template, and the lint requires that; automatic restart (exists in development); Core never charges impossible counts | Alert on a restart of the gateway; errors of requests in flight; readiness of Core | Engineering lead; operations lead |
 
 ---
 
@@ -2581,7 +2643,7 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 
 **Phase 1 — Foundation, verification and a walking skeleton**
 
-*Phase 1 is in progress.* A ticked line exists in the repository; the owner has not reviewed it yet.
+*Phase 1 is built, not closed.* A ticked line exists in the repository; the owner has not reviewed it yet.
 
 - [ ] `.gitignore`, root vulnerability-policy file, `CODEOWNERS`, branch protection (the files exist; branch
       protection and private vulnerability reporting need the owner, section 15.2)
@@ -2608,14 +2670,19 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 
 - [x] Append-only grants and triggers on ledger tables; application role owns nothing (built in Phase 1, together
       with the column-level rights on `wallets`)
-- [ ] Reservation compare-and-set and the interleaving property test
-- [ ] Streaming relay with a strict event parser, Core-authored error events and write deadlines
-- [ ] Timeout hierarchy configured and tested against the gateway
-- [ ] Drain-on-disconnect behaviour verified
-- [ ] **Before the staging deployment:** the guard that refuses development secrets (section 10.4), and a network
-      layout in which `db-net` gives `core-api` and `core-admin` no route to Bifrost (section 8.1)
+- [x] Reservation compare-and-set and the interleaving property test (`apps/core/internal/settlement`)
+- [x] Streaming relay with a strict event parser, Core-authored error events and write deadlines (section 6.6)
+- [x] Timeout hierarchy configured and tested against the gateway with the mock provider (section 6.7)
+- [x] Drain-on-disconnect behaviour tested (OD-02 is a working default, awaiting the owner)
+- [x] Core refuses development secrets outside development (section 10.4)
+- [x] Development network layout in which `db-net` gives no route to Bifrost (section 8.1)
+- [x] Only the worker needs the gateway's admin credential, and `edge` refuses it (section 7.3)
+- [x] Telemetry plugin of the gateway off in the template (working default, awaiting the owner; section 7.12)
+- [ ] **Before the staging deployment:** a deployment script that checks the secrets of PostgreSQL and the gateway for
+      development values (section 10.4), and the same network separation in the deployment (section 8.1)
 - [ ] **Before the staging deployment:** restart policy for the gateway with an alert, stop timeouts that let requests
-      finish, a poll of `/readyz`, and the decision about the telemetry plugin (section 7.12)
+      finish, a poll of `/readyz`, and a monitoring source for the gateway (sections 7.12 and 14.4). The development
+      Compose file has the restart policy and the stop timeouts
 - [ ] Staging: TLS at the proxy, trusted-proxy list, admin listener not publicly routed, per-process
       secrets, encrypted link or same-host rule for Core and Bifrost, encrypted backups; container image
       scanning and a software bill of materials from this milestone
@@ -2626,7 +2693,8 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 - [ ] Optional TOTP, recovery codes, replay protection; written recovery procedure
 - [ ] Throttling and enumeration-resistance tests
 - [ ] API keys: format, checksum, pepper, sealed cache with maximum age, revocation latency test
-- [ ] Rate, token and concurrency limits; lease expiry; Valkey ACL users
+- [ ] Rate, token and concurrency limits, and with them a bound on the memory of slow streams (section 6.7); lease
+      expiry; Valkey ACL users
 - [ ] Staff: command-line bootstrap, mandatory TOTP, role matrix tests, separate listener and cookie
 - [ ] `approval_requests` with the decider constraint; single-operator cap and daily review list, which
       also shows every change of the cap
@@ -2748,11 +2816,13 @@ A row marked "Settled" records a point that has since been decided and names the
 | 17 | Container hardening of the gateway image under each restriction. | Try in Phase 1 and record what works. The file-system, capability and privilege restrictions work (section 7.11); resource limits are untested | Phase 2, before the staging deployment |
 | 18 | Settled: the review of a customer's top-up claim is one staff decision with no approval request, recorded on the payment intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and shown in the daily review list; I9 does not cover it, I6 does. | — | Section 5.5 |
 | 19 | The guard-rail percentage and `single_operator_daily_cap_micros` are system settings the `owner` changes without approval, so a single operator can widen both. In v1 every change is audited, alerted and listed in the daily review (section 5.5); whether a stronger control is added, and which one, is open and tied to OD-17. | Two candidate controls: refuse a change that raises either value while exactly one active staff user exists, or put changes of the two settings under approval themselves. In both cases keep the audit entry, the alert and the daily review entry for every change | Phase 4 |
-| 20 | Bifrost is a member of `db-net`, so with separate Core processes `core-api` and `core-admin` can reach its port there (section 8.1). | A separate database network for Bifrost, or an equivalent restriction of the hosting target | Before the first staging deployment (Phase 2) |
-| 21 | How a process learns that it does not run in development, so that it can refuse `dev-only-` secrets (section 10.4). | An explicit environment setting that is treated as non-development when it is missing | Before the first staging deployment (Phase 2) |
+| 20 | Bifrost must not share the database network of `core-api` and `core-admin`, which could otherwise reach its port (section 8.1). | Built in the development layout: a separate network `gw-db-net`. The hosting target needs the same or an equivalent restriction | The first staging deployment (Phase 2) |
+| 21 | How a process learns that it does not run in development, so that it can refuse `dev-only-` secrets (section 10.4). | Built in Core: `BDROUTER_ENVIRONMENT`, treated as non-development when it is missing. Open: the check of the PostgreSQL and gateway secrets by a deployment script | The first staging deployment (Phase 2) |
 | 22 | Who proposes dependency updates, and which cool-down applies to Go modules, actions and images (section 15.4). | Automated update pull requests with one cool-down for all ecosystems | Not assigned to a phase; proposed for Phase 2 |
-| 23 | The database accepts some money-related changes that only Core's code would prevent (section 9.2): changing an approval after its use, using it twice, posting without comparing amount and organization, and changing the organization of a key or a request. | One use per approval, enforced by a constraint; the comparison in the posting trigger; column-level rights as on `wallets` | Phase 3, before the first staff function that posts, in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
+| 23 | The database accepts some money-related changes that only Core's code would prevent (section 9.2): changing an approval after its use, using it twice, posting without comparing amount and organization, and changing the organization of a key. The same change of a request or a hold is refused since Phase 2. | One use per approval, enforced by a constraint; the comparison in the posting trigger; column-level rights on `api_keys` as on `wallets` | Phase 3, before the first staff function that posts, in [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
 | 24 | Bifrost's route for asynchronous chat cannot be closed by configuration, as far as known, and it stores answers (section 7.2). | Covered by the list of allowed routes of the path-filtering proxy | With the proxy (P1-03) |
+| 25 | A customer who opens many streams and reads none of them can take about 8 MiB of Core's memory for each, and nothing limits their number (section 6.7). | The concurrency limit per organization, and a limit on the waiting bytes of the whole process; measure before choosing numbers | Before customers have keys (Phase 3) |
+| 26 | What monitors the gateway, whose own metrics went away with the telemetry plugin (section 14.4). | Restarts, memory and readiness from the container runtime, and Core's own counters for its calls | With the monitoring tools, before the first staging deployment (OD-11) |
 
 ### 20.3 Assumptions
 

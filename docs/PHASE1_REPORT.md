@@ -5,6 +5,7 @@
 | Status | For owner review. Nothing marked "proposed" in this report is decided |
 | Phase | 1 (foundation, verification and a walking skeleton) |
 | Date | 2026-12-24 |
+| Later change | 2026-12-24: CT-13 passes since Phase 2, so 15 tests pass and 10 fail, and several proposals below are built as working defaults. This report is kept as it was; the current state is in the [Phase 2 report](./PHASE2_REPORT.md) |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Summary

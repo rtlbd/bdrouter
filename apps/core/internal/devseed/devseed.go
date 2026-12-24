@@ -17,11 +17,14 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
+	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
 )
 
 const (
-	orgSlug  = "dev-seed"
-	currency = "BDT"
+	orgSlug    = "dev-seed"
+	userEmail  = "dev-only-customer@example.invalid"
+	staffEmail = "dev-only-staff@example.invalid"
+	currency   = "BDT"
 
 	providerInputUSD  = "2.00" // per 1,000,000 tokens, like the next three
 	providerOutputUSD = "8.00"
@@ -31,27 +34,50 @@ const (
 	creditMicros      = 500_000_000 // 500 BDT
 
 	source = "ILLUSTRATIVE development seed"
+
+	// pepperVersion is the default of API_KEY_PEPPER_VERSION, which the seed does not read.
+	pepperVersion = 1
 )
 
 // Run creates the fixtures if they do not exist yet and always issues a new API key, so
 // that a lost key needs no reset. The connection needs only the role bdrouter_app.
 func Run(ctx context.Context, conn *pgx.Conn, pepper config.Secret) (apikeys.Key, error) {
 	key := apikeys.Generate()
+	err := run(ctx, conn, func(s *seeder) {
+		orgID := s.organization()
+		s.exec(`INSERT INTO api_keys (id, org_id, created_by, name, key_prefix, secret_hash, pepper_version, last4, scopes)
+		        VALUES ($1, $2, $3, 'Development seed', $4, $5, $6, $7, '{inference,models.read}')`,
+			ids.New(), orgID, s.user(orgID),
+			key.Prefix(), key.Hash(pepper), pepperVersion, key.Last4())
+	})
+	if err != nil {
+		return apikeys.Key{}, err
+	}
+	return key, nil
+}
+
+// Credit gives an organization that signed up the same goodwill credit that the seeded one has,
+// once for each call: before Phase 5 there is no other way to a balance. It creates the fixtures
+// if they do not exist yet, because the credit needs somebody who approved it.
+func Credit(ctx context.Context, conn *pgx.Conn, orgID uuid.UUID) error {
+	return run(ctx, conn, func(s *seeder) {
+		s.organization()
+		s.credit(orgID, s.staff())
+	})
+}
+
+func run(ctx context.Context, conn *pgx.Conn, seed func(*seeder)) error {
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		s := seeder{ctx: ctx, tx: tx}
 		// Two runs at the same time must not both create the fixtures.
 		s.exec("SELECT pg_advisory_xact_lock(hashtext('bdrouter development seed'))")
-		orgID := s.organization()
-		s.exec(`INSERT INTO api_keys (id, org_id, created_by, name, key_prefix, secret_hash, pepper_version, last4, scopes)
-		        VALUES ($1, $2, $3, 'Development seed', $4, $5, $6, $7, '{inference,models.read}')`,
-			ids.New(), orgID, uuid.Nil, // no users table yet, so created_by names nobody
-			key.Prefix(), key.Hash(pepper), apikeys.PepperVersion, key.Last4())
+		seed(&s)
 		return s.err
 	})
 	if err != nil {
-		return apikeys.Key{}, fmt.Errorf("seed the database: %w", err)
+		return fmt.Errorf("seed the database: %w", err)
 	}
-	return key, nil
+	return nil
 }
 
 // seeder executes statements until one fails.
@@ -70,6 +96,9 @@ func (s *seeder) exec(sql string, args ...any) {
 // organization returns the seeded organization and creates it, with everything else, when
 // it is missing.
 func (s *seeder) organization() uuid.UUID {
+	// The seeded staff user is disabled: an active one that nobody can use would count when
+	// Core decides whether a single person operates the platform.
+	s.exec("UPDATE staff_users SET status = 'disabled' WHERE email = $1 AND status <> 'disabled'", staffEmail)
 	if s.err != nil {
 		return uuid.Nil
 	}
@@ -84,11 +113,44 @@ func (s *seeder) organization() uuid.UUID {
 	s.exec("INSERT INTO organizations (id, name, slug) VALUES ($1, 'Development seed', $2)", id, orgSlug)
 	staffID := ids.New()
 	// "!" is not a password hash, so no password matches it.
-	s.exec(`INSERT INTO staff_users (id, email, password_hash, role)
-	        VALUES ($1, 'dev-only-staff@example.invalid', '!', 'owner')`, staffID)
+	s.exec(`INSERT INTO staff_users (id, email, password_hash, role, status)
+	        VALUES ($1, $2, '!', 'owner', 'disabled')`, staffID, staffEmail)
 	s.catalog(staffID)
 	s.fxRate(staffID)
-	s.wallet(id, staffID)
+	if s.err == nil {
+		s.err = wallet.Open(s.ctx, s.tx, id)
+	}
+	s.credit(id, staffID)
+	return id
+}
+
+// staff returns the seeded staff user.
+func (s *seeder) staff() (id uuid.UUID) {
+	if s.err == nil {
+		s.err = s.tx.QueryRow(s.ctx, "SELECT id FROM staff_users WHERE email = $1", staffEmail).Scan(&id)
+	}
+	return id
+}
+
+// user returns the owner of the organization, who creates the keys. Nobody can log in as this
+// user: to do that, sign up. A database of an earlier phase has no users, and a key there
+// names nobody as its creator; tests of the migrations seed such a database.
+func (s *seeder) user(orgID uuid.UUID) uuid.UUID {
+	var exists bool
+	if s.err == nil {
+		s.err = s.tx.QueryRow(s.ctx, "SELECT to_regclass('public.users') IS NOT NULL").Scan(&exists)
+	}
+	if s.err != nil || !exists {
+		return uuid.Nil
+	}
+	s.exec(`INSERT INTO users (id, email, password_hash, display_name) VALUES ($1, $2, '!', 'Development seed')
+	            ON CONFLICT (email) DO NOTHING`, ids.New(), userEmail)
+	s.exec(`INSERT INTO organization_members (org_id, user_id, role) SELECT $1, id, 'owner' FROM users WHERE email = $2
+	            ON CONFLICT DO NOTHING`, orgID, userEmail)
+	var id uuid.UUID
+	if s.err == nil {
+		s.err = s.tx.QueryRow(s.ctx, "SELECT id FROM users WHERE email = $1", userEmail).Scan(&id)
+	}
 	return id
 }
 
@@ -151,14 +213,23 @@ func (s *seeder) fxRate(staffID uuid.UUID) {
 		id, currency, fxRate, source, approvalID, staffID)
 }
 
-// wallet creates a wallet and posts its starting balance as a goodwill credit: the only
-// posting of free credit that needs neither a payment nor an exception to an invariant.
-func (s *seeder) wallet(orgID, staffID uuid.UUID) {
-	walletID, accountID, transactionID := ids.New(), ids.New(), ids.New()
-	s.exec(`INSERT INTO wallets (id, org_id, currency, balance_micros, non_refundable_micros)
-	        VALUES ($1, $2, $3, $4, $4)`, walletID, orgID, currency, creditMicros)
-	s.exec(`INSERT INTO ledger_accounts (id, kind, wallet_id, currency, normal_side)
-	        VALUES ($1, 'customer_wallet', $2, $3, 'credit')`, accountID, walletID, currency)
+// credit posts a goodwill credit to the wallet of an organization: the only posting of free
+// credit that needs neither a payment nor an exception to an invariant.
+func (s *seeder) credit(orgID, staffID uuid.UUID) {
+	if s.err != nil {
+		return
+	}
+	var walletID uuid.UUID
+	var balance int64
+	s.err = s.tx.QueryRow(s.ctx, `
+		UPDATE wallets SET balance_micros = balance_micros + $3, non_refundable_micros = non_refundable_micros + $3, updated_at = now()
+		 WHERE org_id = $1 AND currency = $2 AND status = 'active' RETURNING id, balance_micros`,
+		orgID, currency, creditMicros).Scan(&walletID, &balance)
+	if errors.Is(s.err, pgx.ErrNoRows) {
+		s.err = fmt.Errorf("organization %s has no active wallet in %s", orgID, currency)
+		return
+	}
+	transactionID := ids.New()
 	approvalID := s.approve(staffID, "goodwill_credit", "wallet", walletID, map[string]string{
 		"amount_micros": fmt.Sprint(creditMicros), "currency": currency,
 	})
@@ -172,6 +243,7 @@ func (s *seeder) wallet(orgID, staffID uuid.UUID) {
 		ids.New(), transactionID, creditMicros, currency)
 	s.exec(`INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency,
 	                                    wallet_balance_after_micros)
-	        VALUES ($1, $2, $3, 'credit', $4, $5, $4)`,
-		ids.New(), transactionID, accountID, creditMicros, currency)
+	        SELECT $1, $2, id, 'credit', $3, currency, $4
+	          FROM ledger_accounts WHERE kind = 'customer_wallet' AND wallet_id = $5`,
+		ids.New(), transactionID, creditMicros, balance, walletID)
 }

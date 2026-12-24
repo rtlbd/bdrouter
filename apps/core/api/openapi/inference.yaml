@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BDRouter Inference API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The OpenAI-compatible API that customer applications call, under the path prefix `/v1`.
 
@@ -15,6 +15,12 @@ info:
       appears twice is rejected as well, and names are case-sensitive.
     - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
     - Every error message is written by BDRouter. Clients branch on the HTTP status and on `code`.
+    - Requests, tokens and simultaneous requests are limited for each organization, and requests and
+      tokens for a key that has limits of its own. Every answer to a request with an accepted key,
+      errors included, carries the `x-ratelimit-*-requests` headers, and the `x-ratelimit-*-tokens`
+      headers once the tokens of the request are counted. Where the key and the organization both have
+      a limit, the headers describe the one with less left. Tokens are counted before the model is
+      called, as an estimate of the input plus the output cap.
 servers:
   - url: /
     description: The origin configured as PUBLIC_INFERENCE_BASE_URL. No domain has been chosen.
@@ -51,6 +57,18 @@ paths:
               $ref: "#/components/headers/XRequestId"
             x-bdrouter-max-output-tokens:
               $ref: "#/components/headers/XBdrouterMaxOutputTokens"
+            x-ratelimit-limit-requests:
+              $ref: "#/components/headers/XRatelimitLimitRequests"
+            x-ratelimit-remaining-requests:
+              $ref: "#/components/headers/XRatelimitRemainingRequests"
+            x-ratelimit-reset-requests:
+              $ref: "#/components/headers/XRatelimitResetRequests"
+            x-ratelimit-limit-tokens:
+              $ref: "#/components/headers/XRatelimitLimitTokens"
+            x-ratelimit-remaining-tokens:
+              $ref: "#/components/headers/XRatelimitRemainingTokens"
+            x-ratelimit-reset-tokens:
+              $ref: "#/components/headers/XRatelimitResetTokens"
           content:
             application/json:
               schema:
@@ -86,7 +104,8 @@ paths:
 
         "400":
           description: |
-            `invalid_request`: the body is not valid, or the model rejected it.
+            `invalid_request`: the body is not valid, it has too many messages, content parts or stop
+            sequences, an object in it has too many names, or the model rejected it.
             `unsupported_parameter`: a field is not supported.
             `context_length_exceeded`: the input is too long for the model.
             `content_filter`: the provider refused the content.
@@ -99,10 +118,17 @@ paths:
             `insufficient_balance`: the wallet cannot cover the hold. The message states both
             amounts. Repeating the request does not help before a top-up; a smaller `max_tokens`
             makes the hold smaller. When nothing is available at all, every request is refused before
-            its body is read.
+            its body is read, and the message states no amount. That answer can last for a few seconds
+            after a top-up.
           $ref: "#/components/responses/Error"
         "403":
-          description: "`wallet_inactive`: the wallet is frozen or closed, whatever its balance."
+          description: |
+            `permission_denied`: the key has not the scope for this operation, or does not accept this
+            address.
+            `account_suspended`: the organization is suspended or closed.
+            `wallet_inactive`: the wallet is frozen or closed, whatever its balance.
+            `model_not_allowed`: the key may not use this model. The answer is the same for a model that
+            does not exist.
           $ref: "#/components/responses/Error"
         "404":
           description: "`model_not_found`"
@@ -111,7 +137,12 @@ paths:
           description: "`request_too_large`"
           $ref: "#/components/responses/Error"
         "429":
-          description: "`rate_limit_exceeded`: the provider limits the request rate."
+          description: |
+            `rate_limit_exceeded`: the requests or the tokens of this minute are used up, too many
+            requests without a valid key came from this address and the key is not known to be valid
+            yet, or the provider limits the request rate.
+            `concurrency_limit_exceeded`: too many requests of the organization are running at the same
+            time.
           $ref: "#/components/responses/RetryLater"
         "500":
           description: "`internal_error`"
@@ -151,6 +182,32 @@ components:
       schema:
         type: integer
         minimum: 16
+    XRatelimitLimitRequests:
+      description: The requests that the key or the organization may use in a minute.
+      schema:
+        type: integer
+    XRatelimitRemainingRequests:
+      description: The requests that are left in the present minute.
+      schema:
+        type: integer
+    XRatelimitResetRequests:
+      description: The time until the count begins again, in whole seconds with the unit.
+      schema:
+        type: string
+        examples: ["12s"]
+    XRatelimitLimitTokens:
+      description: The tokens that the key or the organization may use in a minute.
+      schema:
+        type: integer
+    XRatelimitRemainingTokens:
+      description: The tokens that are left in the present minute.
+      schema:
+        type: integer
+    XRatelimitResetTokens:
+      description: The time until the count begins again, in whole seconds with the unit.
+      schema:
+        type: string
+        examples: ["12s"]
     RetryAfter:
       description: Seconds to wait before the next try.
       required: true
@@ -163,7 +220,8 @@ components:
       required: [model, messages]
       description: |
         Every field that is not listed here is answered with 400 `unsupported_parameter`. An optional
-        field that is null counts as absent.
+        field that is null counts as absent. No object of the body may have more than 64 names, at any
+        depth and in the fields that are dropped too; more are answered with 400 `invalid_request`.
       properties:
         model:
           type: string
@@ -172,6 +230,10 @@ components:
         messages:
           type: array
           minItems: 1
+          maxItems: 2048
+          description: |
+            At most 2048 messages, and at most as many content parts in all of them together. The number
+            is configuration; this is the default.
           items:
             $ref: "#/components/schemas/ChatMessage"
         max_completion_tokens:
@@ -239,7 +301,10 @@ components:
         safety_identifier:
           description: Accepted and dropped. It is neither forwarded nor stored.
         metadata:
-          description: Accepted and dropped. It is neither forwarded nor stored.
+          maxProperties: 64
+          description: |
+            Accepted and dropped. It is neither forwarded nor stored. An object in it may have at most 64
+            names as well.
     ChatMessage:
       type: object
       additionalProperties: false

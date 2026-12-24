@@ -1,32 +1,1321 @@
 openapi: 3.1.0
 info:
   title: BDRouter Management API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The API behind the customer console, under the path prefix `/api/v1`.
 
-    This file describes only what the server implements. It has no endpoint yet; endpoints are
-    added here together with their handlers, and a test compares the two. The server answers
-    every request with the problem details below until then.
+    This file is the contract of the server. Endpoints are added here together with their
+    handlers, and a test compares the two.
 
     Conventions:
 
-    - Callers will authenticate with a customer session cookie and a CSRF header, never with an API key.
-      The scheme is declared here when the first endpoint uses it.
+    - Callers authenticate with a session cookie, never with an API key. Every `POST`, `PATCH` and
+      `DELETE` made with a session also carries the CSRF token of that session in the header
+      `x-csrf-token`. The token arrives in the response header of the same name, with every answer
+      that sets the cookie and with `GET /api/v1/me`.
+    - A state-changing request that a browser marks as coming from another site is refused with 403
+      `csrf_failed`, with or without a session.
     - Bodies are JSON in UTF-8 with `snake_case` fields. An unknown request field is a
       validation error.
-    - Ids are UUID version 7. Timestamps are RFC 3339 strings in UTC.
-    - Wallet amounts are integers in fields ending in `_micros`, next to a `currency` field.
-      1 currency unit is 1,000,000 micros. Prices and exchange rates are decimal strings.
+    - Ids are UUID version 7. An id in a path that is not a UUID answers like an unknown one.
+      Timestamps are RFC 3339 strings in UTC.
     - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
     - Errors are problem details (RFC 9457). Clients branch on the HTTP status and on `code`.
-    - The parameters below define pagination and idempotency for the endpoints to come. No
-      endpoint uses them yet.
+    - A user who makes too many changes in a minute gets 429 `rate_limited`. A `DELETE` is never refused
+      for this reason.
+    - Lists are ordered from the newest to the oldest item. `next_cursor` is `null` on the last page.
+
+    Extensions, from which tests are derived:
+
+    - `x-bdrouter-session`: the session that the operation needs. `none`; `optional`; `pending`, only
+      a session that awaits the second factor; `any`, that one or a full session; `full`, a session
+      with a completed login.
+    - `x-bdrouter-org-scoped`: the path names an organization, and a caller who is not its member
+      gets 404 `not_found`.
+    - `x-bdrouter-secret-bearing`: the answer shows a secret once. It is never stored and never
+      shown again.
+    - `x-bdrouter-idempotency`: the operation accepts `Idempotency-Key`. With `stored-response` a
+      repetition gets the first answer again. With `resource-only` it gets 409 `idempotency_replay`
+      with the type and the id of the resource.
 servers:
   - url: /
     description: The origin configured as MANAGEMENT_API_BASE_URL. No domain has been chosen.
-paths: {}
+paths:
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      summary: Create an account
+      description: |
+        Creates the user, their personal organization and its wallet, and sends an email with a
+        link to verify the address. The answer is the same when the address is already registered.
+        When it was never verified and nobody ever logged in, the new password and the new name replace
+        the old ones and older links end. Otherwise nothing changes, and the owner of the address gets
+        a notice.
+      x-bdrouter-session: none
+      x-bdrouter-idempotency: stored-response
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "202":
+          description: Accepted, whether or not the address was registered before.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Acknowledgement"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`idempotency_in_progress`, `idempotency_key_reused`."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            The password policy counts as validation.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      summary: Start a session
+      description: |
+        When the user has a confirmed second factor, `mfa_required` is `true` and the session can
+        only complete or abandon the login, with `POST /api/v1/auth/login/mfa` or
+        `POST /api/v1/auth/logout`.
+
+        A second cookie, `__Host-bdrouter_device`, marks the browser for 90 days. It opens nothing.
+        Attempts from a marked browser are counted apart, so that wrong attempts of strangers do not
+        keep the owner of the account waiting.
+      x-bdrouter-session: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: The session has begun.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `invalid_credentials`, whatever is wrong: the address, the password, the state of the
+            account, or an address that is not verified yet. `detail` tells everybody to check the
+            address and the password, and to open the link in the email after a registration.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/login/mfa:
+    post:
+      operationId: completeLogin
+      summary: Complete a login with the second factor
+      description: |
+        The session becomes a full one and gets a new token. A session that waits for the second factor
+        ends 10 minutes after the password, and after 10 wrong codes in a row, of which the user is
+        told by email.
+      x-bdrouter-session: pending
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecondFactor"
+      responses:
+        "200":
+          description: The login is complete.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MfaLoginResult"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the code is wrong, or it was used before.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the login is already complete."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: End the session
+      x-bdrouter-session: any
+      security:
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: The session is revoked and the cookie is cleared.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/verify-email:
+    post:
+      operationId: verifyEmail
+      summary: Confirm an email address
+      description: |
+        Needs the token of the email and the password of the registration. So nobody who opens the
+        link of a registration that somebody else began confirms the password of that person. A wrong
+        password does not use up the token.
+      x-bdrouter-session: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailRequest"
+      responses:
+        "204":
+          description: The address is verified.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              description: Marks the browser, as a login does.
+              schema:
+                type: string
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`invalid_credentials`: the token is unknown, used or expired, or the password is wrong."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/verify-email/resend:
+    post:
+      operationId: resendVerificationEmail
+      summary: Send the verification email again
+      description: |
+        For the address in `email`, or without it for the user of the session. A new email makes the
+        links of older ones invalid. Nothing is sent to an address that is unknown or verified, and
+        the answer does not say so. The session, and with it the CSRF token, matters only without
+        `email`.
+      x-bdrouter-session: optional
+      security:
+        - {}
+        - session: []
+          csrf: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResendVerificationRequest"
+      responses:
+        "202":
+          description: Accepted, whether or not an email is sent.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Acknowledgement"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            `email` is missing and there is no session.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/password/forgot:
+    post:
+      operationId: forgotPassword
+      summary: Send an email to reset the password
+      description: A new email makes the links of older ones invalid.
+      x-bdrouter-session: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "202":
+          description: Accepted, whether or not the address is registered.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Acknowledgement"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/password/reset:
+    post:
+      operationId: resetPassword
+      summary: Set a new password with the token of an email
+      description: |
+        Revokes every session of the user. The second factor stays: the next login asks for it. The
+        token works once. It also proves the address: an address that was not verified is verified, and
+        a second factor and API keys that were set up before are removed. An email lists the API keys
+        that still work.
+      x-bdrouter-session: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: The new password is set.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              description: Marks the browser, as a login does.
+              schema:
+                type: string
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`invalid_credentials`: the token is unknown, used or expired."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            The password policy counts as validation. The token stays valid.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/password/change:
+    post:
+      operationId: changePassword
+      summary: Change the password
+      description: Gives the session a new token and revokes every other session of the user.
+      x-bdrouter-session: full
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "204":
+          description: The new password is set.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the current password is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            The password policy counts as validation.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/mfa/totp/enroll:
+    post:
+      operationId: enrollTotp
+      summary: Begin to set up the second factor
+      description: |
+        Creates a secret for an authenticator app and shows it once. The factor does not count
+        before `POST /api/v1/auth/mfa/totp/verify` confirms it. Enrolling again before that replaces
+        the secret.
+      x-bdrouter-session: full
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollTotpRequest"
+      responses:
+        "200":
+          description: The secret, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpEnrollment"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the current password is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the user has a confirmed factor.
+            `idempotency_replay`, with `resource_type` `totp_factor`.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/mfa/totp/verify:
+    post:
+      operationId: verifyTotp
+      summary: Confirm the second factor with a first code
+      description: |
+        The session counts as one with a completed second factor and gets a new token. Every other
+        session of the user has to complete the second factor before its next request, or, when it
+        began more than 10 minutes ago, sign in again.
+      x-bdrouter-session: full
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyTotpRequest"
+      responses:
+        "204":
+          description: The factor is confirmed.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: there is no factor that waits for its confirmation."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/mfa/totp:
+    delete:
+      operationId: removeTotp
+      summary: Remove the second factor and its recovery codes
+      description: |
+        The session gets a new token. Without a factor the request changes nothing and succeeds, and the
+        session keeps its token.
+      x-bdrouter-session: full
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reauthentication"
+      responses:
+        "204":
+          description: The user has no second factor.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              description: The new CSRF token of the session. Only when a factor was removed.
+              schema:
+                type: string
+            set-cookie:
+              description: The new token of the session. Only when a factor was removed.
+              schema:
+                type: string
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/mfa/recovery-codes:
+    post:
+      operationId: createRecoveryCodes
+      summary: Create a new set of recovery codes
+      description: Shows the codes once and makes the previous set invalid.
+      x-bdrouter-session: full
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reauthentication"
+      responses:
+        "200":
+          description: The codes, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodes"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the user has no confirmed factor.
+            `idempotency_replay`, with `resource_type` `totp_factor`, the factor of the codes.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/sessions:
+    get:
+      operationId: listSessions
+      summary: List the active sessions of the user
+      x-bdrouter-session: full
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of sessions.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/auth/sessions/{id}:
+    delete:
+      operationId: revokeSession
+      summary: Revoke one session of the user
+      description: Revoking the session of the request itself is a logout and clears the cookie.
+      x-bdrouter-session: full
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the session.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The session is revoked.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no session of the user."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: Read the signed-in user and their organizations
+      description: Also the way to get the CSRF token again after the page was reloaded.
+      x-bdrouter-session: full
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs:
+    get:
+      operationId: listOrganizations
+      summary: List the organizations of the user
+      description: Exactly one for now, the personal organization.
+      x-bdrouter-session: full
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of organizations.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs/{org_id}:
+    get:
+      operationId: getOrganization
+      summary: Read one organization
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: The organization.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateOrganization
+      summary: Edit an organization
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOrganizationRequest"
+      responses:
+        "200":
+          description: The changed organization.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many changes."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs/{org_id}/notification-settings:
+    get:
+      operationId: getNotificationSettings
+      summary: Read the notification settings
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: The settings.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateNotificationSettings
+      summary: Edit the notification settings
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNotificationSettingsRequest"
+      responses:
+        "200":
+          description: The changed settings.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettings"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many changes."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs/{org_id}/api-keys:
+    get:
+      operationId: listApiKeys
+      summary: List the API keys
+      description: Revoked and expired keys are part of the list.
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApiKeyStatus"
+      responses:
+        "200":
+          description: One page of keys.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createApiKey
+      summary: Create an API key
+      description: |
+        The answer is the only place that ever shows the full key. A key lives longer than the session
+        that makes it, so the request needs the password again. The user gets an email about the new
+        key. The number of active keys of an organization is limited, by default to 100. A rotation
+        works at the limit too.
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateApiKeyRequest"
+      responses:
+        "201":
+          description: The new key with its secret, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyWithSecret"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the organization has as many active keys as it may have.
+            `idempotency_replay`, with `resource_type` `api_key`. Whoever lost the secret revokes the
+            key and creates another one.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            An unknown scope, an unknown model and an invalid address range count as validation.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs/{org_id}/api-keys/{key_id}:
+    get:
+      operationId: getApiKey
+      summary: Read one API key
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "200":
+          description: The key, without its secret.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKey"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such key in this organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateApiKey
+      summary: Edit an API key
+      description: |
+        The inference API follows the change within 30 seconds. A change that lets the key do more needs
+        the password again: another scope, model or network, a restriction, a limit or an expiry
+        removed, a higher limit, a later expiry.
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/KeyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateApiKeyRequest"
+      responses:
+        "200":
+          description: The changed key.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKey"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `reauthentication_required`: the change lets the key do more, and `current_password` is
+            missing.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such key in this organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the key is revoked or expired."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      description: |
+        The key stops working at once, in the worst case after 30 seconds. Its record stays, with the
+        status `revoked`. Revoking it again changes nothing and succeeds.
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/KeyId"
+      responses:
+        "204":
+          description: The key is revoked.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such key in this organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/orgs/{org_id}/api-keys/{key_id}/rotate:
+    post:
+      operationId: rotateApiKey
+      summary: Replace an API key
+      description: |
+        Creates a new key with a new id, a new prefix and the settings of the old one, and revokes the
+        old one. There is no time in which both work, apart from the 30 seconds that a revocation can
+        take. The request needs the password again, and the user gets an email about the new key.
+      x-bdrouter-session: full
+      x-bdrouter-org-scoped: true
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/KeyId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RotateApiKeyRequest"
+      responses:
+        "201":
+          description: The new key with its secret, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyWithSecret"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such key in this organization, or the user is not its member."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the key is revoked or expired.
+            `idempotency_replay`, with `resource_type` `api_key` and the id of the new key.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
 components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-bdrouter_session
+      description: |
+        The session of a customer, an opaque token. The cookie is `HttpOnly`, `Secure` and
+        `SameSite=Lax`. Its name is configuration; this is the default.
+    csrf:
+      type: apiKey
+      in: header
+      name: x-csrf-token
+      description: The CSRF token of the session.
   parameters:
     Limit:
       name: limit
@@ -43,12 +1332,40 @@ components:
       description: The `next_cursor` of the previous page. Opaque, and valid only with the same filters.
       schema:
         type: string
+        maxLength: 512
     IdempotencyKey:
       name: Idempotency-Key
       in: header
-      description: Makes a `POST` request safe to repeat. An opaque string; a UUID is recommended.
+      description: |
+        Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+        UUID is recommended. The key belongs to the caller, the organization, the method and the
+        route, and it is kept for 24 hours.
+
+        A repetition with the same body executes nothing. Its answer depends on
+        `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+        the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+        409 `idempotency_key_reused`.
       schema:
         type: string
+        minLength: 1
+        maxLength: 255
+        pattern: "^[!-~]+$"
+    OrgId:
+      name: org_id
+      in: path
+      required: true
+      description: The id of the organization.
+      schema:
+        type: string
+        format: uuid
+    KeyId:
+      name: key_id
+      in: path
+      required: true
+      description: The id of the API key.
+      schema:
+        type: string
+        format: uuid
   headers:
     XRequestId:
       description: The id that BDRouter gave to the request.
@@ -56,6 +1373,23 @@ components:
       schema:
         type: string
         format: uuid
+    XCsrfToken:
+      description: |
+        The CSRF token of the session, to be sent back in the request header of the same name. It
+        replaces the one received before.
+      required: true
+      schema:
+        type: string
+    SetCookie:
+      description: Sets the session cookie, or clears it at the end of a session.
+      schema:
+        type: string
+    RetryAfter:
+      description: The number of seconds to wait before the next attempt.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
   schemas:
     Problem:
       type: object
@@ -71,20 +1405,597 @@ components:
         status:
           type: integer
           description: The HTTP status.
+        detail:
+          type: string
+          description: For humans. More about this occurrence, never with a secret in it.
         code:
           type: string
           description: A stable code. New codes can appear within an existing status.
-          examples: [not_found, request_too_large, internal_error]
+          examples: [not_found, validation_failed, unauthenticated, idempotency_replay]
         request_id:
           type: string
           format: uuid
           description: The value of the `x-request-id` response header.
+        errors:
+          type: array
+          description: Only with `validation_failed`. One entry for each invalid field or parameter.
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                description: The name of the field, or of the query parameter or header.
+              message:
+                type: string
+        resource_type:
+          type: string
+          enum: [api_key, totp_factor]
+          description: Only with `idempotency_replay`. What the first request created or changed.
+        resource_id:
+          type: string
+          format: uuid
+          description: Only with `idempotency_replay`.
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+    NewPassword:
+      type: string
+      minLength: 12
+      maxLength: 128
+      description: Length counts, not the kinds of characters. A known breached password can be refused.
+    CurrentPassword:
+      type: string
+      minLength: 1
+      maxLength: 128
+    TotpCode:
+      type: string
+      pattern: "^[0-9]{6}$"
+      description: The code of the authenticator app. Each code works once.
+    RecoveryCode:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: One of the recovery codes. Each works once.
+    EmailToken:
+      type: string
+      minLength: 1
+      maxLength: 256
+      description: The token of the link in the email.
+    LimitValue:
+      type: [integer, "null"]
+      minimum: 1
+      maximum: 2147483647
+    Acknowledgement:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: For humans. The text is the same in every case.
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, display_name]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+        password:
+          $ref: "#/components/schemas/NewPassword"
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+        password:
+          $ref: "#/components/schemas/CurrentPassword"
+    LoginResult:
+      type: object
+      required: [mfa_required, user]
+      properties:
+        mfa_required:
+          type: boolean
+          description: Whether the login still needs the second factor.
+        user:
+          description: The user, or `null` as long as the second factor is missing.
+          oneOf:
+            - $ref: "#/components/schemas/User"
+            - type: "null"
+    MfaLoginResult:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+    SecondFactor:
+      type: object
+      description: Either `code` or `recovery_code`.
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        code:
+          $ref: "#/components/schemas/TotpCode"
+        recovery_code:
+          $ref: "#/components/schemas/RecoveryCode"
+    VerifyEmailRequest:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token:
+          $ref: "#/components/schemas/EmailToken"
+        password:
+          description: The password of the registration.
+          $ref: "#/components/schemas/CurrentPassword"
+    ResendVerificationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+    ForgotPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+    ResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [token, new_password]
+      properties:
+        token:
+          $ref: "#/components/schemas/EmailToken"
+        new_password:
+          $ref: "#/components/schemas/NewPassword"
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        new_password:
+          $ref: "#/components/schemas/NewPassword"
+    EnrollTotpRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password]
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+    VerifyTotpRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/TotpCode"
+    Reauthentication:
+      type: object
+      description: |
+        Proves again who is asking. A user with a confirmed second factor also sends `code` or
+        `recovery_code`, unless this session completed the second factor within the last 10 minutes.
+      additionalProperties: false
+      required: [current_password]
+      maxProperties: 2
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        code:
+          $ref: "#/components/schemas/TotpCode"
+        recovery_code:
+          $ref: "#/components/schemas/RecoveryCode"
+    TotpEnrollment:
+      type: object
+      required: [secret, otpauth_uri]
+      properties:
+        secret:
+          type: string
+          description: The secret in base 32, for typing it into the app.
+        otpauth_uri:
+          type: string
+          description: The same secret as an `otpauth://totp/` address, for a QR code.
+    RecoveryCodes:
+      type: object
+      required: [recovery_codes]
+      properties:
+        recovery_codes:
+          type: array
+          items:
+            type: string
+    Session:
+      type: object
+      required: [id, ip, user_agent, created_at, last_seen_at, expires_at, current]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ip:
+          type: [string, "null"]
+        user_agent:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Not updated with every request.
+        expires_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+          description: Whether this is the session of the request.
+    SessionList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        next_cursor:
+          type: [string, "null"]
+    User:
+      type: object
+      required: [id, email, email_verified_at, display_name, status, mfa_enabled, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          $ref: "#/components/schemas/Email"
+        email_verified_at:
+          type: [string, "null"]
+          format: date-time
+        display_name:
+          type: [string, "null"]
+        status:
+          type: string
+          enum: [active, suspended, deleted]
+        mfa_enabled:
+          type: boolean
+          description: Whether the user has a confirmed second factor.
+        created_at:
+          type: string
+          format: date-time
+    Me:
+      type: object
+      required: [user, organizations]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        organizations:
+          type: array
+          items:
+            type: object
+            required: [id, name, slug, type, role]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              slug:
+                type: string
+              type:
+                $ref: "#/components/schemas/OrganizationType"
+              role:
+                type: string
+                enum: [owner]
+    OrganizationType:
+      type: string
+      enum: [personal]
+    Organization:
+      type: object
+      required: [id, name, slug, type, status, country, billing_email, limits, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        type:
+          $ref: "#/components/schemas/OrganizationType"
+        status:
+          type: string
+          enum: [active, suspended, closed]
+        country:
+          type: [string, "null"]
+          description: The ISO 3166-1 alpha-2 code.
+        billing_email:
+          type: [string, "null"]
+          format: email
+        limits:
+          $ref: "#/components/schemas/OrganizationLimits"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    OrganizationLimits:
+      type: object
+      description: Set by BDRouter. `null` means that the default of the platform applies.
+      required: [rpm_limit, tpm_limit, max_concurrent_requests]
+      properties:
+        rpm_limit:
+          description: Requests per minute.
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          description: Tokens per minute, counted with the estimate before a request is sent.
+          $ref: "#/components/schemas/LimitValue"
+        max_concurrent_requests:
+          $ref: "#/components/schemas/LimitValue"
+    OrganizationList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Organization"
+        next_cursor:
+          type: [string, "null"]
+    UpdateOrganizationRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        country:
+          type: [string, "null"]
+          pattern: "^[A-Z]{2}$"
+          description: The ISO 3166-1 alpha-2 code.
+        billing_email:
+          type: [string, "null"]
+          format: email
+          maxLength: 254
+    NotificationSettings:
+      type: object
+      required: [low_balance_enabled, billing_emails, low_balance_last_sent_at]
+      properties:
+        low_balance_enabled:
+          type: boolean
+          description: Whether a notice is wanted when the balance runs low.
+        billing_emails:
+          type: array
+          description: Further recipients of notices about money.
+          items:
+            $ref: "#/components/schemas/Email"
+        low_balance_last_sent_at:
+          type: [string, "null"]
+          format: date-time
+    UpdateNotificationSettingsRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      properties:
+        low_balance_enabled:
+          type: boolean
+        billing_emails:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Email"
+    ApiKeyStatus:
+      type: string
+      enum: [active, revoked, expired]
+    ApiKeyScopes:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      description: What the key may be used for. No scope implies another one.
+      items:
+        type: string
+        enum: [inference, models.read]
+    AllowedModels:
+      type: [array, "null"]
+      minItems: 1
+      maxItems: 100
+      uniqueItems: true
+      description: The slugs of the models that the key may use. `null` means every model of the organization.
+      items:
+        type: string
+        minLength: 1
+        maxLength: 200
+    AllowedIps:
+      type: [array, "null"]
+      minItems: 1
+      maxItems: 100
+      uniqueItems: true
+      description: |
+        The address ranges, in CIDR notation, from which the key may be used. `null` means every
+        address. A single address is written with `/32` or `/128`.
+      items:
+        type: string
+        maxLength: 43
+      examples: [["192.0.2.0/24", "2001:db8::/32"]]
+    ApiKey:
+      type: object
+      required:
+        - id
+        - name
+        - created_by
+        - created_at
+        - key_prefix
+        - last4
+        - status
+        - scopes
+        - allowed_models
+        - allowed_ips
+        - rpm_limit
+        - tpm_limit
+        - expires_at
+        - last_used_at
+        - revoked_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+          description: The id of the user who created the key.
+        created_at:
+          type: string
+          format: date-time
+        key_prefix:
+          type: string
+          description: The public part of the key, 12 characters. Not a secret.
+        last4:
+          type: string
+          description: The last four characters of the key. They are not part of the secret.
+        status:
+          $ref: "#/components/schemas/ApiKeyStatus"
+        scopes:
+          $ref: "#/components/schemas/ApiKeyScopes"
+        allowed_models:
+          $ref: "#/components/schemas/AllowedModels"
+        allowed_ips:
+          $ref: "#/components/schemas/AllowedIps"
+        rpm_limit:
+          description: Requests per minute of this key. `null` means that only the organization is limited.
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          description: Tokens per minute of this key. `null` means that only the organization is limited.
+          $ref: "#/components/schemas/LimitValue"
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+        last_used_at:
+          type: [string, "null"]
+          format: date-time
+          description: Updated some time after a request.
+        revoked_at:
+          type: [string, "null"]
+          format: date-time
+    ApiKeyWithSecret:
+      allOf:
+        - $ref: "#/components/schemas/ApiKey"
+        - type: object
+          required: [key]
+          properties:
+            key:
+              type: string
+              description: The full key. It is shown here once and cannot be read again.
+    ApiKeyList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApiKey"
+        next_cursor:
+          type: [string, "null"]
+    KeyChangeCode:
+      description: |
+        A code of the authenticator. Needed when the user has a confirmed second factor, unless this
+        session completed the second factor within the last 10 minutes.
+      $ref: "#/components/schemas/TotpCode"
+    CreateApiKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [name, current_password]
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        code:
+          $ref: "#/components/schemas/KeyChangeCode"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        scopes:
+          description: Both scopes when the field is left out.
+          $ref: "#/components/schemas/ApiKeyScopes"
+        allowed_models:
+          $ref: "#/components/schemas/AllowedModels"
+        allowed_ips:
+          $ref: "#/components/schemas/AllowedIps"
+        rpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: A time in the future. `null` means that the key does not expire.
+    RotateApiKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password]
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        code:
+          $ref: "#/components/schemas/KeyChangeCode"
+    UpdateApiKeyRequest:
+      type: object
+      description: |
+        A field that is left out keeps its value. `current_password` is needed only for a change that
+        lets the key do more.
+      additionalProperties: false
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        code:
+          $ref: "#/components/schemas/KeyChangeCode"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        scopes:
+          $ref: "#/components/schemas/ApiKeyScopes"
+        allowed_models:
+          $ref: "#/components/schemas/AllowedModels"
+        allowed_ips:
+          $ref: "#/components/schemas/AllowedIps"
+        rpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: A time in the future. `null` means that the key does not expire.
   responses:
     Problem:
       description: The request failed.
       headers:
         x-request-id:
           $ref: "#/components/headers/XRequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    TooManyRequests:
+      description: "`rate_limited`: too many attempts."
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+        retry-after:
+          $ref: "#/components/headers/RetryAfter"
       content:
         application/problem+json:
           schema:

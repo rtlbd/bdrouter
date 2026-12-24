@@ -6,18 +6,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// The OpenAPI files have no path yet, so the typed clients accept none. The casts below go
-// away with the first endpoint.
+const id = '00000000-0000-7000-8000-000000000000';
+
 test.each([
-  ['management', createManagementClient],
-  ['admin', createAdminClient],
-])('the %s client calls the configured origin and returns problem details', async (_, createClient) => {
+  [
+    'management',
+    '/api/v1/orgs/' + id,
+    () =>
+      createManagementClient('http://api.test').GET('/api/v1/orgs/{org_id}', {
+        params: { path: { org_id: id } },
+      }),
+  ],
+  [
+    'admin',
+    '/admin/v1/orgs/' + id,
+    () =>
+      createAdminClient('http://api.test').GET('/admin/v1/orgs/{org_id}', {
+        params: { path: { org_id: id } },
+      }),
+  ],
+])('the %s client calls the configured origin and returns problem details', async (_, path, call) => {
   const problem: Problem = {
     type: 'urn:bdrouter:problem:not_found',
     title: 'Not found',
     status: 404,
     code: 'not_found',
-    request_id: '00000000-0000-7000-8000-000000000000',
+    request_id: id,
   };
   const fetch = vi.fn<(request: Request) => Promise<Response>>().mockResolvedValue(
     new Response(JSON.stringify(problem), {
@@ -27,8 +41,8 @@ test.each([
   );
   vi.stubGlobal('fetch', fetch);
 
-  const result = await createClient('http://api.test').GET('/example' as never, undefined as never);
+  const result = await call();
 
-  expect(fetch.mock.calls[0]?.[0].url).toBe('http://api.test/example');
+  expect(fetch.mock.calls[0]?.[0].url).toBe('http://api.test' + path);
   expect(result).toMatchObject({ error: problem });
 });

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
@@ -51,7 +52,7 @@ func TestSeed(t *testing.T) {
 			 WHERE key_prefix = $1 AND o.slug = 'dev-seed'`, key.Prefix()).Scan(&hash, &last4, &version); err != nil {
 			t.Fatal(err)
 		}
-		if !key.Matches(pepper, hash) || last4 != key.Last4() || version != apikeys.PepperVersion {
+		if !key.Matches(pepper, hash) || last4 != key.Last4() || version != 1 {
 			t.Error("the stored key does not verify")
 		}
 	}
@@ -94,6 +95,23 @@ func TestSeed(t *testing.T) {
 		if !value[bool](t, db, check) {
 			t.Errorf("wrong: %s", name)
 		}
+	}
+
+	// The credit of an organization that signed up is the same posting; one without a wallet has none.
+	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.App), value[uuid.UUID](t, db, "SELECT id FROM organizations")); err != nil {
+		t.Fatal(err)
+	}
+	if !value[bool](t, db, `
+		SELECT balance_micros = 1000000000 AND non_refundable_micros = balance_micros AND balance_micros = (
+		       SELECT sum(amount_micros) FROM ledger_entries WHERE direction = 'credit')
+		       AND balance_micros = (SELECT max(wallet_balance_after_micros) FROM ledger_entries) FROM wallets`) {
+		t.Error("the second credit is wrong")
+	}
+	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.App), uuid.New()); err == nil {
+		t.Error("an unknown organization got credit")
+	}
+	if !value[bool](t, db, "SELECT count(*) = 1 AND bool_and(status = 'disabled') FROM staff_users") {
+		t.Error("the seeded staff user is not disabled")
 	}
 
 	// The secret is nowhere in the database.

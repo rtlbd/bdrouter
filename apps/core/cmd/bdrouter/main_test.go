@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -49,15 +50,18 @@ func TestCommandsWithoutWork(t *testing.T) {
 		code int
 		text string
 	}{
-		{[]string{"api"}, exitNotAvailable, "not available until Phase 3"},
-		{[]string{"admin"}, exitNotAvailable, "not available until Phase 3"},
-		{[]string{"staff", "create"}, exitNotAvailable, "not available until Phase 3"},
+		{[]string{"staff"}, exitFailure, "a command is missing"},
+		{[]string{"staff", "create", "-email", "a@example.invalid", "-role", "owner"}, exitFailure, "DATABASE_URL is required"},
 		{nil, exitUsage, "Usage:"},
 		{[]string{"unknown"}, exitUsage, `unknown command "unknown"`},
 		{[]string{"serve", "extra"}, exitUsage, "takes no arguments"},
 		{[]string{"serve"}, exitFailure, "DATABASE_URL is required"},
 		{[]string{"serve"}, exitFailure, "GATEWAY_ADMIN_PASSWORD is required"},
 		{[]string{"edge"}, exitFailure, "API_KEY_PEPPER is required"},
+		{[]string{"api"}, exitFailure, "CUSTOMER_SESSION_KEY is required"},
+		{[]string{"api", "extra"}, exitUsage, "takes no arguments"},
+		{[]string{"admin"}, exitFailure, "STAFF_SESSION_KEY is required"},
+		{[]string{"admin", "extra"}, exitUsage, "takes no arguments"},
 		{[]string{"worker"}, exitFailure, "GATEWAY_ADMIN_PASSWORD is required"},
 		{[]string{"migrate"}, exitFailure, "MIGRATE_DATABASE_URL is required"},
 	}
@@ -94,6 +98,15 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 		"GATEWAY_ADMIN_USERNAME":              "dev-only-admin",
 		"GATEWAY_ADMIN_PASSWORD":              "dev-only-" + secretMarker,
 		"LOG_LEVEL":                           "debug",
+		"VALKEY_URL":                          "valkey://core:dev-only-" + secretMarker + "@127.0.0.1:1",
+		"CONSOLE_BASE_URL":                    "http://localhost:3000",
+		"ADMIN_BASE_URL":                      "http://localhost:3001",
+		"MAIL_SMTP_ADDR":                      "127.0.0.1:1",
+		"MAIL_FROM":                           "no-reply@example.invalid",
+		"AUDIT_HEAD_FILE":                     filepath.Join(t.TempDir(), "heads.jsonl"),
+	}
+	for _, name := range append(customerAndStaffKeys, "AUTH_CACHE_MAC_KEY") {
+		env[name] = "dev-only-" + name + "-0123456789abcdef-" + secretMarker
 	}
 	for _, name := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "INTERNAL"} {
 		free, err := net.Listen("tcp", "127.0.0.1:0")
@@ -106,13 +119,33 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 	return env
 }
 
-// edgeEnv turns the settings of "bdrouter serve" into those of "bdrouter edge", which refuses
-// the administrative credential of the gateway.
-func edgeEnv(env map[string]string) map[string]string {
-	delete(env, "GATEWAY_ADMIN_USERNAME")
-	delete(env, "GATEWAY_ADMIN_PASSWORD")
+var (
+	customerKeys = []string{"CUSTOMER_SESSION_KEY", "CUSTOMER_CSRF_KEY", "CUSTOMER_TOTP_KEY"}
+	staffKeys    = []string{"STAFF_SESSION_KEY", "STAFF_CSRF_KEY", "STAFF_TOTP_KEY"}
+	gatewayAdmin = []string{"GATEWAY_ADMIN_USERNAME", "GATEWAY_ADMIN_PASSWORD"}
+
+	customerAndStaffKeys = slices.Concat(customerKeys, staffKeys)
+)
+
+// foreign has the secrets that each process refuses (docs/SECURITY.md, section 10.3).
+var foreign = map[string][]string{
+	"edge":   slices.Concat(customerKeys, staffKeys, gatewayAdmin),
+	"api":    slices.Concat(staffKeys, gatewayAdmin, []string{"AUTH_CACHE_MAC_KEY", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"admin":  slices.Concat(customerKeys, gatewayAdmin, []string{"AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"worker": slices.Concat(customerKeys, staffKeys, []string{"AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "VALKEY_URL"}),
+}
+
+// envOf turns the settings of "bdrouter serve" into those of one of its parts.
+func envOf(process string, env map[string]string) map[string]string {
+	env = maps.Clone(env)
+	for _, name := range foreign[process] {
+		delete(env, name)
+	}
 	return env
 }
+
+func edgeEnv(env map[string]string) map[string]string   { return envOf("edge", env) }
+func workerEnv(env map[string]string) map[string]string { return envOf("worker", env) }
 
 func startServe(t *testing.T, env map[string]string) (stop func() (int, string)) {
 	t.Helper()
@@ -202,7 +235,7 @@ func TestDevelopmentSecretsNeedDevelopment(t *testing.T) {
 	env := serveEnv(t, "postgres://app:dev-only-"+secretMarker+"@127.0.0.1:1/bdrouter")
 	env["MIGRATE_DATABASE_URL"] = env["DATABASE_URL"]
 	env["BDROUTER_ENVIRONMENT"] = "staging"
-	for _, name := range []string{"serve", "edge", "worker", "migrate"} {
+	for _, name := range []string{"serve", "edge", "api", "admin", "worker", "migrate"} {
 		code, stdout, stderr := command(t.Context(), env, name)
 		if code != exitFailure || stdout != "" || !strings.Contains(stderr, "DATABASE_URL has a development secret") || strings.Contains(stderr, secretMarker) {
 			t.Errorf("%s: exit code %d, stdout %q, stderr %q", name, code, stdout, stderr)
@@ -223,22 +256,21 @@ func listens(addr string) bool {
 }
 
 // Each process has the listeners and the dependencies of its own part only.
-func TestEdgeAndWorkerAreParts(t *testing.T) {
+func TestEachProcessIsAPart(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		public []string
 		checks map[string]string
 		jobs   int
 	}{
-		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 2},
+		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 5},
 		{"edge", []string{"INFERENCE"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 0},
-		{"worker", nil, map[string]string{"postgres": "unavailable"}, 2},
+		{"api", []string{"MANAGEMENT"}, map[string]string{"postgres": "unavailable"}, 1},
+		{"admin", []string{"ADMIN"}, map[string]string{"postgres": "unavailable"}, 0},
+		{"worker", nil, map[string]string{"postgres": "unavailable"}, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			env := serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker))
-			if c.name == "edge" {
-				env = edgeEnv(env)
-			}
+			env := envOf(c.name, serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker)))
 			stop := start(t, env, c.name)
 			if code, checks := readiness(t, env); code != 503 || !maps.Equal(checks, c.checks) {
 				t.Errorf("/readyz: %d %v", code, checks)
@@ -254,9 +286,22 @@ func TestEdgeAndWorkerAreParts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With the environment of "bdrouter serve" no part of it starts, and each names every secret that
+// it must not have.
+func TestAPartRefusesTheSecretsOfTheOthers(t *testing.T) {
 	env := serveEnv(t, "postgres://app@127.0.0.1:1/bdrouter")
-	if code, _, stderr := command(t.Context(), env, "edge"); code != exitFailure || !strings.Contains(stderr, "GATEWAY_ADMIN_PASSWORD must not be given") {
-		t.Errorf("edge with the administrative credential: exit code %d, %s", code, stderr)
+	for name, secrets := range foreign {
+		code, stdout, stderr := command(t.Context(), env, name)
+		if code != exitFailure || stdout != "" || strings.Contains(stderr, secretMarker) || strings.Count(stderr, "must not be given") != len(secrets) {
+			t.Errorf("%s: exit code %d, stdout %q, stderr %q", name, code, stdout, stderr)
+		}
+		for _, secret := range secrets {
+			if !strings.Contains(stderr, secret+` must not be given to "bdrouter `+name+`"`) {
+				t.Errorf("%s says nothing about %s", name, secret)
+			}
+		}
 	}
 }
 

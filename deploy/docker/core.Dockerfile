@@ -8,9 +8,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath -ldflags="-s -w" -o /out/bdrouter ./cmd/bdrouter
+RUN mkdir /out/audit
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/bdrouter /usr/local/bin/bdrouter
+# A new volume that is mounted here belongs to the user below. It keeps the exported heads of the
+# audit chain (AUDIT_HEAD_FILE).
+COPY --from=build --chown=nonroot:nonroot /out/audit /var/lib/bdrouter/audit
 # The defaults of the binary listen on the loopback interface, which a container cannot publish.
 # Which of these ports are published is decided where the container is run.
 ENV INFERENCE_LISTEN_ADDR=:8080 \

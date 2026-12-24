@@ -179,7 +179,7 @@ func TestWalletEntriesCarryTheBalance(t *testing.T) {
 }
 
 func TestOutboxAndReconciliationConstraints(t *testing.T) {
-	_, app := seeded(t)
+	owner, app := seeded(t)
 	event := func(topic, payload string) string {
 		return fmt.Sprintf("INSERT INTO outbox_events (id, topic, payload) VALUES (gen_random_uuid(), '%s', '%s')", topic, payload)
 	}
@@ -236,12 +236,13 @@ func TestOutboxAndReconciliationConstraints(t *testing.T) {
 		{foreignKeyMissing, "ledger_balance_checkpoints_as_of_entry_id_fkey",
 			"INSERT INTO ledger_balance_checkpoints SELECT account_id, gen_random_uuid(), 1, 'BDT' FROM ledger_entries LIMIT 1"},
 
-		{checkViolation, "approval_requests_currency_check", "UPDATE approval_requests SET currency = 'bdt', amount_micros = 1"},
 		{checkViolation, "fx_rates_currency_check",
 			strings.Replace(fmt.Sprintf(oldVersions["fx_rates"], "approval_request_id"), "'BDT'", "'bdt'", 1)},
 	} {
 		expect(t, app, c.code, c.constraint, c.statement)
 	}
+
+	expect(t, owner, checkViolation, "approval_requests_currency_check", "UPDATE approval_requests SET currency = 'bdt', amount_micros = 1")
 
 	usage := func(currency, listPrice string) string {
 		return fmt.Sprintf(`
@@ -260,13 +261,18 @@ func TestOutboxAndReconciliationConstraints(t *testing.T) {
 func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
 	owner, app := seeded(t)
 	const seededSettings = "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM system_settings"
-	if got := query[string](t, app, seededSettings)[0]; got != "max_request_duration=300 platform_output_cap=32768 reservation_safety_bps=500" {
+	if got := query[string](t, app, seededSettings)[0]; got != "approval_lifetime_hours=168 "+
+		"email_verification_required=true max_request_duration=300 platform_output_cap=32768 reservation_safety_bps=500 "+
+		"single_operator_daily_cap_micros=0" {
 		t.Errorf("settings: %s", got)
 	}
 	for key, values := range map[string]struct{ good, bad []string }{
 		"reservation_safety_bps": {[]string{"0", "10000"}, []string{"-1", "10001", "0.5"}},
 		"platform_output_cap":    {[]string{"16", "2147483647"}, []string{"15", "2147483648"}},
 		"max_request_duration":   {[]string{"1", "300"}, []string{"0", "301"}},
+
+		"single_operator_daily_cap_micros": {[]string{"0", "9007199254740991"}, []string{"-1", "9007199254740992"}},
+		"approval_lifetime_hours":          {[]string{"1", "720"}, []string{"0", "721"}},
 	} {
 		update := func(value string) string {
 			return fmt.Sprintf("UPDATE system_settings SET value = '%s' WHERE key = '%s'", value, key)
@@ -277,6 +283,9 @@ func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
 		for _, value := range append(values.bad, `"5"`, "null", "true", "{}", "[5]") {
 			expect(t, owner, checkViolation, "system_settings_value_check", update(value))
 		}
+	}
+	for value, code := range map[string]string{"true": "", "false": "", "1": checkViolation, "null": checkViolation, `"true"`: checkViolation} {
+		expect(t, owner, code, "", fmt.Sprintf("UPDATE system_settings SET value = '%s' WHERE key = 'email_verification_required'", value))
 	}
 	expect(t, owner, checkViolation, "system_settings_value_check", "INSERT INTO system_settings (key, value) VALUES ('unknown', '1')")
 }

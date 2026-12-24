@@ -149,8 +149,16 @@ dev-reset: .env ## Stop the development environment and DELETE its local data
 seed: .env ## Load the development seed and print a new API key once
 	$(COMPOSE) run --rm seed
 
+.PHONY: credit
+credit: .env ## Give an organization that signed up 500 BDT of fake credit (ORG=<its id>)
+	$(COMPOSE) run --rm seed -dev -credit-org '$(ORG)'
+
+.PHONY: staff
+staff: .env ## Run an operator command (ARGS='create -email you@example.invalid -role owner')
+	$(COMPOSE) run --rm staff $(ARGS)
+
 .PHONY: dev-check
-dev-check: ## Check isolation, database roles, gateway recovery, restart and reset on a throwaway stack
+dev-check: ## Check isolation, roles, secrets, gateway recovery, restart and reset on a throwaway stack
 	./scripts/check-dev-stack.sh
 
 # --- Images --------------------------------------------------------------------
@@ -174,7 +182,7 @@ images: ## Build every container image
 # database. PACKAGE and RUN select a part, for example PACKAGE=./internal/settlement/
 # RUN=EveryOrder. CI runs everything.
 .PHONY: test-integration
-test-integration: ## Run the Core tests that need PostgreSQL (PACKAGE=./internal/wallet/, RUN=Name)
+test-integration: ## Run the Core tests that need PostgreSQL and Valkey (PACKAGE=./internal/wallet/, RUN=Name)
 	./scripts/test-integration.sh $(if $(RUN),-run '$(RUN)') '$(or $(PACKAGE),./...)'
 
 .PHONY: measure-wallet

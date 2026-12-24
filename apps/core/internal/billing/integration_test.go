@@ -16,7 +16,6 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
-	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -52,9 +51,10 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(pool.Close)
 	f := &fixture{t: t, pool: pool, owner: migrationstest.Connect(t, roles.Owner), billing: New(pool)}
 
-	principal, err1 := apikeys.Authenticator{Pool: pool, Pepper: pepper}.Authenticate(t.Context(), key.Reveal())
+	var keyID, orgID uuid.UUID
+	err1 := pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys WHERE key_prefix = $1", key.Prefix()).Scan(&keyID, &orgID)
 	route, err2 := catalog.Catalog{Pool: pool}.ChatRoute(t.Context(), "mock-chat-1")
-	funds, err3 := f.billing.Wallet(t.Context(), principal.OrgID)
+	funds, err3 := f.billing.Wallet(t.Context(), orgID)
 	var err4, err5 error
 	f.prices, err4 = pricing.Book{Pool: pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency)
 	// 1,200 tokens of input and a cap of 4,096: the canonical example, a hold of 5,769,750.
@@ -63,7 +63,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f.request = Request{
-		OrgID: principal.OrgID, APIKeyID: principal.KeyID, ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
+		OrgID: orgID, APIKeyID: keyID, ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
 		GatewayProfileID: route.GatewayProfileID, GatewayInstance: route.GatewayInstance, WalletID: funds.ID,
 		Quote: quote, Lease: time.Minute, Expiry: time.Hour,
 	}

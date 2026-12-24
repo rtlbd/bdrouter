@@ -54,13 +54,16 @@ type core struct {
 	stop func() (int, string)
 }
 
-func newCore(t *testing.T, gateway http.HandlerFunc) *core {
+func newCore(t *testing.T, gateway http.HandlerFunc, settings ...func(map[string]string)) *core {
 	t.Helper()
 	server := httptest.NewServer(gateway)
 	t.Cleanup(server.Close)
 	roles := migrationstest.New(t)
 	env := edgeEnv(serveEnv(t, roles.App.Reveal()))
 	env["GATEWAY_BASE_URL"] = server.URL
+	for _, set := range settings {
+		set(env)
+	}
 	db := migrationstest.Connect(t, roles.App)
 	key, err := devseed.Run(t.Context(), db, config.NewSecret(env["API_KEY_PEPPER"]))
 	if err != nil {
@@ -113,9 +116,13 @@ func TestOnlyDocumentedFieldsAndHeadersLeaveCore(t *testing.T) {
 			`"message":{"role":"assistant","content":%s},"finish_reason":"%s"}],` + usage + "}\n"
 		failure = `{"error":{"message":"%s","type":"%s","code":"%s","param":null}}` + "\n"
 	)
-	// The X-Bdrouter header, Retry-After and X-Request-Id are those of docs/API_SPECIFICATION.md
-	// section 3.10. Core and net/http write the others into every answer.
-	headers := []string{"Cache-Control", "Content-Length", "Content-Type", "Date", "X-Bdrouter-Max-Output-Tokens", "X-Content-Type-Options", "X-Request-Id"}
+	// The X-Bdrouter header, the X-Ratelimit headers, Retry-After and X-Request-Id are those of
+	// api/openapi/inference.yaml. Core and net/http write the others into every answer.
+	headers := []string{
+		"Cache-Control", "Content-Length", "Content-Type", "Date", "X-Bdrouter-Max-Output-Tokens", "X-Content-Type-Options",
+		"X-Ratelimit-Limit-Requests", "X-Ratelimit-Limit-Tokens", "X-Ratelimit-Remaining-Requests", "X-Ratelimit-Remaining-Tokens",
+		"X-Ratelimit-Reset-Requests", "X-Ratelimit-Reset-Tokens", "X-Request-Id",
+	}
 	want := map[string]struct {
 		status  int
 		body    string

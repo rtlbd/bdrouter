@@ -1,13 +1,15 @@
 //go:build e2e
 
-// Package e2e sends real HTTP requests with the seeded key to the whole development
-// environment, with the real gateway in between, and then looks at the database.
+// Package e2e sends real HTTP requests to the whole development environment, with the real
+// gateway in between, and then looks at the database. The requests are those of a customer who
+// signed up through the Management API and the mail catcher.
 //
+//   - access_test.go: the sign-up, a staff login, a suspension, limits, and Valkey away
 //   - faults_test.go: parts of the platform fail in the middle of a request
 //   - relay_test.go: streaming
 //   - skeleton_test.go: requests without streaming (work package 1.10 of the roadmap)
 //
-// All tests share one stack and one wallet. The skeleton spends the wallet, so it is the last
+// All tests share one stack and one wallet, that of the customer. The skeleton spends the wallet, so it is the last
 // file by name, which is the order in which Go runs them.
 package e2e
 
@@ -81,6 +83,10 @@ func chat(d mockupstream.Directive, extra object) object {
 }
 
 func newRequest(ctx context.Context, body object) (*http.Request, error) {
+	return newRequestWith(ctx, env.apiKey, body)
+}
+
+func newRequestWith(ctx context.Context, key string, body object) (*http.Request, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -89,13 +95,15 @@ func newRequest(ctx context.Context, body object) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Authorization", "Bearer "+env.apiKey)
+	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Content-Type", "application/json")
 	return request, nil
 }
 
-func send(body object) (reply, error) {
-	request, err := newRequest(context.Background(), body)
+func send(body object) (reply, error) { return sendWith(env.apiKey, body) }
+
+func sendWith(key string, body object) (reply, error) {
+	request, err := newRequestWith(context.Background(), key, body)
 	if err != nil {
 		return reply{}, err
 	}
@@ -146,7 +154,7 @@ type wallet struct {
 func theWallet(t *testing.T) wallet {
 	t.Helper()
 	var w wallet
-	if err := env.db.QueryRow(t.Context(), "SELECT balance_micros, reserved_micros FROM wallets").Scan(&w.Balance, &w.Reserved); err != nil {
+	if err := env.db.QueryRow(t.Context(), "SELECT balance_micros, reserved_micros FROM wallets WHERE org_id = $1", env.customer.orgID).Scan(&w.Balance, &w.Reserved); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -237,6 +245,8 @@ func settled(t *testing.T, r reply, before wallet, input, output int64) {
 func onlyDocumentedHeaders(t *testing.T, r reply) {
 	t.Helper()
 	allowed := []string{"X-Request-Id", "X-Bdrouter-Max-Output-Tokens", "Retry-After",
+		"X-Ratelimit-Limit-Requests", "X-Ratelimit-Remaining-Requests", "X-Ratelimit-Reset-Requests",
+		"X-Ratelimit-Limit-Tokens", "X-Ratelimit-Remaining-Tokens", "X-Ratelimit-Reset-Tokens",
 		"Cache-Control", "Content-Length", "Content-Type", "Date", "X-Content-Type-Options"}
 	for name, values := range r.header {
 		if !slices.Contains(allowed, name) || strings.Contains(strings.Join(values, " "), marker) {
@@ -245,7 +255,7 @@ func onlyDocumentedHeaders(t *testing.T, r reply) {
 	}
 }
 
-// The cases run in order, because they share the one seeded wallet.
+// The cases run in order, because they share the one wallet.
 func TestSkeleton(t *testing.T) {
 	var first, failedID string // a settled and a released request, for the replay
 

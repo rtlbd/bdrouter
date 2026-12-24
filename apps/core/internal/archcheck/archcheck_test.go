@@ -42,6 +42,7 @@ func TestDetectsViolations(t *testing.T) {
 		`internal/inference/inference.go:7: only internal/aigateway/bifrost may mention "sk-bf-"`,
 		`internal/inference/inference.go:8: only internal/aigateway/bifrost may mention "ExtraFields"`,
 		`internal/inference/inference.go:9: only internal/aigateway/bifrost may mention "virtual key"`,
+		`internal/management/management.go:3: only internal/admin may import internal/backoffice, whose queries cross organizations`,
 	}
 	if got := check(t, "testdata/wrong"); !slices.Equal(got, want) {
 		t.Errorf("got:\n%q\nwant:\n%q", got, want)

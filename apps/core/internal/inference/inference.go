@@ -7,26 +7,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/shopspring/decimal"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
 	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/clientip"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/settings"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
+	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
 )
 
@@ -55,43 +52,9 @@ const (
 	streamIdle = 90 * time.Second
 )
 
-// retryAfter is what 429 and 503 answers tell the client to wait, in seconds.
+// retryAfter is what 429 and 503 answers tell the client to wait, in seconds, when no limit of
+// Core knows better.
 const retryAfter = "5"
-
-// Service serves the Inference API.
-type Service struct {
-	keys     apikeys.Authenticator
-	catalog  catalog.Catalog
-	prices   pricing.Book
-	billing  *billing.Billing
-	settings *settings.Settings
-	gateway  aigateway.Completer
-	log      *slog.Logger
-	alerts   *prometheus.CounterVec
-
-	streamIdle, leaseRenewal time.Duration // set by tests
-}
-
-// New returns the service. Without a gateway (nil) it refuses every request before it
-// touches a wallet.
-func New(pool *pgxpool.Pool, pepper config.Secret, gateway aigateway.Completer, log *slog.Logger, registry prometheus.Registerer) *Service {
-	s := &Service{
-		keys:     apikeys.Authenticator{Pool: pool, Pepper: pepper},
-		catalog:  catalog.Catalog{Pool: pool},
-		prices:   pricing.Book{Pool: pool},
-		billing:  billing.New(pool),
-		settings: settings.New(pool),
-		gateway:  gateway,
-		log:      log,
-		alerts: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "bdrouter_inference_alerts_total",
-			Help: "Events of the inference path that staff must look at.",
-		}, []string{"event"}),
-		streamIdle: streamIdle, leaseRenewal: leaseRenewal,
-	}
-	registry.MustRegister(s.alerts)
-	return s
-}
 
 // Routes returns the endpoints of the Inference API.
 func (s *Service) Routes() []httpserver.Route {
@@ -100,38 +63,41 @@ func (s *Service) Routes() []httpserver.Route {
 
 func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	principal, err := s.authenticate(r)
+	access, err := s.authenticate(r)
 	if err != nil {
 		s.refuse(w, r, err)
 		return
 	}
-	funds, err := s.funds(ctx, principal)
+	slot, err := s.takeSlot(ctx, w.Header(), access)
 	if err != nil {
 		s.refuse(w, r, err)
 		return
 	}
+	// The end of this function is the end of the request, whether it was answered, refused, given up
+	// by the customer or broken by a panic.
+	defer slot.Release()
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			s.refuse(w, r, &refusal{httpserver.BodyTooLarge})
+			s.refuse(w, r, refused(httpserver.BodyTooLarge))
 			return
 		}
-		s.refuse(w, r, &refusal{*invalid("", "The request body could not be read.")})
+		s.refuse(w, r, refused(*invalid("", "The request body could not be read.")))
 		return
 	}
-	call, problem := parseChat(body)
+	call, problem := parseChat(body, s.maxMessages)
 	if problem != nil {
-		s.refuse(w, r, &refusal{*problem})
+		s.refuse(w, r, refused(*problem))
 		return
 	}
-	a, err := s.admit(ctx, w.Header(), principal, funds, call)
+	a, err := s.admit(ctx, w.Header(), access, call)
 	if err != nil {
 		s.refuse(w, r, err)
 		return
 	}
 	if call.stream {
-		s.stream(w, r, a, call.includeUsage)
+		s.stream(w, r, a, call.includeUsage, slot)
 		return
 	}
 	answer, problem := s.run(ctx, a)
@@ -139,19 +105,28 @@ func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, *problem)
 		return
 	}
+	slot.Release() // whoever has the answer can send the next request
 	httpserver.WriteJSON(w, http.StatusOK, answer)
 }
 
 // refusal is an answer to a request that Core refuses before it places a hold.
-type refusal struct{ answer httpserver.APIError }
+type refusal struct {
+	answer httpserver.APIError
+	wait   time.Duration // for a limit of Core
+}
 
 func (r *refusal) Error() string { return r.answer.Code }
+
+func refused(answer httpserver.APIError) *refusal { return &refusal{answer: answer} }
 
 // refuse answers a request that was not admitted. An error that is no refusal is a fault
 // of Core.
 func (s *Service) refuse(w http.ResponseWriter, r *http.Request, err error) {
 	var known *refusal
 	if errors.As(err, &known) {
+		if known.wait > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(ratelimit.Seconds(known.wait), 10))
+		}
 		writeError(w, r, known.answer)
 		return
 	}
@@ -162,44 +137,76 @@ func (s *Service) refuse(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, e httpserver.APIError) {
-	if e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable {
+	limited := e.Status == http.StatusTooManyRequests || e.Status == http.StatusServiceUnavailable
+	if limited && w.Header().Get("Retry-After") == "" {
 		w.Header().Set("Retry-After", retryAfter)
 	}
 	httpserver.WriteOpenAIError(w, r, e)
 }
 
-func (s *Service) authenticate(r *http.Request) (apikeys.Principal, error) {
+// authenticate returns what the key of a request may do. It asks about the address first, which
+// costs nothing, and counts a request without a valid key for it.
+func (s *Service) authenticate(r *http.Request) (apikeys.Access, error) {
+	ip := clientip.Of(r, s.trustedProxies)
 	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !strings.EqualFold(scheme, "Bearer") {
-		return apikeys.Principal{}, &refusal{errInvalidKey}
+		key = ""
 	}
-	principal, err := s.keys.Authenticate(r.Context(), key)
-	if errors.Is(err, apikeys.ErrInvalid) {
-		return apikeys.Principal{}, &refusal{errInvalidKey}
+	if d := s.preAuth.Allow(ip, key); d.Refused != "" {
+		s.limiter.AddressRefused()
+		return apikeys.Access{}, &refusal{errAddressLimited, d.RetryAfter}
 	}
-	return principal, err
+	access, err := s.keys.Check(r.Context(), key, apikeys.ScopeInference, ip)
+	switch {
+	case errors.Is(err, apikeys.ErrInvalid):
+		prefix := ""
+		if parsed, err := apikeys.Parse(key); err == nil {
+			prefix = parsed.Prefix()
+		}
+		s.preAuth.Failed(ip, key)
+		s.events.KeyFailed(r.Context(), ip, prefix)
+		return apikeys.Access{}, refused(errInvalidKey)
+	case errors.Is(err, apikeys.ErrNotPermitted):
+		return apikeys.Access{}, refused(errNotPermitted)
+	case errors.Is(err, apikeys.ErrSuspended):
+		return apikeys.Access{}, refused(errSuspended)
+	case errors.Is(err, apikeys.ErrWalletInactive):
+		return apikeys.Access{}, refused(errWalletInactive)
+	case errors.Is(err, apikeys.ErrNoBalance):
+		return apikeys.Access{}, noBalance("Insufficient balance: nothing is available.") // the entry may be cached
+	case err != nil:
+		return apikeys.Access{}, err
+	}
+	s.preAuth.Passed(key)
+	return access, nil
 }
 
-// funds returns the wallet of the caller, or refuses at once when no request can be admitted.
-// It only refuses early. The statement that places the hold decides.
-func (s *Service) funds(ctx context.Context, p apikeys.Principal) (wallet.Wallet, error) {
-	funds, err := s.billing.Wallet(ctx, p.OrgID)
-	switch {
-	case err != nil:
-		return wallet.Wallet{}, err
-	case !funds.Active: // whatever its balance
-		return wallet.Wallet{}, &refusal{errWalletInactive}
-	case funds.AvailableMicros <= 0:
-		return wallet.Wallet{}, noBalance("Insufficient balance: %s is available, and a request needs more than zero.",
-			amount(funds.AvailableMicros, funds.Currency))
+// takeSlot counts a request against the limits of its key and organization. The lease is a slot
+// of the concurrency limit, and nil exactly when there is an error.
+func (s *Service) takeSlot(ctx context.Context, header http.Header, access apikeys.Access) (*ratelimit.Lease, error) {
+	slot, d := s.limiter.Admit(ctx, access.Caller)
+	return slot, limited(header, d)
+}
+
+// limited puts a decision into the headers of the answer and returns its refusal, if it is one.
+func limited(header http.Header, d ratelimit.Decision) error {
+	d.SetHeaders(header)
+	switch d.Refused {
+	case "":
+		return nil
+	case ratelimit.ByConcurrency:
+		return &refusal{errConcurrency, d.RetryAfter}
+	case ratelimit.ByTokens:
+		return &refusal{errTokenRate, d.RetryAfter}
+	default:
+		return &refusal{errRequestRate, d.RetryAfter}
 	}
-	return funds, nil
 }
 
 func noBalance(format string, amounts ...any) error {
 	answer := errNoBalance
 	answer.Message = fmt.Sprintf(format, amounts...)
-	return &refusal{answer}
+	return refused(answer)
 }
 
 func amount(micros int64, currency string) string {
@@ -220,28 +227,31 @@ type admitted struct {
 
 // admit routes and prices a request and places its hold. It sets the header that tells the
 // customer the output cap.
-func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Principal, funds wallet.Wallet, call chatCall) (admitted, error) {
+func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.Access, call chatCall) (admitted, error) {
+	if !access.MayUse(call.model) { // before the catalog, so that the answer does not tell whether it exists
+		return admitted{}, refused(errModelNotAllowed)
+	}
 	route, err := s.catalog.ChatRoute(ctx, call.model)
 	switch {
 	case errors.Is(err, catalog.ErrNotFound):
-		return admitted{}, &refusal{errModelNotFound}
+		return admitted{}, refused(errModelNotFound)
 	case errors.Is(err, catalog.ErrNoRoute):
-		return admitted{}, &refusal{errModelNoRoute}
+		return admitted{}, refused(errModelNoRoute)
 	case err != nil:
 		return admitted{}, err
 	}
 	current, err := s.settings.Current(ctx)
 	if err != nil {
 		s.log.Error("request refused without settings", "request_id", httpserver.RequestID(ctx).String(), "error", err.Error())
-		return admitted{}, &refusal{errUnavailable}
+		return admitted{}, refused(errUnavailable)
 	}
 	limit := outputCap(call.requestedCap, route.DefaultOutputCap, route.MaxOutputTokens, current.PlatformOutputCap)
 	header.Set("X-Bdrouter-Max-Output-Tokens", strconv.FormatInt(limit, 10))
 
-	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, funds.Currency)
+	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, access.Currency)
 	if errors.Is(err, pricing.ErrUnavailable) {
 		s.alert("pricing_unavailable", httpserver.RequestID(ctx), "model", route.ModelSlug)
-		return admitted{}, &refusal{errPricing}
+		return admitted{}, refused(errPricing)
 	}
 	if err != nil {
 		return admitted{}, err
@@ -251,26 +261,30 @@ func (s *Service) admit(ctx context.Context, header http.Header, p apikeys.Princ
 		return admitted{}, err
 	}
 	if s.gateway == nil {
-		return admitted{}, &refusal{errUnavailable}
+		return admitted{}, refused(errUnavailable)
+	}
+
+	if err := limited(header, s.limiter.Tokens(ctx, access.Caller, call.estimate.Tokens()+limit)); err != nil {
+		return admitted{}, err
 	}
 
 	a := admitted{
 		id: httpserver.RequestID(ctx), routeID: route.RouteID, modelSlug: route.ModelSlug, versions: versions,
 		upstream: call.upstream, maxDuration: current.MaxRequestDuration,
 	}
-	a.upstream.AttemptID, a.upstream.RequestID, a.upstream.OrgID = ids.New(), a.id, p.OrgID
+	a.upstream.AttemptID, a.upstream.RequestID, a.upstream.OrgID = ids.New(), a.id, access.OrgID
 	a.upstream.Route, a.upstream.MaxOutputTokens = route.Gateway, limit
 	err = s.billing.Reserve(ctx, billing.Request{
-		ID: a.id, AttemptID: a.upstream.AttemptID, OrgID: p.OrgID, APIKeyID: p.KeyID,
+		ID: a.id, AttemptID: a.upstream.AttemptID, OrgID: access.OrgID, APIKeyID: access.KeyID,
 		ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
 		GatewayProfileID: route.GatewayProfileID, GatewayInstance: route.GatewayInstance,
-		Stream: call.stream, WalletID: funds.ID, Quote: quote,
+		Stream: call.stream, WalletID: access.WalletID, Quote: quote,
 		Lease:  a.maxDuration + leaseMargin,
 		Expiry: a.maxDuration + gatewayRetryBudget + evidenceGrace,
 	})
 	a.admittedAt = time.Now()
 	if errors.Is(err, wallet.ErrNotAdmitted) {
-		return admitted{}, s.notAdmitted(ctx, p.OrgID, quote.HoldMicros)
+		return admitted{}, s.notAdmitted(ctx, access.OrgID, quote.HoldMicros)
 	}
 	return a, err
 }
@@ -283,7 +297,7 @@ func (s *Service) notAdmitted(ctx context.Context, orgID uuid.UUID, holdMicros i
 		return err
 	}
 	if !funds.Active {
-		return &refusal{errWalletInactive}
+		return refused(errWalletInactive)
 	}
 	return noBalance("Insufficient balance: this request needs a hold of %s and %s is available.",
 		amount(holdMicros, funds.Currency), amount(funds.AvailableMicros, funds.Currency))

@@ -36,10 +36,6 @@ const (
 	keyLength      = secretEnd + checksumLength
 )
 
-// PepperVersion identifies the pepper in use. A second version arrives with pepper
-// rotation in Phase 3.
-const PepperVersion = 1
-
 // ErrMalformed says that a string is not an API key. It never quotes the string.
 var ErrMalformed = errors.New("malformed API key")
 

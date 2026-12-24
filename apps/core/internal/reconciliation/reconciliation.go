@@ -25,7 +25,7 @@ const (
 	readTimeout = 30 * time.Minute
 	// writeTimeout bounds one short transaction. The writes of a step that has begun do not
 	// stop when the process is asked to stop.
-	writeTimeout = 30 * time.Second
+	writeTimeout = 10 * time.Second
 	// healthTimeout bounds the question to the gateway about its records.
 	healthTimeout = 10 * time.Second
 )

@@ -17,7 +17,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
-	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
 	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
@@ -159,9 +158,10 @@ func newFixture(t *testing.T) *fixture {
 	f.billing = billing.New(f.pool)
 	f.service, f.registry = f.newService(f.pool)
 
-	principal, err1 := apikeys.Authenticator{Pool: f.pool, Pepper: pepper}.Authenticate(t.Context(), key.Reveal())
+	var keyID, orgID uuid.UUID
+	err1 := f.pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys WHERE key_prefix = $1", key.Prefix()).Scan(&keyID, &orgID)
 	route, err2 := catalog.Catalog{Pool: f.pool}.ChatRoute(t.Context(), "mock-chat-1")
-	funds, err3 := f.billing.Wallet(t.Context(), principal.OrgID)
+	funds, err3 := f.billing.Wallet(t.Context(), orgID)
 	prices, err4 := pricing.Book{Pool: f.pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency)
 	quote, err5 := prices.Quote(pricing.InputEstimate{ASCIIBytes: 1192 * 3, TextParts: 1}, 4096, 500)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
@@ -169,7 +169,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.prices = prices
 	f.request = billing.Request{
-		OrgID: principal.OrgID, APIKeyID: principal.KeyID, ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
+		OrgID: orgID, APIKeyID: keyID, ModelID: route.ModelID, ProviderModelID: route.ProviderModelID,
 		GatewayProfileID: route.GatewayProfileID, GatewayInstance: route.GatewayInstance, WalletID: funds.ID,
 		Quote: quote, Lease: time.Minute, Expiry: time.Hour,
 	}

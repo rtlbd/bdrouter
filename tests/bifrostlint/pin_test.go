@@ -73,8 +73,33 @@ func TestStopGracePeriods(t *testing.T) {
 	limit := constant("internal/platform/httpserver/surface.go", "BodyReadTimeout") + request + constant("internal/inference/inference.go", "leaseMargin") +
 		constant("internal/platform/httpserver/server.go", "lastWords") + constant("internal/platform/httpserver/server.go", "lastListener") +
 		constant("cmd/bdrouter/process.go", "jobGrace")
-	if got := grace("core"); got <= limit {
-		t.Errorf("core is killed after %s, but takes up to %s to stop", got, limit)
+	for _, service := range []string{"core", "core-edge"} {
+		if got := grace(service); got <= limit {
+			t.Errorf("%s is killed after %s, but takes up to %s to stop", service, got, limit)
+		}
+	}
+	// apiGrace of cmd/bdrouter/apis.go takes the place of the first line.
+	limit += constant("internal/platform/httpserver/surface.go", "WriteTimeout") - request - constant("internal/inference/inference.go", "leaseMargin")
+	for _, service := range []string{"core-api", "core-admin"} {
+		if got := grace(service); got <= limit {
+			t.Errorf("%s is killed after %s, but takes up to %s to stop", service, got, limit)
+		}
+	}
+}
+
+// TestJobsStopWithinTheirGrace: a call of a job that has begun goes on after the signal. One that may
+// take longer than jobGrace makes an ordinary stop of the worker an error.
+func TestJobsStopWithinTheirGrace(t *testing.T) {
+	grace := constantOfCore(t, "cmd/bdrouter/process.go", "jobGrace")
+	for file, name := range map[string]string{
+		"internal/audit/chain.go":                   "writeTimeout",
+		"internal/billing/billing.go":               "attemptTimeout",
+		"internal/reconciliation/reconciliation.go": "writeTimeout",
+		"internal/retention/retention.go":           "stopGrace",
+	} {
+		if got := constantOfCore(t, file, name); got >= grace {
+			t.Errorf("%s of %s is %s, the job has %s to stop", name, file, got, grace)
+		}
 	}
 }
 
@@ -109,20 +134,27 @@ func TestTimeoutsOfCore(t *testing.T) {
 }
 
 // TestWhoGetsTheAdministrativeCredential: it gives full control of the gateway, so only the
-// gateway itself and the process with the background jobs have it (docs/SECURITY.md section 10.4).
+// gateway itself and the processes with the background jobs have it (docs/SECURITY.md section 10.4).
+// scripts/check-dev-stack.sh compares every secret of the running containers with that list.
 func TestWhoGetsTheAdministrativeCredential(t *testing.T) {
-	services := map[string]bool{}
-	service := ""
+	blocks, users := map[string]bool{}, map[string]bool{}
+	block := ""
 	for line := range strings.Lines(string(readFile(t, "../../deploy/compose/docker-compose.dev.yml"))) {
-		if match := regexp.MustCompile(`^  ([a-z-]+):\s*$`).FindStringSubmatch(line); match != nil {
-			service = match[1]
+		if match := regexp.MustCompile(`^(?:  ([a-z-]+):|x-[a-z-]+: &([a-z-]+))\s*$`).FindStringSubmatch(line); match != nil {
+			block = match[1] + match[2]
 		}
 		if regexp.MustCompile(`^\s+(GATEWAY|BIFROST)_ADMIN_(USERNAME|PASSWORD):`).MatchString(line) {
-			services[service] = true
+			blocks[block] = true
+		}
+		if strings.Contains(line, "*worker-env") {
+			users[block] = true
 		}
 	}
-	if len(services) != 2 || !services["bifrost"] || !services["core"] {
-		t.Errorf("the services with the credential are %v", services)
+	if len(blocks) != 2 || !blocks["bifrost"] || !blocks["worker-env"] {
+		t.Errorf("the credential is in %v", blocks)
+	}
+	if len(users) != 2 || !users["core"] || !users["core-worker"] {
+		t.Errorf("the services with the settings of the jobs are %v", users)
 	}
 }
 

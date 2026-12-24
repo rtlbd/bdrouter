@@ -10,12 +10,15 @@ import (
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
+	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
 )
 
 // stream is run for a streaming request. The answer goes out while the model produces it, so
-// an error after the first event is an event itself, and no [DONE] follows.
-func (s *Service) stream(w http.ResponseWriter, r *http.Request, a admitted, includeUsage bool) {
+// an error after the first event is an event itself, and no [DONE] follows. The slot is free before the
+// last event goes out: the call to the gateway is over then, and whoever has the whole answer can
+// send the next request. When the customer has gone, the slot stays taken until the call has ended.
+func (s *Service) stream(w http.ResponseWriter, r *http.Request, a admitted, includeUsage bool, slot *ratelimit.Lease) {
 	// customer ends when the connection breaks, or when Core gives a slow reader up.
 	customer, leave := context.WithCancel(r.Context())
 	defer leave()
@@ -50,8 +53,7 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, a admitted, inc
 	if err != nil {
 		f := explain(err, closedByCore)
 		if out.started() {
-			out.send(httpserver.OpenAIErrorBody(f.answer))
-			out.close()
+			out.fail(httpserver.OpenAIErrorBody(f.answer), slot.Release)
 		}
 		stopRenewing()
 		s.fail(customer, a, f, got)
@@ -66,8 +68,7 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, a admitted, inc
 	if includeUsage && usage.known() {
 		out.send(chunks.usage(*got.usage))
 	}
-	out.finish()
-	out.close()
+	out.finish(slot.Release)
 	stopRenewing()
 	s.succeed(customer, a, usage, got)
 	out.wait()

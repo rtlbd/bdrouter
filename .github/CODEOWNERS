@@ -10,5 +10,10 @@
 /scripts/                     @zamibd
 /apps/core/migrations/        @zamibd
 /apps/core/internal/apikeys/  @zamibd
+/apps/core/internal/approvals/ @zamibd
+/apps/core/internal/audit/    @zamibd
 /apps/core/internal/billing/  @zamibd
+/apps/core/internal/identity/ @zamibd
+/apps/core/internal/platform/crypto/ @zamibd
+/apps/core/internal/staff/    @zamibd
 /apps/core/internal/wallet/   @zamibd

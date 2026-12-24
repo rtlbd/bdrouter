@@ -116,9 +116,9 @@ func TestSecondRunChangesNothing(t *testing.T) {
 // bdrouter_ro on tables with secret columns and some UPDATEs, is in the test below.
 var privileges = map[string]struct{ app, ro string }{
 	"organizations":           {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"staff_users":             {"DELETE INSERT SELECT UPDATE", ""},
-	"approval_requests":       {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"api_keys":                {"DELETE INSERT SELECT UPDATE", ""},
+	"staff_users":             {"INSERT SELECT", ""},
+	"approval_requests":       {"INSERT SELECT", "SELECT"},
+	"api_keys":                {"INSERT SELECT", ""},
 	"providers":               {"DELETE INSERT SELECT UPDATE", "SELECT"},
 	"provider_models":         {"DELETE INSERT SELECT UPDATE", "SELECT"},
 	"models":                  {"DELETE INSERT SELECT UPDATE", "SELECT"},
@@ -140,6 +140,24 @@ var privileges = map[string]struct{ app, ro string }{
 	"reconciliation_items":       {"INSERT SELECT", "SELECT"},
 	"ledger_balance_checkpoints": {"INSERT SELECT", "SELECT"},
 	"system_settings":            {"SELECT", "SELECT"},
+
+	"users":                     {"INSERT SELECT", ""},
+	"user_mfa_factors":          {"DELETE INSERT SELECT", ""},
+	"user_recovery_codes":       {"DELETE INSERT SELECT", ""},
+	"email_tokens":              {"DELETE INSERT SELECT", ""},
+	"sessions":                  {"DELETE INSERT SELECT", ""},
+	"organization_members":      {"INSERT SELECT", "SELECT"},
+	"org_notification_settings": {"INSERT SELECT", "SELECT"},
+	"org_limits":                {"INSERT SELECT", "SELECT"},
+	"staff_recovery_codes":      {"DELETE INSERT SELECT", ""},
+	"staff_sessions":            {"DELETE INSERT SELECT", ""},
+	"idempotency_keys":          {"DELETE INSERT SELECT", "SELECT"},
+
+	// INSERT is granted by column: position, time and hashes are not the writer's choice.
+	"audit_logs":         {"SELECT", "SELECT"},
+	"audit_chain":        {"", ""}, // whoever could lock its row could stop all work that is audited
+	"audit_head_exports": {"SELECT", "SELECT"},
+	"security_events":    {"SELECT", "SELECT"},
 }
 
 func TestPrivileges(t *testing.T) {
@@ -181,8 +199,11 @@ func TestPrivileges(t *testing.T) {
 		   AND has_column_privilege($1, attrelid, attnum, $2) = $3 AND NOT has_table_privilege($1, attrelid, $2)
 		   AND NOT relispartition AND attrelid::regclass::text = ANY ($4)
 		 ORDER BY 1`
-	hidden := query[string](t, owner, columns, "bdrouter_ro", "SELECT", false, []string{"api_keys", "staff_users"})
-	if got := strings.Join(hidden, " "); got != "api_keys.secret_hash staff_users.password_hash staff_users.totp_secret_encrypted" {
+	hidden := query[string](t, owner, columns, "bdrouter_ro", "SELECT", false, []string{"api_keys", "staff_users", "users",
+		"user_mfa_factors", "user_recovery_codes", "email_tokens", "sessions", "staff_recovery_codes", "staff_sessions"})
+	if got := strings.Join(hidden, " "); got != "api_keys.secret_hash email_tokens.token_hash sessions.token_hash "+
+		"staff_recovery_codes.code_hash staff_sessions.token_hash staff_users.password_hash staff_users.totp_secret_encrypted "+
+		"user_mfa_factors.secret_encrypted user_recovery_codes.code_hash users.password_hash" {
 		t.Errorf("columns hidden from bdrouter_ro: %s", got)
 	}
 	versions := []string{"provider_price_versions", "model_price_versions", "fx_rates"}
@@ -201,11 +222,44 @@ func TestPrivileges(t *testing.T) {
 		"reconciliation_items":       "",
 		"ledger_balance_checkpoints": "",
 		"system_settings":            "",
+
+		"users":                     "display_name email_verified_at last_login_at password_hash status updated_at",
+		"user_mfa_factors":          "confirmed_at failed_codes last_used_step secret_encrypted",
+		"user_recovery_codes":       "used_at",
+		"email_tokens":              "used_at",
+		"sessions":                  "last_seen_at mfa_verified_at revoked_at token_hash",
+		"organization_members":      "",
+		"org_notification_settings": "billing_emails low_balance_enabled",
+		"org_limits":                "max_concurrent_requests rpm_limit tpm_limit updated_at updated_by",
+		"api_keys": "allowed_ips allowed_models expires_at last_used_at name pepper_version revoked_at rpm_limit scopes " +
+			"secret_hash status tpm_limit",
+		"staff_users":          "access_changed_at access_changed_by failed_codes last_login_at last_used_step password_hash role status totp_confirmed_at totp_secret_encrypted updated_at",
+		"staff_recovery_codes": "used_at",
+		"staff_sessions":       "last_seen_at mfa_verified_at revoked_at token_hash",
+		"approval_requests":    "decided_at decided_by single_operator status",
+		"idempotency_keys":     "locked_until resource_id resource_type response_body response_status state",
+		"audit_logs":           "",
+		"audit_head_exports":   "",
+		"security_events":      "",
 	} {
 		updatable := query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, []string{table})
 		if got := strings.ReplaceAll(strings.Join(updatable, " "), table+".", ""); got != want {
 			t.Errorf("columns of %s that bdrouter_app may update: %s", table, got)
 		}
+	}
+	for table, want := range map[string]string{ // what the database fills in, whatever a writer would like
+		"audit_logs":         "created_at prev_hash row_hash seq",
+		"audit_head_exports": "exported_at",
+		"security_events":    "created_at",
+	} {
+		refused := query[string](t, owner, columns, "bdrouter_app", "INSERT", false, []string{table})
+		if got := strings.ReplaceAll(strings.Join(refused, " "), table+".", ""); got != want {
+			t.Errorf("columns of %s that bdrouter_app may not insert: %s", table, got)
+		}
+	}
+	const callable = "SELECT has_function_privilege($1, 'delete_expired_security_events()', 'EXECUTE')"
+	if !query[bool](t, owner, callable, "bdrouter_app")[0] || query[bool](t, owner, callable, "bdrouter_ro")[0] {
+		t.Error("delete_expired_security_events is for bdrouter_app only")
 	}
 }
 
@@ -260,6 +314,34 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 		"UPDATE wallets SET created_at = now()",
 		"UPDATE wallets SET balance_micros = 0, org_id = org_id", // one allowed column does not help
 		"DELETE FROM migration.history",
+		"DELETE FROM users",
+		"UPDATE users SET email = 'other@example.invalid'",
+		"DELETE FROM api_keys",
+		"UPDATE api_keys SET org_id = org_id",
+		"UPDATE api_keys SET created_by = created_by",
+		"UPDATE api_keys SET key_prefix = 'aaaaaaaaaaaa'",
+		"UPDATE sessions SET user_id = user_id",
+		"UPDATE organization_members SET user_id = user_id",
+		"UPDATE org_notification_settings SET low_balance_last_sent_at = NULL",
+		"DELETE FROM staff_users",
+		"UPDATE staff_users SET email = 'other@example.invalid'",
+		"UPDATE staff_users SET created_by = NULL",
+		"UPDATE staff_sessions SET staff_user_id = staff_user_id",
+		"DELETE FROM approval_requests",
+		"UPDATE approval_requests SET payload = '{}'",
+		"UPDATE approval_requests SET requested_by = requested_by",
+		"UPDATE idempotency_keys SET request_hash = ''",
+		"UPDATE audit_logs SET action = 'changed'",
+		"DELETE FROM audit_logs",
+		"TRUNCATE audit_logs",
+		"INSERT INTO audit_logs (id, seq, actor_type, action, target_type) VALUES (gen_random_uuid(), 9, 'system', 'a', 'b')",
+		"ALTER TABLE audit_logs DISABLE TRIGGER chain",
+		"SELECT FROM audit_chain FOR UPDATE",
+		"UPDATE audit_chain SET seq = 0",
+		"UPDATE audit_head_exports SET seq = 1",
+		"DELETE FROM audit_head_exports",
+		"UPDATE security_events SET kind = 'staff_login'",
+		"DELETE FROM security_events",
 	} {
 		expect(t, app, noPrivilege, "", statement)
 	}
@@ -274,6 +356,12 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 		"UPDATE ledger_entries SET amount_micros = 1",
 		"DELETE FROM ledger_entries",
 		"TRUNCATE ledger_entries, ledger_balance_checkpoints",
+		"UPDATE audit_logs SET action = 'changed'",
+		"DELETE FROM audit_logs",
+		"TRUNCATE audit_logs, audit_head_exports",
+		"UPDATE audit_head_exports SET seq = 1",
+		"DELETE FROM audit_head_exports",
+		"TRUNCATE audit_head_exports",
 	} {
 		expect(t, owner, restrictViolation, "append-only", statement)
 	}
@@ -473,13 +561,13 @@ func TestLedgerPostingsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 		expect(t, app, "", "", append([]string{request}, posting(posted, id)...)...)
 	}
 
-	// The check runs at commit, so the decision and the posting may come in either order,
-	// and a decision that the same transaction withdraws does not count.
+	// The check runs at commit, so the decision and the posting may come in either order. A
+	// decision cannot be withdrawn, not even by the transaction that made it.
 	request, id := approvalRequest("refund", "pending")
 	expect(t, app, "", "", append(append([]string{request}, posting("refund", id)...),
 		"UPDATE approval_requests SET status = 'approved' WHERE id = "+id)...)
 	request, id = approvalRequest("refund", "approved")
-	expect(t, app, checkViolation, message, append(append([]string{request}, posting("refund", id)...),
+	expect(t, app, restrictViolation, "is approved", append(append([]string{request}, posting("refund", id)...),
 		"UPDATE approval_requests SET status = 'cancelled' WHERE id = "+id)...)
 
 	// Postings of the system and customer top-up claims carry no request.
@@ -607,8 +695,6 @@ func TestConstraints(t *testing.T) {
 
 		{checkViolation, "approval_requests_maker_checker_check", "UPDATE approval_requests SET single_operator = false"},
 		{checkViolation, "approval_requests_decision_check", "UPDATE approval_requests SET decided_at = NULL"},
-		{checkViolation, "approval_requests_amount_currency_check",
-			"UPDATE approval_requests SET currency = NULL WHERE amount_micros IS NOT NULL"},
 		{notNullViolation, "secret_hash", "UPDATE api_keys SET secret_hash = NULL"},
 		{checkViolation, "api_keys_scopes_check", "UPDATE api_keys SET scopes = '{admin}'"},
 		{checkViolation, "api_keys_revoked_check", "UPDATE api_keys SET status = 'revoked'"},
@@ -624,6 +710,8 @@ func TestConstraints(t *testing.T) {
 	} {
 		expect(t, app, c.code, c.constraint, c.statement)
 	}
+	expect(t, owner, checkViolation, "approval_requests_amount_currency_check",
+		"UPDATE approval_requests SET currency = NULL WHERE amount_micros IS NOT NULL")
 	// The application role may not change the amount at all.
 	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = 11")
 	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = -1")

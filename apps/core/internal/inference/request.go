@@ -13,15 +13,20 @@ import (
 )
 
 const (
-	maxStops       = 4
+	maxStops       = 4   // the limit of messages and parts is configuration
 	maxParamLength = 200 // of a field name that an error repeats
+
+	// maxNames bounds one object of the body, metadata and what is in it included: a working default.
+	// The gateway states no limit for metadata, and the API of OpenAI allows 16 names there. No other
+	// object that this API knows has as many as 64.
+	maxNames = 64
 )
 
 // chatBody is the allow-list of the request body: a member that is not here is refused.
 // Nothing else of the customer's JSON reaches the gateway (ADR-13).
 type chatBody struct {
-	Model    *string       `json:"model"`
-	Messages []chatMessage `json:"messages"`
+	Model    *string     `json:"model"`
+	Messages messageList `json:"messages"`
 
 	MaxTokens           *int64 `json:"max_tokens"`
 	MaxCompletionTokens *int64 `json:"max_completion_tokens"`
@@ -50,40 +55,101 @@ type chatMessage struct {
 	Content textContent `json:"content"`
 }
 
+type messageList []chatMessage
+
 // textContent is a string or a list of text parts.
 type textContent []string
 
-func (c *textContent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
-	if d.PeekKind() != '[' {
-		return decodeString(d, (*[]string)(c))
-	}
-	var parts []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
-	}
-	if err := json.UnmarshalDecode(d, &parts); err != nil {
-		return err
-	}
-	*c = make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part.Type != "text" || part.Text == nil {
-			return errPart
-		}
-		*c = append(*c, *part.Text)
-	}
-	return nil
+type textPart struct {
+	Type string  `json:"type"`
+	Text *string `json:"text"`
 }
-
-var errPart = errors.New("not a text part")
 
 // stopList is a string or a list of strings.
 type stopList []string
 
-func (l *stopList) UnmarshalJSONFrom(d *jsontext.Decoder) error {
-	if d.PeekKind() == '[' {
-		return json.UnmarshalDecode(d, (*[]string)(l))
+var (
+	errPart     = errors.New("not a text part")
+	errMessages = errors.New("too many messages")
+	errParts    = errors.New("too many content parts")
+	errStops    = errors.New("too many stop sequences")
+)
+
+// bounded returns the decoders of the lists. They count while they read and stop at the first
+// element too many: a body of an allowed size has room for millions, each of which takes a
+// multiple of its size in memory. The content parts of all messages count together, so the
+// decoders are for one body only.
+func bounded(maxMessages int64) *json.Unmarshalers {
+	parts := int64(0)
+	return json.JoinUnmarshalers(
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *messageList) error {
+			if d.PeekKind() != '[' {
+				return json.UnmarshalDecode(d, (*[]chatMessage)(list))
+			}
+			return decodeList(d, func() error {
+				if int64(len(*list)) == maxMessages {
+					return errMessages
+				}
+				var m chatMessage
+				err := json.UnmarshalDecode(d, &m)
+				*list = append(*list, m)
+				return err
+			})
+		}),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *textContent) error {
+			if d.PeekKind() != '[' {
+				return decodeString(d, (*[]string)(list))
+			}
+			strange := false
+			err := decodeList(d, func() error {
+				if parts++; parts > maxMessages {
+					return errParts
+				}
+				var part textPart
+				if err := json.UnmarshalDecode(d, &part); err != nil {
+					return err
+				}
+				if part.Type != "text" || part.Text == nil {
+					strange = true
+				} else {
+					*list = append(*list, *part.Text)
+				}
+				return nil
+			})
+			if err == nil && strange {
+				return errPart // after the list, so that the error names the field and not its end
+			}
+			return err
+		}),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *stopList) error {
+			if d.PeekKind() != '[' {
+				return decodeString(d, (*[]string)(list))
+			}
+			return decodeList(d, func() error {
+				if len(*list) == maxStops {
+					return errStops
+				}
+				var stop string
+				err := json.UnmarshalDecode(d, &stop)
+				*list = append(*list, stop)
+				return err
+			})
+		}),
+	)
+}
+
+// decodeList calls element at each element of a list.
+func decodeList(d *jsontext.Decoder, element func() error) error {
+	if _, err := d.ReadToken(); err != nil {
+		return err
 	}
-	return decodeString(d, (*[]string)(l))
+	for d.PeekKind() != ']' { // at a fault of the text, element finds it
+		if err := element(); err != nil {
+			return err
+		}
+	}
+	_, err := d.ReadToken()
+	return err
 }
 
 // decodeString reads a string or null.
@@ -106,13 +172,17 @@ type chatCall struct {
 	includeUsage bool // the customer wants the usage as the last event of the stream
 }
 
-// parseChat reads a request body. Its errors name fields and never quote values.
-func parseChat(body []byte) (chatCall, *httpserver.APIError) {
+// parseChat reads a request body with at most so many messages, and so many content parts in all
+// of them. Its errors name fields and never quote values.
+func parseChat(body []byte, maxMessages int64) (chatCall, *httpserver.APIError) {
+	if crowded(body) { // before the decoder, which has to remember the names of an object
+		return chatCall{}, invalid("", fmt.Sprintf("An object of the request body has more than %d names.", maxNames))
+	}
 	var b chatBody
 	// Unlike the older decoder, this one refuses duplicate names, names in another case,
 	// invalid UTF-8 and trailing data by itself.
-	if err := json.Unmarshal(body, &b, json.RejectUnknownMembers(true)); err != nil {
-		return chatCall{}, decodeError(err)
+	if err := json.Unmarshal(body, &b, json.RejectUnknownMembers(true), json.WithUnmarshalers(bounded(maxMessages))); err != nil {
+		return chatCall{}, decodeError(err, maxMessages)
 	}
 
 	streaming := b.Stream != nil && *b.Stream
@@ -125,8 +195,6 @@ func parseChat(body []byte) (chatCall, *httpserver.APIError) {
 		return chatCall{}, invalid("model", "The field model is required.")
 	case len(b.Messages) == 0:
 		return chatCall{}, invalid("messages", "The field messages needs at least one message.")
-	case len(b.Stop) > maxStops:
-		return chatCall{}, invalid("stop", fmt.Sprintf("At most %d stop sequences are allowed.", maxStops))
 	}
 	for _, stop := range b.Stop {
 		if stop == "" {
@@ -190,12 +258,56 @@ func parseChat(body []byte) (chatCall, *httpserver.APIError) {
 	return call, nil
 }
 
+// crowded reports whether an object has too many names. The decoder keeps every name of an object to
+// refuse a second one, in whatever field the object is, so a body of an allowed size could take a
+// hundred times the memory of an ordinary one. This pass keeps one number for each open object or
+// list. It is exact up to the first fault of the text, where the decoder stops as well.
+func crowded(text []byte) bool {
+	const deepest = 10_000 // the decoder refuses more
+	var names []uint8
+	for i := 0; i < len(text); i++ {
+		last := len(names) - 1
+		switch text[i] {
+		case '"':
+			for i++; i < len(text) && text[i] != '"'; i++ {
+				if text[i] == '\\' {
+					i++
+				}
+			}
+		case '{', '[':
+			if len(names) == deepest {
+				return false
+			}
+			names = append(names, 0)
+		case '}', ']':
+			if last < 0 {
+				return false
+			}
+			names = names[:last]
+		case ':': // outside a string it follows a name
+			if last < 0 {
+				return false
+			}
+			if names[last]++; names[last] > maxNames {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // decodeError turns an error of the decoder into an answer. Only the position is used: the
 // text of the error can quote the body.
-func decodeError(err error) *httpserver.APIError {
+func decodeError(err error, maxMessages int64) *httpserver.APIError {
 	var semantic *json.SemanticError
 	var syntactic *jsontext.SyntacticError
 	switch {
+	case errors.Is(err, errMessages):
+		return invalid("messages", fmt.Sprintf("At most %d messages are allowed.", maxMessages))
+	case errors.Is(err, errParts):
+		return invalid("messages", fmt.Sprintf("At most %d content parts are allowed in all messages together.", maxMessages))
+	case errors.Is(err, errStops):
+		return invalid("stop", fmt.Sprintf("At most %d stop sequences are allowed.", maxStops))
 	case errors.Is(err, json.ErrUnknownName) && errors.As(err, &semantic):
 		return unsupported(fieldPath(semantic.JSONPointer), "The request has a field that is not supported.")
 	case errors.Is(err, jsontext.ErrDuplicateName) && errors.As(err, &syntactic):

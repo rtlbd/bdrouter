@@ -17,7 +17,15 @@ var (
 	errPricing        = httpserver.APIError{Status: http.StatusServiceUnavailable, Code: "pricing_unavailable", Message: "This model cannot be priced at the moment."}
 	errWalletInactive = httpserver.APIError{Status: http.StatusForbidden, Code: "wallet_inactive", Message: "The wallet of this organization is not active."}
 	errNoBalance      = httpserver.APIError{Status: http.StatusPaymentRequired, Code: "insufficient_balance"} // Message states the amounts
-	errInternal       = httpserver.APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "The request failed because of an internal error."}
+	// Before the key is known, and for what a key, its organization or its address may not do.
+	errNotPermitted    = httpserver.APIError{Status: http.StatusForbidden, Code: "permission_denied", Message: "This API key may not be used for this operation or from this address."}
+	errSuspended       = httpserver.APIError{Status: http.StatusForbidden, Code: "account_suspended", Message: "This organization is suspended or closed."}
+	errModelNotAllowed = httpserver.APIError{Status: http.StatusForbidden, Code: "model_not_allowed", Message: "This API key may not use this model.", Param: "model"}
+	errAddressLimited  = httpserver.APIError{Status: http.StatusTooManyRequests, Code: "rate_limit_exceeded", Message: "Too many requests without a valid API key came from this address. Try again later."}
+	errRequestRate     = httpserver.APIError{Status: http.StatusTooManyRequests, Code: "rate_limit_exceeded", Message: "The requests of this minute are used up. Try again later."}
+	errTokenRate       = httpserver.APIError{Status: http.StatusTooManyRequests, Code: "rate_limit_exceeded", Message: "This request needs more tokens than are left in this minute. Try again later, or with a smaller max_tokens."}
+	errConcurrency     = httpserver.APIError{Status: http.StatusTooManyRequests, Code: "concurrency_limit_exceeded", Message: "Too many requests of this organization are running at the same time."}
+	errInternal        = httpserver.APIError{Status: http.StatusInternalServerError, Code: "internal_error", Message: "The request failed because of an internal error."}
 
 	errInvalidUpstream = httpserver.APIError{Status: http.StatusBadRequest, Code: "invalid_request", Message: "The model rejected the request as invalid."}
 	errContextLength   = httpserver.APIError{Status: http.StatusBadRequest, Code: "context_length_exceeded", Message: "The input is too long for this model.", Param: "messages"}

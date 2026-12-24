@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -25,6 +26,7 @@ func OpenPool(ctx context.Context, url config.Secret) (*pgxpool.Pool, error) {
 		return nil, errInvalidURL
 	}
 	prepare(c.ConnConfig)
+	c.AfterConnect = func(_ context.Context, conn *pgx.Conn) error { inUTC(conn); return nil }
 	return pgxpool.NewWithConfig(ctx, c)
 }
 
@@ -35,7 +37,18 @@ func Connect(ctx context.Context, url config.Secret) (*pgx.Conn, error) {
 		return nil, errInvalidURL
 	}
 	prepare(c)
-	return pgx.ConnectConfig(ctx, c)
+	conn, err := pgx.ConnectConfig(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	inUTC(conn)
+	return conn, nil
+}
+
+// inUTC makes every time that is read one of UTC, as the APIs show it. Without it a time has the
+// zone of the machine that Core runs on.
+func inUTC(conn *pgx.Conn) {
+	conn.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
 }
 
 func prepare(c *pgx.ConnConfig) {

@@ -13,10 +13,9 @@ import (
 
 // Exit codes.
 const (
-	exitOK           = 0
-	exitFailure      = 1
-	exitUsage        = 2
-	exitNotAvailable = 3
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
 )
 
 const usage = `Usage: bdrouter <command>
@@ -24,21 +23,15 @@ const usage = `Usage: bdrouter <command>
 Commands:
   serve        run every listener and every background job in one process (development)
   edge         public inference ingress
-  worker       background jobs: deferred settlement, expiry of holds, reconciliation
+  api          customer management API
+  admin        staff admin API
+  worker       background jobs: deferred settlement, expiry of holds, reconciliation, audit chain, clean-up
+  staff        operator command line for staff accounts; see bdrouter staff help
   migrate      apply the database migrations, then exit
   healthcheck  ask the local process whether it is ready (for container health checks)
 
-Not available yet:
-  api          customer management API (Phase 3)
-  admin        staff admin API (Phase 3)
-  staff        operator command line (Phase 3)
-
 Settings come from environment variables; see .env.example.
 `
-
-// plannedPhase names the roadmap phase that delivers a command which only exists as an
-// entry point today.
-var plannedPhase = map[string]int{"api": 3, "admin": 3, "staff": 3}
 
 // environment is what a command receives from the operating system.
 type environment struct {
@@ -61,11 +54,7 @@ func run(ctx context.Context, args []string, env environment) int {
 		return exitUsage
 	}
 	command := args[0]
-	if phase, planned := plannedPhase[command]; planned {
-		_, _ = fmt.Fprintf(env.stderr, "bdrouter %s: not available until Phase %d\n", command, phase)
-		return exitNotAvailable
-	}
-	if len(args) > 1 {
+	if len(args) > 1 && command != "staff" {
 		_, _ = fmt.Fprintf(env.stderr, "bdrouter %s: takes no arguments\n", command)
 		return exitUsage
 	}
@@ -75,8 +64,14 @@ func run(ctx context.Context, args []string, env environment) int {
 		err = serve(ctx, env)
 	case "edge":
 		err = edge(ctx, env)
+	case "api":
+		err = runAPI(ctx, env)
+	case "admin":
+		err = runAdmin(ctx, env)
 	case "worker":
 		err = worker(ctx, env)
+	case "staff":
+		err = staffCommand(ctx, env, args[1:])
 	case "migrate":
 		err = runMigrations(ctx, env)
 	case "healthcheck":

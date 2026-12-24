@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -29,6 +30,10 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/logging"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
+	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
+	"github.com/rtlbd/bdrouter/apps/core/internal/securityevents"
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
 
@@ -48,6 +53,7 @@ type environment struct {
 	pool    *pgxpool.Pool // as bdrouter_app
 	owner   *pgx.Conn     // as bdrouter_owner, for faults that the application cannot cause
 	log     *syncBuffer
+	metrics *prometheus.Registry
 
 	mu    sync.Mutex
 	reply chatFunc
@@ -55,7 +61,17 @@ type environment struct {
 	calls atomic.Int64
 }
 
+// unlimited are limits that no test of another subject meets, also when they are halved.
+var unlimited = config.Limits{
+	OrgRequestsPerMinute: 1e6, OrgTokensPerMinute: 1e12, OrgConcurrentRequests: 1e6, IPFailuresPerMinute: 1e6, MessagesPerRequest: manyMessages,
+}
+
 func newEnvironment(t *testing.T) *environment {
+	t.Helper()
+	return newLimitedEnvironment(t, valkeytest.Open(t), unlimited)
+}
+
+func newLimitedEnvironment(t *testing.T, client valkey.Client, limits config.Limits) *environment {
 	t.Helper()
 	roles := migrationstest.New(t)
 	pepper := config.NewSecret(strings.Repeat("dev-only-pepper-", 4))
@@ -72,22 +88,32 @@ func newEnvironment(t *testing.T) *environment {
 		t: t, key: key.Reveal(), pool: pool, owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
 	}
 	log := logging.New(e.log, slog.LevelDebug)
-	e.service = New(pool, pepper, fakeGateway{
-		func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
-			e.calls.Add(1)
-			e.mu.Lock()
-			reply := e.reply
-			e.mu.Unlock()
-			return reply(ctx, r)
-		},
-		func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatStream, error) {
-			e.calls.Add(1)
-			e.mu.Lock()
-			play := e.play
-			e.mu.Unlock()
-			return play(ctx, r)
-		},
-	}, log, prometheus.NewRegistry())
+	registry := prometheus.NewRegistry()
+	e.metrics = registry
+	e.service, err = NewService(Deps{
+		Pool: pool, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Log: log, Registry: registry,
+		Keys: apikeys.NewGate(pool, client, config.Keys{Current: pepper, Version: 1},
+			config.NewSecret(strings.Repeat("dev-only-cache-key-", 3)), log, registry),
+		PreAuth: ratelimit.NewPreAuth(limits.IPFailuresPerMinute), Limiter: ratelimit.NewLimiter(client, limits, log, registry),
+		Events: securityevents.NewRecorder(pool, log, registry), MessagesPerRequest: limits.MessagesPerRequest, Gateway: fakeGateway{
+			func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatResponse, error) {
+				e.calls.Add(1)
+				e.mu.Lock()
+				reply := e.reply
+				e.mu.Unlock()
+				return reply(ctx, r)
+			},
+			func(ctx context.Context, r aigateway.ChatRequest) (aigateway.ChatStream, error) {
+				e.calls.Add(1)
+				e.mu.Lock()
+				play := e.play
+				e.mu.Unlock()
+				return play(ctx, r)
+			},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.server = httptest.NewServer(httpserver.Surface{
 		Name: "inference", Routes: e.service.Routes(), WriteError: httpserver.WriteOpenAIError,
 		MaxBodyBytes: 10_000, Log: log, Metrics: httpserver.NewMetrics(prometheus.NewRegistry()),
@@ -96,6 +122,23 @@ func newEnvironment(t *testing.T) *environment {
 	e.replies(answer(1000, 500), nil)
 	e.streams(spoken("Dhaka", 1000, 500)...)
 	return e
+}
+
+// metric adds up the values of a metric.
+func (e *environment) metric(name string) (total float64) {
+	e.t.Helper()
+	families, err := e.metrics.Gather()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == name {
+			for _, m := range family.GetMetric() {
+				total += m.GetCounter().GetValue() + m.GetGauge().GetValue()
+			}
+		}
+	}
+	return total
 }
 
 func (e *environment) replies(r aigateway.ChatResponse, err error) {
@@ -128,12 +171,20 @@ const validBody = `{"model":"mock-chat-1","messages":[{"role":"user","content":"
 func (e *environment) post(body string) reply { return e.postAs("Bearer "+e.key, body) }
 
 func (e *environment) postAs(authorization, body string) reply {
+	return e.postFrom("", authorization, body)
+}
+
+// postFrom sends a request through a trusted proxy that saw the address.
+func (e *environment) postFrom(address, authorization, body string) reply {
 	e.t.Helper()
 	r, err := http.NewRequestWithContext(e.t.Context(), http.MethodPost, e.server.URL+"/v1/chat/completions", strings.NewReader(body))
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	r.Header.Set("Authorization", authorization)
+	if address != "" {
+		r.Header.Set("X-Forwarded-For", address)
+	}
 	response, err := e.server.Client().Do(r)
 	if err != nil {
 		e.t.Fatal(err)
@@ -304,12 +355,12 @@ func TestRefusedRequestsLeaveNoTrace(t *testing.T) {
 		},
 		"balance negative": {
 			"UPDATE wallets SET balance_micros = -1, non_refundable_micros = 0", validBody, 402, "insufficient_balance",
-			"-0.000001 BDT is available", noCap,
+			"nothing is available", noCap,
 		},
 		// Refused before the body is looked at, like a wrong key.
 		"nothing available": {
 			"UPDATE wallets SET balance_micros = 0, non_refundable_micros = 0", "{}", 402, "insufficient_balance",
-			"0.000000 BDT is available", noCap,
+			"nothing is available", noCap,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -559,15 +610,11 @@ func TestOutputAboveTheCap(t *testing.T) {
 // The statement that places the hold decides on its own, whatever was seen before it.
 func TestAdmissionDoesNotTrustTheEarlyLook(t *testing.T) {
 	e := newEnvironment(t)
-	principal := apikeys.Principal{}
-	if err := e.pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys").Scan(&principal.KeyID, &principal.OrgID); err != nil {
-		t.Fatal(err)
-	}
-	funds, err := e.service.funds(t.Context(), principal)
+	access, err := e.service.keys.Check(t.Context(), e.key, apikeys.ScopeInference, netip.Addr{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, problem := parseChat([]byte(validBody))
+	call, problem := parseChat([]byte(validBody), manyMessages)
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -576,7 +623,7 @@ func TestAdmissionDoesNotTrustTheEarlyLook(t *testing.T) {
 		"UPDATE wallets SET status = 'active', balance_micros = 100, non_refundable_micros = 0": 402,
 	} {
 		e.exec(change)
-		_, err := e.service.admit(t.Context(), http.Header{}, principal, funds, call)
+		_, err := e.service.admit(t.Context(), http.Header{}, access, call)
 		var refused *refusal
 		if !errors.As(err, &refused) || refused.answer.Status != status {
 			t.Errorf("%s: got %v, want %d", change, err, status)

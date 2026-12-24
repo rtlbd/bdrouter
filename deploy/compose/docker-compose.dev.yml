@@ -4,6 +4,7 @@
 #   make dev-down    stop and keep the data
 #   make dev-reset   stop and delete the data
 #   make seed        create a development organization and print its API key
+#   make staff ARGS='create -email you@example.invalid -role owner'
 #
 # Without make, from the repository root:
 #   docker compose --env-file .env -f deploy/compose/docker-compose.dev.yml up --build --wait
@@ -24,6 +25,95 @@ x-hardened: &hardened
 x-core-build: &core-build
   context: ../../apps/core
   dockerfile: ../../deploy/docker/core.Dockerfile
+
+# --- Settings of Core -----------------------------------------------------------
+# One block for each process, with the secrets that docs/SECURITY.md section 10.3 gives it.
+# `core` has all of them, and each service of the profile "split" has its own. Every process
+# refuses to start with a secret of another one. An empty value selects the default of the binary.
+
+x-core-env: &core-env
+  # Accepts the placeholders of .env.example as secrets. Never set it anywhere else.
+  BDROUTER_ENVIRONMENT: development
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: ${DATABASE_URL:?}
+
+x-listener-env: &listener-env
+  MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
+  TRUSTED_PROXIES: ${TRUSTED_PROXIES:-none}
+
+x-pepper-env: &pepper-env
+  API_KEY_PEPPER: ${API_KEY_PEPPER:?}
+  API_KEY_PEPPER_VERSION: ${API_KEY_PEPPER_VERSION:-}
+  API_KEY_PEPPER_PREVIOUS: ${API_KEY_PEPPER_PREVIOUS:-}
+
+x-edge-env: &edge-env
+  AUTH_CACHE_MAC_KEY: ${AUTH_CACHE_MAC_KEY:?}
+  GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
+  GATEWAY_PROFILE_KEY_MANAGED_DEFAULT: ${GATEWAY_PROFILE_KEY_MANAGED_DEFAULT:?}
+  GATEWAY_CANARY_PROVIDER: ${GATEWAY_CANARY_PROVIDER:?}
+  DEFAULT_ORG_REQUESTS_PER_MINUTE: ${DEFAULT_ORG_REQUESTS_PER_MINUTE:-}
+  DEFAULT_ORG_TOKENS_PER_MINUTE: ${DEFAULT_ORG_TOKENS_PER_MINUTE:-}
+  DEFAULT_ORG_CONCURRENT_REQUESTS: ${DEFAULT_ORG_CONCURRENT_REQUESTS:-}
+  IP_AUTH_FAILURES_PER_MINUTE: ${IP_AUTH_FAILURES_PER_MINUTE:-}
+  MAX_MESSAGES_PER_REQUEST: ${MAX_MESSAGES_PER_REQUEST:-}
+
+x-api-env: &api-env
+  CUSTOMER_SESSION_KEY: ${CUSTOMER_SESSION_KEY:?}
+  CUSTOMER_CSRF_KEY: ${CUSTOMER_CSRF_KEY:?}
+  CUSTOMER_TOTP_KEY: ${CUSTOMER_TOTP_KEY:?}
+  CUSTOMER_TOTP_KEY_VERSION: ${CUSTOMER_TOTP_KEY_VERSION:-}
+  CUSTOMER_TOTP_KEY_PREVIOUS: ${CUSTOMER_TOTP_KEY_PREVIOUS:-}
+  CUSTOMER_SESSION_IDLE_TIMEOUT: ${CUSTOMER_SESSION_IDLE_TIMEOUT:-}
+  CUSTOMER_SESSION_LIFETIME: ${CUSTOMER_SESSION_LIFETIME:-}
+  MAX_ACTIVE_API_KEYS_PER_ORG: ${MAX_ACTIVE_API_KEYS_PER_ORG:-}
+  CONSOLE_BASE_URL: ${CONSOLE_BASE_URL:?}
+  # The mail catcher below. There is no email provider (OD-12).
+  MAIL_SMTP_ADDR: ${MAIL_SMTP_ADDR:?}
+  MAIL_FROM: ${MAIL_FROM:?}
+
+x-admin-env: &admin-env
+  STAFF_SESSION_KEY: ${STAFF_SESSION_KEY:?}
+  STAFF_CSRF_KEY: ${STAFF_CSRF_KEY:?}
+  STAFF_TOTP_KEY: ${STAFF_TOTP_KEY:?}
+  STAFF_TOTP_KEY_VERSION: ${STAFF_TOTP_KEY_VERSION:-}
+  STAFF_TOTP_KEY_PREVIOUS: ${STAFF_TOTP_KEY_PREVIOUS:-}
+  STAFF_SESSION_IDLE_TIMEOUT: ${STAFF_SESSION_IDLE_TIMEOUT:-}
+  STAFF_SESSION_LIFETIME: ${STAFF_SESSION_LIFETIME:-}
+  ADMIN_BASE_URL: ${ADMIN_BASE_URL:?}
+
+x-worker-env: &worker-env
+  GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
+  # Full control of the gateway. Only the background jobs use it, to read its records.
+  GATEWAY_ADMIN_USERNAME: ${GATEWAY_ADMIN_USERNAME:?}
+  GATEWAY_ADMIN_PASSWORD: ${GATEWAY_ADMIN_PASSWORD:?}
+  # In the volume audit-heads, apart from the database that it is a witness of. A development
+  # location: where the real copy goes is not decided (OD-11).
+  AUDIT_HEAD_FILE: /var/lib/bdrouter/audit/heads.jsonl
+  SETTLEMENT_INTERVAL: ${SETTLEMENT_INTERVAL:-}
+  SWEEPER_INTERVAL: ${SWEEPER_INTERVAL:-}
+  OUTBOX_INTERVAL: ${OUTBOX_INTERVAL:-}
+  RECONCILIATION_INTERVAL: ${RECONCILIATION_INTERVAL:-}
+  AUDIT_EXPORT_INTERVAL: ${AUDIT_EXPORT_INTERVAL:-}
+  AUDIT_VERIFY_INTERVAL: ${AUDIT_VERIFY_INTERVAL:-}
+  CLEAN_UP_INTERVAL: ${CLEAN_UP_INTERVAL:-}
+
+x-core-healthcheck: &core-healthcheck
+  test: ["CMD", "/usr/local/bin/bdrouter", "healthcheck"]
+  interval: 10s
+  timeout: 6s
+  retries: 5
+  start_period: 60s
+  start_interval: 1s
+
+# A process of Core apart from the others, as it runs from staging on. `make dev-check` starts
+# these to test that each works with its own secrets, networks and Valkey user. They use the image
+# that is built for `core` and publish no port.
+x-split: &split
+  profiles: [split]
+  image: ${COMPOSE_PROJECT_NAME:-bdrouter-dev}-core
+  pull_policy: never
+  healthcheck: *core-healthcheck
+  <<: *hardened
 
 services:
   # --- Data stores --------------------------------------------------------------
@@ -71,14 +161,25 @@ services:
 
   valkey:
     image: valkey/valkey:8-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+    # Makes the access-control users of valkey/users.acl, one for each process of Core.
+    entrypoint: ["/etc/valkey/start.sh"]
     # The eviction policy is ADR-18. It has no effect without a memory limit.
-    command: ["valkey-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    command: ["--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+    environment:
+      VALKEY_EDGE_PASSWORD: ${VALKEY_EDGE_PASSWORD:?}
+      VALKEY_API_PASSWORD: ${VALKEY_API_PASSWORD:?}
+      VALKEY_ADMIN_PASSWORD: ${VALKEY_ADMIN_PASSWORD:?}
+      VALKEY_SERVE_PASSWORD: ${VALKEY_SERVE_PASSWORD:?}
+      VALKEY_MONITOR_PASSWORD: ${VALKEY_MONITOR_PASSWORD:?}
+      REDISCLI_AUTH: ${VALKEY_MONITOR_PASSWORD:?} # for valkey-cli in the health check
     volumes:
       - valkey-data:/data
+      - ./valkey:/etc/valkey:ro
+    tmpfs: [/run]
     networks: [cache-net]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "valkey-cli --user monitor ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -154,29 +255,15 @@ services:
       postgres-init: { condition: service_completed_successfully }
     <<: *hardened
 
-  # `bdrouter serve`: every listener and the background jobs in one process. Run apart, `edge`
-  # and `worker` need the networks of this service, and `edge` refuses GATEWAY_ADMIN_*.
+  # `bdrouter serve`: every listener and the background jobs in one process.
   core:
     build: *core-build
     environment:
-      # Accepts the placeholders of .env.example as secrets. Never set it anywhere else.
-      BDROUTER_ENVIRONMENT: development
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
-      DATABASE_URL: ${DATABASE_URL:?}
-      API_KEY_PEPPER: ${API_KEY_PEPPER:?}
-      GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
-      GATEWAY_PROFILE_KEY_MANAGED_DEFAULT: ${GATEWAY_PROFILE_KEY_MANAGED_DEFAULT:?}
-      GATEWAY_CANARY_PROVIDER: ${GATEWAY_CANARY_PROVIDER:?}
-      # Full control of the gateway. Only the background jobs use it, to read its records.
-      GATEWAY_ADMIN_USERNAME: ${GATEWAY_ADMIN_USERNAME:?}
-      GATEWAY_ADMIN_PASSWORD: ${GATEWAY_ADMIN_PASSWORD:?}
-      # An empty value selects the default of the binary.
-      SETTLEMENT_INTERVAL: ${SETTLEMENT_INTERVAL:-}
-      SWEEPER_INTERVAL: ${SWEEPER_INTERVAL:-}
-      OUTBOX_INTERVAL: ${OUTBOX_INTERVAL:-}
-      RECONCILIATION_INTERVAL: ${RECONCILIATION_INTERVAL:-}
+      <<: [*core-env, *listener-env, *pepper-env, *edge-env, *api-env, *admin-env, *worker-env]
+      VALKEY_URL: valkey://core-serve:${VALKEY_SERVE_PASSWORD}@valkey:6379
       # The *_LISTEN_ADDR defaults of the image match the container ports below.
+    volumes:
+      - audit-heads:/var/lib/bdrouter/audit
     ports:
       - "127.0.0.1:${INFERENCE_PORT:-8080}:8080"
       - "127.0.0.1:${MANAGEMENT_PORT:-8081}:8081"
@@ -186,16 +273,62 @@ services:
       migrate: { condition: service_completed_successfully }
       bifrost: { condition: service_healthy }
       valkey: { condition: service_healthy }
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/bdrouter", "healthcheck"]
-      interval: 10s
-      timeout: 6s
-      retries: 5
-      start_period: 60s
-      start_interval: 1s
+    healthcheck: *core-healthcheck
     # Core lets requests finish for up to 7 min (shutdownGrace in apps/core/cmd/bdrouter/serve.go)
     # and then puts its work in order for up to 31 s. Without requests in flight it stops at once.
     stop_grace_period: 7m45s
+    <<: *hardened
+
+  core-edge:
+    command: ["edge"]
+    environment:
+      <<: [*core-env, *listener-env, *pepper-env, *edge-env]
+      VALKEY_URL: valkey://core-edge:${VALKEY_EDGE_PASSWORD}@valkey:6379
+    networks: [app-net, gw-net, db-net, cache-net]
+    stop_grace_period: 7m45s
+    <<: *split
+
+  # Neither of the next two has a way to the gateway.
+  core-api:
+    command: ["api"]
+    environment:
+      <<: [*core-env, *listener-env, *pepper-env, *api-env]
+      VALKEY_URL: valkey://core-api:${VALKEY_API_PASSWORD}@valkey:6379
+    networks: [app-net, db-net, cache-net]
+    stop_grace_period: 2m15s
+    <<: *split
+
+  core-admin:
+    command: ["admin"]
+    environment:
+      <<: [*core-env, *listener-env, *admin-env]
+      VALKEY_URL: valkey://core-admin:${VALKEY_ADMIN_PASSWORD}@valkey:6379
+    networks: [app-net, db-net, cache-net]
+    stop_grace_period: 2m15s
+    <<: *split
+
+  # The jobs do not use Valkey.
+  core-worker:
+    command: ["worker"]
+    environment:
+      <<: [*core-env, *worker-env]
+    volumes:
+      - audit-heads:/var/lib/bdrouter/audit
+    networks: [gw-net, db-net]
+    stop_grace_period: 1m
+    <<: *split
+
+  # The operator command line. Not started by `up`: `make staff` runs one command.
+  # `rotate-totp-keys` needs the TOTP keys of both surfaces, which are given to that run only.
+  staff:
+    profiles: [staff]
+    image: ${COMPOSE_PROJECT_NAME:-bdrouter-dev}-core
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/bdrouter", "staff"]
+    environment: *core-env
+    networks: [db-net]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     <<: *hardened
 
   # Not started by `up`. `make seed` runs it once and prints a new API key.
@@ -245,9 +378,11 @@ services:
       context: ../..
       dockerfile: deploy/docker/admin.Dockerfile
     environment:
-      ADMIN_BASE_URL: ${ADMIN_BASE_URL:?}
+      # Where Vite sends /admin/v1, so that the console and the API have one origin.
+      ADMIN_API_PROXY_TARGET: http://core:8082
     volumes:
       - ../../apps/admin/src:/app/apps/admin/src:ro
+      - ../../packages/api-client/src:/app/packages/api-client/src:ro
     ports:
       - "127.0.0.1:${ADMIN_WEB_PORT:-5174}:5174"
     networks: [app-net]
@@ -263,6 +398,7 @@ services:
 
   # --- Development tools --------------------------------------------------------
 
+  # Catches every email of Core: it takes them on port 1025 of app-net and shows them on 8025.
   mailpit:
     image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     environment:
@@ -299,3 +435,4 @@ volumes:
   pgdata:
   valkey-data:
   bifrost-data:
+  audit-heads:

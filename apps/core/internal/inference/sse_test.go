@@ -34,8 +34,11 @@ func TestEventStream(t *testing.T) {
 		out.send(c.delta(aigateway.Delta{Refusal: "no"}))
 		out.send(c.finish("stop"))
 		out.send(c.usage(aigateway.Usage{InputTokens: 12, OutputTokens: 9, TotalTokens: 21}))
-		out.finish()
-		out.close()
+		out.finish(func() {
+			if strings.HasSuffix(w.Body.String(), "data: [DONE]\n\n") || !strings.Contains(w.Body.String(), "total_tokens") {
+				t.Errorf("before the last event the customer has %q", w.Body.String())
+			}
+		})
 		out.wait()
 
 		const head = `data: {"id":"chatcmpl-019b4f00-0000-7000-8000-000000000001","object":"chat.completion.chunk","created":1797724800,"model":"public/slug","choices":`
@@ -90,7 +93,7 @@ func TestEventStreamGivesSlowCustomersUp(t *testing.T) {
 				for range test.events {
 					out.send(strings.Repeat("x", 100))
 				}
-				out.close()
+				out.finish(func() { t.Error("the customer has not got everything else") })
 				if time.Since(start) != 0 {
 					t.Errorf("the model had to wait %s for the customer", time.Since(start))
 				}

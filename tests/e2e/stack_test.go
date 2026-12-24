@@ -32,13 +32,20 @@ const (
 )
 
 // stack is the development environment of the Compose file under a name of its own, with
-// free ports, the values of .env.example, a seeded database and background jobs that hurry.
+// free ports, the values of .env.example, a customer with credit and background jobs that hurry.
 // The defaults of the jobs have tests of their own; here they would only cost time.
 type stack struct {
 	project string
 	env     []string
-	apiKey  string        // the seeded key
+
+	management string    // base URL of the Management API
+	admin      string    // base URL of the Admin API
+	customer   *customer // who signed up when the stack was started
+	staff      *visitor  // the first staff user, once a test has made one
+
+	apiKey  string        // the first key of the customer
 	core    string        // base URL of the Inference API
+	mail    string        // base URL of the mail catcher
 	mock    string        // base URL of the mock upstream
 	db      *pgxpool.Pool // reads only
 	gateway *pgxpool.Pool // the database of the gateway, to see what reached it
@@ -83,9 +90,13 @@ func newStack() (*stack, error) {
 	for _, port := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "WEB", "ADMIN_WEB", "MAILPIT"} {
 		s.env = append(s.env, port+"_PORT=0") // Docker chooses a free one.
 	}
-	for _, job := range []string{"SETTLEMENT", "OUTBOX", "SWEEPER", "RECONCILIATION"} {
+	for _, job := range []string{"SETTLEMENT", "OUTBOX", "SWEEPER", "RECONCILIATION", "AUDIT_EXPORT", "AUDIT_VERIFY", "CLEAN_UP"} {
 		s.env = append(s.env, job+"_INTERVAL="+jobInterval.String())
 	}
+	// The money tests start many requests at once and expect that nothing but the balance refuses
+	// them. A test of the limits gives its organization a row in org_limits.
+	s.env = append(s.env, "DEFAULT_ORG_REQUESTS_PER_MINUTE=100000", "DEFAULT_ORG_TOKENS_PER_MINUTE=1000000000",
+		"DEFAULT_ORG_CONCURRENT_REQUESTS=1000")
 	return s, os.MkdirAll(resultsDir, 0o755)
 }
 
@@ -138,13 +149,18 @@ func (s *stack) start() error {
 	if _, err := s.compose("up", "--detach", "--build", "--wait"); err != nil {
 		return err
 	}
-	var err error
-	if s.apiKey, err = s.compose("run", "--rm", "seed"); err != nil {
+	if err := s.findCore(); err != nil {
 		return err
 	}
-	// Compose may print the output of the image build before the key.
-	s.apiKey = s.apiKey[strings.LastIndex(s.apiKey, "\n")+1:]
-	if err := s.findCore(); err != nil {
+	mail, err := s.compose("port", "mailpit", "8025")
+	if err != nil {
+		return err
+	}
+	s.mail = "http://" + mail
+	if err := s.signUp(); err != nil {
+		return fmt.Errorf("sign up: %w", err)
+	}
+	if err := s.credit(); err != nil {
 		return err
 	}
 
@@ -181,13 +197,19 @@ func (s *stack) start() error {
 	return errors.Join(err1, err2, err3, err4)
 }
 
-// findCore reads the address of the Inference API. Docker chooses a new port at every start.
+// findCore reads the addresses of the APIs. Docker chooses new ports at every start.
 func (s *stack) findCore() error {
-	address, err := s.compose("port", "core", "8080")
-	if err == nil {
-		s.core = "http://" + address
+	inference, err1 := s.compose("port", "core", "8080")
+	management, err2 := s.compose("port", "core", "8081")
+	admin, err3 := s.compose("port", "core", "8082")
+	s.core, s.management, s.admin = "http://"+inference, "http://"+management+"/api/v1", "http://"+admin+"/admin/v1"
+	if s.customer != nil {
+		s.customer.base = s.management
 	}
-	return err
+	if s.staff != nil {
+		s.staff.base = s.admin
+	}
+	return errors.Join(err1, err2, err3)
 }
 
 func connect(url string) (*pgxpool.Pool, error) {

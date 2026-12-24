@@ -3,6 +3,8 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/google/uuid"
 )
 
 // APIError is an error answer authored by Core. Message is shown to the caller, so it
@@ -63,13 +65,33 @@ func OpenAIErrorType(status int) string {
 
 // WriteProblem renders the problem details (RFC 9457) of the Management and Admin APIs.
 func WriteProblem(w http.ResponseWriter, r *http.Request, e APIError) {
+	WriteProblemDetails(w, r, e, ProblemDetails{})
+}
+
+// ProblemDetails are the members of a problem that not every one has.
+type ProblemDetails struct {
+	Detail       string       `json:"detail,omitempty"`
+	Errors       []FieldError `json:"errors,omitempty"`
+	ResourceType string       `json:"resource_type,omitempty"`
+	ResourceID   *uuid.UUID   `json:"resource_id,omitempty"`
+}
+
+// FieldError says what is wrong with one field, query parameter or header.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// WriteProblemDetails is WriteProblem with more members.
+func WriteProblemDetails(w http.ResponseWriter, r *http.Request, e APIError, details ProblemDetails) {
 	writeJSON(w, "application/problem+json", e.Status, struct {
 		Type      string `json:"type"`
 		Title     string `json:"title"`
 		Status    int    `json:"status"`
 		Code      string `json:"code"`
 		RequestID string `json:"request_id"`
-	}{"urn:bdrouter:problem:" + e.Code, e.Message, e.Status, e.Code, RequestID(r.Context()).String()})
+		ProblemDetails
+	}{"urn:bdrouter:problem:" + e.Code, e.Message, e.Status, e.Code, RequestID(r.Context()).String(), details})
 }
 
 // WriteJSON writes a JSON answer.

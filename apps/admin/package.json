@@ -5,14 +5,16 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "vue-tsc",
-    "test": "vitest run",
+    "test": "vitest run --environment happy-dom",
     "build": "vite build"
   },
   "dependencies": {
+    "@bdrouter/api-client": "workspace:*",
     "vue": "catalog:"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "catalog:",
+    "happy-dom": "21.0.4",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:",

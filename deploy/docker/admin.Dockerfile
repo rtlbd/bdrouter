@@ -10,8 +10,11 @@ USER node
 WORKDIR /app
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY --chown=node:node apps/admin/package.json apps/admin/
-RUN pnpm install --frozen-lockfile --filter @bdrouter/admin
+COPY --chown=node:node packages/api-client/package.json packages/api-client/
+# The dots add the packages of this workspace that the console uses.
+RUN pnpm install --frozen-lockfile --filter @bdrouter/admin...
 COPY --chown=node:node tsconfig.base.json ./
+COPY --chown=node:node packages/api-client packages/api-client
 COPY --chown=node:node apps/admin apps/admin
 
 WORKDIR /app/apps/admin

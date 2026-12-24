@@ -1,32 +1,1715 @@
 openapi: 3.1.0
 info:
   title: BDRouter Admin API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     The API behind the staff console, served on its own listener, under the path prefix `/admin/v1`.
 
-    This file describes only what the server implements. It has no endpoint yet; endpoints are
-    added here together with their handlers, and a test compares the two. The server answers
-    every request with the problem details below until then.
+    This file is the contract of the server. Endpoints are added here together with their
+    handlers, and a test compares the two.
 
     Conventions:
 
-    - Callers will authenticate with a staff session cookie, a second factor and a CSRF header.
-      The scheme is declared here when the first endpoint uses it.
+    - Callers authenticate with a staff session cookie and a second factor. The sessions of
+      customers and API keys are never accepted. Every `POST`, `PUT`, `PATCH` and `DELETE` made with
+      a session also carries the CSRF token of that session in the header `x-csrf-token`. The token
+      arrives in the response header of the same name, with every answer that sets the cookie and
+      with `GET /admin/v1/me`.
+    - A state-changing request that a browser marks as coming from another site is refused with 403
+      `csrf_failed`, with or without a session.
     - Bodies are JSON in UTF-8 with `snake_case` fields. An unknown request field is a
       validation error.
-    - Ids are UUID version 7. Timestamps are RFC 3339 strings in UTC.
+    - Ids are UUID version 7. An id in a path that is not a UUID answers like an unknown one.
+      Timestamps are RFC 3339 strings in UTC.
     - Wallet amounts are integers in fields ending in `_micros`, next to a `currency` field.
-      1 currency unit is 1,000,000 micros. Prices and exchange rates are decimal strings.
+      1 currency unit is 1,000,000 micros. Costs in USD and exchange rates are decimal strings.
     - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
     - Errors are problem details (RFC 9457). Clients branch on the HTTP status and on `code`.
-    - The parameters below define pagination and idempotency for the endpoints to come. No
-      endpoint uses them yet.
+    - Lists are ordered from the newest to the oldest item. `next_cursor` is `null` on the last page.
+    - Every write is recorded in the audit log, and every refusal for lack of a permission as a
+      security event.
+
+    Extensions, from which tests are derived:
+
+    - `x-bdrouter-session`: the session that the operation needs. `none`; `pending`, only a session
+      that awaits the second factor; `any`, that one or a full session; `full`, a session with a
+      completed second factor.
+    - `x-bdrouter-permission`, on every operation with a full session: the permission that the role
+      needs, a key of `x-bdrouter-permissions`, or `self` for the account of the caller, which every
+      role may use.
+    - `x-bdrouter-secret-bearing`: the answer shows a secret once. It is never stored and never
+      shown again.
+    - `x-bdrouter-idempotency`: the operation accepts `Idempotency-Key`. With `stored-response` a
+      repetition gets the first answer again. With `resource-only` it gets 409 `idempotency_replay`
+      with the type and the id of the resource.
+    - `x-bdrouter-permissions` and `x-bdrouter-approval-visibility`, at the end of the file: the
+      fixed matrix of roles.
 servers:
   - url: /
     description: The origin configured as ADMIN_BASE_URL. No domain has been chosen.
-paths: {}
+paths:
+  /admin/v1/auth/login:
+    post:
+      operationId: login
+      summary: First step of the staff login
+      description: |
+        The session can only complete the second step or log out. When `totp_confirmed` is `false`, the
+        second step is to set up the factor, with `POST /admin/v1/auth/mfa/totp/enroll` and
+        `POST /admin/v1/auth/mfa/totp/verify`; else it is `POST /admin/v1/auth/mfa`.
+      x-bdrouter-session: none
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: The password is right.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResult"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`invalid_credentials`, whatever is wrong: the address, the password or the state of the account."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the request comes from another site."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/mfa:
+    post:
+      operationId: completeLogin
+      summary: Second step of the staff login
+      description: |
+        The session becomes a full one and gets a new token. A session that waits for the second factor
+        ends 10 minutes after the password, and after 10 wrong codes in a row. After 50 no code is
+        accepted until an operator has reset the password.
+      x-bdrouter-session: pending
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecondFactor"
+      responses:
+        "200":
+          description: The login is complete.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUser"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the code is wrong, or it was used before.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the login is already complete, or there is no confirmed factor yet."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: End the session
+      x-bdrouter-session: any
+      security:
+        - session: []
+          csrf: []
+      responses:
+        "204":
+          description: The session is revoked and the cookie is cleared.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/mfa/totp/enroll:
+    post:
+      operationId: enrollTotp
+      summary: Begin to set up the second factor
+      description: |
+        Only for a staff user without a confirmed factor, during the login. Shows the secret for an
+        authenticator app once. Enrolling again before the confirmation replaces the secret.
+      x-bdrouter-session: pending
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: The secret, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TotpEnrollment"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the staff user has a confirmed factor, or the login is already complete.
+            `idempotency_replay`, with `resource_type` `staff_user`.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            Only the header `Idempotency-Key` can be invalid.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/mfa/totp/verify:
+    post:
+      operationId: verifyTotp
+      summary: Confirm the second factor with a first code
+      description: |
+        Completes the login: the session becomes a full one and gets a new token. A confirmed factor
+        is never replaced here; a lost one is reset with the operator command line.
+      x-bdrouter-session: pending
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyTotpRequest"
+      responses:
+        "200":
+          description: The factor is confirmed and the login is complete.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUser"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`csrf_failed`: the CSRF token is missing or wrong."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: there is no factor that waits for its confirmation."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/mfa/recovery-codes:
+    post:
+      operationId: createRecoveryCodes
+      summary: Create a new set of recovery codes
+      description: Shows the codes once and makes the previous set invalid.
+      x-bdrouter-session: full
+      x-bdrouter-permission: self
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reauthentication"
+      responses:
+        "200":
+          description: The codes, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryCodes"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the password or the code is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `idempotency_replay`, with `resource_type` `staff_user`.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/password/change:
+    post:
+      operationId: changePassword
+      summary: Change the own password
+      description: Gives the session a new token and revokes every other session of the staff user.
+      x-bdrouter-session: full
+      x-bdrouter-permission: self
+      security:
+        - session: []
+          csrf: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "204":
+          description: The new password is set.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: |
+            `unauthenticated`: no valid session.
+            `invalid_credentials`: the current password is wrong.
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            The password policy counts as validation.
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: too many attempts."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/sessions:
+    get:
+      operationId: listSessions
+      summary: List the own active sessions
+      x-bdrouter-session: full
+      x-bdrouter-permission: self
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of sessions.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/auth/sessions/{id}:
+    delete:
+      operationId: revokeSession
+      summary: Revoke one of the own sessions
+      description: Revoking the session of the request itself is a logout and clears the cookie.
+      x-bdrouter-session: full
+      x-bdrouter-permission: self
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the session.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The session is revoked.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            set-cookie:
+              $ref: "#/components/headers/SetCookie"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no session of the staff user."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/me:
+    get:
+      operationId: getMe
+      summary: Read the signed-in staff user
+      description: Also the way to get the CSRF token again after the page was reloaded.
+      x-bdrouter-session: full
+      x-bdrouter-permission: self
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The staff user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-csrf-token:
+              $ref: "#/components/headers/XCsrfToken"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: "`mfa_required`: the login is not complete."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/staff:
+    get:
+      operationId: listStaff
+      summary: List the staff users
+      x-bdrouter-session: full
+      x-bdrouter-permission: staff.manage
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: role
+          in: query
+          schema:
+            $ref: "#/components/schemas/StaffRole"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/StaffStatus"
+      responses:
+        "200":
+          description: One page of staff users.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUserList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createStaff
+      summary: Create a staff user
+      description: |
+        The answer shows a generated password once, which the owner hands over. The new staff user
+        signs in with it, sets up the second factor and can then change the password. For 7 days the new
+        account takes no part in approvals, neither as the requester nor as the approver.
+      x-bdrouter-session: full
+      x-bdrouter-permission: staff.manage
+      x-bdrouter-secret-bearing: true
+      x-bdrouter-idempotency: resource-only
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStaffRequest"
+      responses:
+        "201":
+          description: The new staff user with the first password, shown once.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUserWithPassword"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: a staff user has this address.
+            `idempotency_replay`, with `resource_type` `staff_user`.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/staff/{id}:
+    get:
+      operationId: getStaff
+      summary: Read one staff user
+      x-bdrouter-session: full
+      x-bdrouter-permission: staff.manage
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the staff user.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The staff user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUser"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such staff user."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateStaff
+      summary: Change the role or the status of a staff user
+      description: |
+        Revokes the sessions of the staff user when something changes. The account then takes no part
+        in approvals for 7 days. For 7 days after an account was disabled nobody approves an own
+        request either.
+      x-bdrouter-session: full
+      x-bdrouter-permission: staff.manage
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the staff user.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStaffRequest"
+      responses:
+        "200":
+          description: The changed staff user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffUser"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such staff user."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the change would leave no active owner."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/orgs:
+    get:
+      operationId: listOrganizations
+      summary: Search organizations
+      description: The answer contains personal data. Reading it is audited.
+      x-bdrouter-session: full
+      x-bdrouter-permission: orgs.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: q
+          in: query
+          description: A part of the name or of the slug, in any case.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/OrganizationStatus"
+      responses:
+        "200":
+          description: One page of organizations.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/orgs/{org_id}:
+    get:
+      operationId: getOrganization
+      summary: Read one organization with its members, limits and wallet
+      x-bdrouter-session: full
+      x-bdrouter-permission: orgs.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: The organization.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationDetail"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/orgs/{org_id}/status:
+    put:
+      operationId: setOrganizationStatus
+      summary: Suspend or reactivate an organization
+      description: |
+        The inference API follows within 30 seconds; it refuses a suspended organization with 403
+        `account_suspended`. The wallet stays as it is.
+      x-bdrouter-session: full
+      x-bdrouter-permission: orgs.suspend
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetStatusRequest"
+      responses:
+        "200":
+          description: The changed organization.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the organization is closed."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/orgs/{org_id}/limits:
+    get:
+      operationId: getOrganizationLimits
+      summary: Read the limits of an organization
+      description: The request is audited as a view of the organization.
+      x-bdrouter-session: full
+      x-bdrouter-permission: orgs.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+      responses:
+        "200":
+          description: The limits.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationLimits"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: requestOrganizationLimits
+      summary: Request a change of the limits
+      description: |
+        Changes nothing yet. It creates an approval request of the kind `org_limit_change`, and the
+        limits change when that is approved. Repeating the request without an `Idempotency-Key`
+        creates another approval request.
+      x-bdrouter-session: full
+      x-bdrouter-permission: org_limits.request
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/OrgId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestLimitsRequest"
+      responses:
+        "202":
+          description: The approval request, with the status `pending`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such organization."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the organization is closed.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/users:
+    get:
+      operationId: listUsers
+      summary: Search customer users
+      description: The answers of this group contain personal data. Reading them is audited.
+      x-bdrouter-session: full
+      x-bdrouter-permission: users.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: email
+          in: query
+          description: The whole address, in any case.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 254
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/UserStatus"
+      responses:
+        "200":
+          description: One page of users.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/users/{id}:
+    get:
+      operationId: getUser
+      summary: Read one customer user with their organizations
+      x-bdrouter-session: full
+      x-bdrouter-permission: users.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the user.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserDetail"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such user."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/users/{id}/status:
+    put:
+      operationId: setUserStatus
+      summary: Disable or enable a customer user
+      description: |
+        Disabling revokes the sessions of the user. The API keys belong to the organization and keep
+        working; suspending the organization stops them.
+      x-bdrouter-session: full
+      x-bdrouter-permission: users.disable
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the user.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetStatusRequest"
+      responses:
+        "200":
+          description: The changed user.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such user."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: the user is deleted."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/wallets:
+    get:
+      operationId: listWallets
+      summary: Find wallets
+      description: With `org_id` the request is audited as a view of that organization.
+      x-bdrouter-session: full
+      x-bdrouter-permission: wallets.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: org_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/WalletStatus"
+        - name: negative
+          in: query
+          description: "`true` for wallets with a balance below zero, `false` for the others."
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: One page of wallets.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/wallets/{wallet_id}:
+    get:
+      operationId: getWallet
+      summary: Read one wallet
+      x-bdrouter-session: full
+      x-bdrouter-permission: wallets.view
+      security:
+        - session: []
+      parameters:
+        - name: wallet_id
+          in: path
+          required: true
+          description: The id of the wallet.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The wallet.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WalletDetail"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such wallet."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/wallets/{wallet_id}/ledger:
+    get:
+      operationId: listWalletLedger
+      summary: List the ledger entries of a wallet
+      description: The entries on the account of this wallet. The ledger is append-only.
+      x-bdrouter-session: full
+      x-bdrouter-permission: wallets.view
+      security:
+        - session: []
+      parameters:
+        - name: wallet_id
+          in: path
+          required: true
+          description: The id of the wallet.
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: type
+          in: query
+          schema:
+            $ref: "#/components/schemas/WalletTransactionType"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+      responses:
+        "200":
+          description: One page of entries.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerEntryList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such wallet."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/approvals:
+    get:
+      operationId: listApprovals
+      summary: List approval requests
+      description: |
+        Only the kinds that the role may see, by `x-bdrouter-approval-visibility`. With
+        `single_operator=true` it is the list for the daily review.
+      x-bdrouter-session: full
+      x-bdrouter-permission: approvals.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApprovalStatus"
+        - name: kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ApprovalKind"
+        - name: requested_by
+          in: query
+          description: The id of a staff user.
+          schema:
+            type: string
+            format: uuid
+        - name: single_operator
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: One page of approval requests.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/approvals/{id}:
+    get:
+      operationId: getApproval
+      summary: Read one approval request with its exact change
+      x-bdrouter-session: full
+      x-bdrouter-permission: approvals.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the approval request.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The approval request.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such approval request, or the role may not see its kind."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/approvals/{id}/approve:
+    post:
+      operationId: approveApproval
+      summary: Approve a request and apply its change
+      description: |
+        The change is applied together with the decision, or neither happens. A second decision is
+        refused. The staff user who made the request cannot approve it, except as the only active
+        staff user, 7 days after another one was disabled in this API, and within the daily cap; such
+        an approval is marked `single_operator`. An account that was created or enabled, disabled, or
+        got its role, less than 7 days ago in this API takes no part in a decision between two people.
+      x-bdrouter-session: full
+      x-bdrouter-permission: org_limits.approve
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the approval request.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveRequest"
+      responses:
+        "200":
+          description: The approval request, with the status `approved`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not decide this kind.
+            `self_approval_not_allowed`: another staff user has to decide, one of the two accounts was
+            changed a short time ago, or another staff user was disabled a short time ago.
+            `single_operator_cap_exceeded`: the amount is above what one person may still approve today.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such approval request."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `approval_not_pending`: the request was decided or cancelled, or it has expired.
+            `approval_precondition_failed`: the change cannot be applied any more: the organization is
+            closed, or its limits were changed after the request was made. The request stays `pending`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/approvals/{id}/reject:
+    post:
+      operationId: rejectApproval
+      summary: Reject a request
+      description: Whoever made the request cannot reject it, but cancel it.
+      x-bdrouter-session: full
+      x-bdrouter-permission: org_limits.approve
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the approval request.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectRequest"
+      responses:
+        "200":
+          description: The approval request, with the status `rejected`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not decide this kind.
+            `self_approval_not_allowed`: another staff user has to decide.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such approval request."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`approval_not_pending`: the request was decided or cancelled, or it has expired."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/approvals/{id}/cancel:
+    post:
+      operationId: cancelApproval
+      summary: Withdraw an own request
+      x-bdrouter-session: full
+      x-bdrouter-permission: org_limits.request
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the approval request.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The approval request, with the status `cancelled`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: another staff user made the request, or the role may not make one.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such approval request."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`approval_not_pending`: the request was decided or cancelled, or it has expired."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/requests:
+    get:
+      operationId: listRequests
+      summary: Search inference requests across organizations
+      description: |
+        Only requests for which a hold was placed. Prompts and answers are not stored, so nothing here
+        can show them. With `org_id`, `api_key_id` or `attempt_id` the request is audited as a view of
+        the organization.
+      x-bdrouter-session: full
+      x-bdrouter-permission: requests.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: org_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: api_key_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: provider_model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: attempt_id
+          in: query
+          description: The id under which the gateway knows the request.
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RequestStatus"
+        - name: outcome
+          in: query
+          schema:
+            $ref: "#/components/schemas/RequestOutcome"
+        - name: error_code
+          in: query
+          description: The `code` of the error that the customer got.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+      responses:
+        "200":
+          description: One page of requests.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InferenceRequestList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/requests/{id}:
+    get:
+      operationId: getRequest
+      summary: Read one inference request
+      x-bdrouter-session: full
+      x-bdrouter-permission: requests.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `x-request-id` of the answer that the customer got.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The request.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InferenceRequest"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such request, or it was refused before a hold was placed."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/audit-logs:
+    get:
+      operationId: listAuditLogs
+      summary: Search the audit log
+      x-bdrouter-session: full
+      x-bdrouter-permission: audit.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: actor_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ActorType"
+        - name: actor_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: org_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          description: The whole name of an action.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: target_type
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: target_id
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+      responses:
+        "200":
+          description: One page of the audit log.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
 components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-bdrouter_staff_session
+      description: |
+        The session of a staff user, an opaque token. The cookie is `HttpOnly`, `Secure` and
+        `SameSite=Strict`. Its name is configuration and differs from that of the customers; this is
+        the default.
+    csrf:
+      type: apiKey
+      in: header
+      name: x-csrf-token
+      description: The CSRF token of the session.
   parameters:
     Limit:
       name: limit
@@ -43,12 +1726,46 @@ components:
       description: The `next_cursor` of the previous page. Opaque, and valid only with the same filters.
       schema:
         type: string
+        maxLength: 512
     IdempotencyKey:
       name: Idempotency-Key
       in: header
-      description: Makes a `POST` request safe to repeat. An opaque string; a UUID is recommended.
+      description: |
+        Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+        UUID is recommended. The key belongs to the caller, the organization, the method and the
+        route, and it is kept for 24 hours.
+
+        A repetition with the same body executes nothing. Its answer depends on
+        `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+        the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+        409 `idempotency_key_reused`.
       schema:
         type: string
+        minLength: 1
+        maxLength: 255
+        pattern: "^[!-~]+$"
+    From:
+      name: from
+      in: query
+      description: The beginning of the time range, itself included.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      description: The end of the time range, itself not included.
+      schema:
+        type: string
+        format: date-time
+    OrgId:
+      name: org_id
+      in: path
+      required: true
+      description: The id of the organization.
+      schema:
+        type: string
+        format: uuid
   headers:
     XRequestId:
       description: The id that BDRouter gave to the request.
@@ -56,6 +1773,23 @@ components:
       schema:
         type: string
         format: uuid
+    XCsrfToken:
+      description: |
+        The CSRF token of the session, to be sent back in the request header of the same name. It
+        replaces the one received before.
+      required: true
+      schema:
+        type: string
+    SetCookie:
+      description: Sets the session cookie, or clears it at the end of a session.
+      schema:
+        type: string
+    RetryAfter:
+      description: The number of seconds to wait before the next attempt.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
   schemas:
     Problem:
       type: object
@@ -71,14 +1805,1039 @@ components:
         status:
           type: integer
           description: The HTTP status.
+        detail:
+          type: string
+          description: For humans. More about this occurrence, never with a secret in it.
         code:
           type: string
           description: A stable code. New codes can appear within an existing status.
-          examples: [not_found, request_too_large, internal_error]
+          examples: [not_found, validation_failed, forbidden, approval_not_pending]
         request_id:
           type: string
           format: uuid
           description: The value of the `x-request-id` response header.
+        errors:
+          type: array
+          description: Only with `validation_failed`. One entry for each invalid field or parameter.
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+                description: The name of the field, or of the query parameter or header.
+              message:
+                type: string
+        resource_type:
+          type: string
+          enum: [staff_user]
+          description: Only with `idempotency_replay`. What the first request created or changed.
+        resource_id:
+          type: string
+          format: uuid
+          description: Only with `idempotency_replay`.
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+    NewPassword:
+      type: string
+      minLength: 12
+      maxLength: 128
+      description: Length counts, not the kinds of characters. A known breached password can be refused.
+    CurrentPassword:
+      type: string
+      minLength: 1
+      maxLength: 128
+    TotpCode:
+      type: string
+      pattern: "^[0-9]{6}$"
+      description: The code of the authenticator app. Each code works once.
+    RecoveryCode:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: One of the recovery codes. Each works once.
+    Reason:
+      type: string
+      minLength: 1
+      maxLength: 1000
+      description: Why. It is recorded for good, so it holds no secret and no needless personal data.
+    LimitValue:
+      type: [integer, "null"]
+      minimum: 1
+      maximum: 2147483647
+    Micros:
+      type: integer
+      format: int64
+    Currency:
+      type: string
+      pattern: "^[A-Z]{3}$"
+      description: The currency of the amounts next to it.
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+        password:
+          $ref: "#/components/schemas/CurrentPassword"
+    LoginResult:
+      type: object
+      required: [mfa_required, totp_confirmed]
+      properties:
+        mfa_required:
+          type: boolean
+          const: true
+        totp_confirmed:
+          type: boolean
+          description: Whether the staff user has set up the second factor.
+    SecondFactor:
+      type: object
+      description: Either `code` or `recovery_code`.
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        code:
+          $ref: "#/components/schemas/TotpCode"
+        recovery_code:
+          $ref: "#/components/schemas/RecoveryCode"
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        new_password:
+          $ref: "#/components/schemas/NewPassword"
+    VerifyTotpRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/TotpCode"
+    Reauthentication:
+      type: object
+      description: |
+        Proves again who is asking. A user with a confirmed second factor also sends `code` or
+        `recovery_code`, unless this session completed the second factor within the last 10 minutes.
+      additionalProperties: false
+      required: [current_password]
+      maxProperties: 2
+      properties:
+        current_password:
+          $ref: "#/components/schemas/CurrentPassword"
+        code:
+          $ref: "#/components/schemas/TotpCode"
+        recovery_code:
+          $ref: "#/components/schemas/RecoveryCode"
+    TotpEnrollment:
+      type: object
+      required: [secret, otpauth_uri]
+      properties:
+        secret:
+          type: string
+          description: The secret in base 32, for typing it into the app.
+        otpauth_uri:
+          type: string
+          description: The same secret as an `otpauth://totp/` address, for a QR code.
+    RecoveryCodes:
+      type: object
+      required: [recovery_codes]
+      properties:
+        recovery_codes:
+          type: array
+          items:
+            type: string
+    Session:
+      type: object
+      required: [id, ip, user_agent, created_at, last_seen_at, expires_at, current]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ip:
+          type: [string, "null"]
+        user_agent:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Not updated with every request.
+        expires_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+          description: Whether this is the session of the request.
+    SessionList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+        next_cursor:
+          type: [string, "null"]
+    StaffRole:
+      type: string
+      enum: [owner, finance, support, catalog, readonly]
+    StaffStatus:
+      type: string
+      enum: [active, disabled]
+    Permission:
+      type: string
+      description: A key of `x-bdrouter-permissions`.
+      enum:
+        - staff.manage
+        - orgs.view
+        - orgs.suspend
+        - org_limits.request
+        - org_limits.approve
+        - users.view
+        - users.disable
+        - wallets.view
+        - approvals.view
+        - requests.view
+        - audit.view
+    Me:
+      type: object
+      required: [id, email, role, status, last_login_at, permissions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          $ref: "#/components/schemas/Email"
+        role:
+          $ref: "#/components/schemas/StaffRole"
+        status:
+          $ref: "#/components/schemas/StaffStatus"
+        last_login_at:
+          type: [string, "null"]
+          format: date-time
+        permissions:
+          type: array
+          description: What the role may do. The console shows screens by it; the API decides for itself.
+          items:
+            $ref: "#/components/schemas/Permission"
+    StaffUser:
+      type: object
+      required: [id, email, role, status, totp_confirmed, last_login_at, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          $ref: "#/components/schemas/Email"
+        role:
+          $ref: "#/components/schemas/StaffRole"
+        status:
+          $ref: "#/components/schemas/StaffStatus"
+        totp_confirmed:
+          type: boolean
+        last_login_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StaffUserWithPassword:
+      allOf:
+        - $ref: "#/components/schemas/StaffUser"
+        - type: object
+          required: [initial_password]
+          properties:
+            initial_password:
+              type: string
+              description: The generated first password. It is shown here once and cannot be read again.
+    StaffUserList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/StaffUser"
+        next_cursor:
+          type: [string, "null"]
+    CreateStaffRequest:
+      type: object
+      additionalProperties: false
+      required: [email, role]
+      properties:
+        email:
+          $ref: "#/components/schemas/Email"
+        role:
+          $ref: "#/components/schemas/StaffRole"
+    UpdateStaffRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      properties:
+        role:
+          $ref: "#/components/schemas/StaffRole"
+        status:
+          $ref: "#/components/schemas/StaffStatus"
+    SetStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status, reason]
+      properties:
+        status:
+          type: string
+          enum: [active, suspended]
+        reason:
+          $ref: "#/components/schemas/Reason"
+    OrganizationType:
+      type: string
+      enum: [personal]
+    OrganizationStatus:
+      type: string
+      enum: [active, suspended, closed]
+    Organization:
+      type: object
+      required: [id, name, slug, type, status, country, billing_email, limits, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        type:
+          $ref: "#/components/schemas/OrganizationType"
+        status:
+          $ref: "#/components/schemas/OrganizationStatus"
+        country:
+          type: [string, "null"]
+          description: The ISO 3166-1 alpha-2 code.
+        billing_email:
+          type: [string, "null"]
+          format: email
+        limits:
+          $ref: "#/components/schemas/OrganizationLimits"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    OrganizationDetail:
+      allOf:
+        - $ref: "#/components/schemas/Organization"
+        - type: object
+          required: [members, wallet]
+          properties:
+            members:
+              type: array
+              items:
+                type: object
+                required: [user_id, email, display_name, role, created_at]
+                properties:
+                  user_id:
+                    type: string
+                    format: uuid
+                  email:
+                    $ref: "#/components/schemas/Email"
+                  display_name:
+                    type: [string, "null"]
+                  role:
+                    type: string
+                    enum: [owner]
+                  created_at:
+                    type: string
+                    format: date-time
+            wallet:
+              description: The wallet, or `null` for a role without the permission `wallets.view`.
+              oneOf:
+                - $ref: "#/components/schemas/Wallet"
+                - type: "null"
+    OrganizationList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Organization"
+        next_cursor:
+          type: [string, "null"]
+    OrganizationLimits:
+      type: object
+      description: "`null` means that the default of the platform applies."
+      required: [rpm_limit, tpm_limit, max_concurrent_requests, updated_by, updated_at]
+      properties:
+        rpm_limit:
+          description: Requests per minute.
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          description: Tokens per minute, counted with the estimate before a request is sent.
+          $ref: "#/components/schemas/LimitValue"
+        max_concurrent_requests:
+          $ref: "#/components/schemas/LimitValue"
+        updated_by:
+          type: [string, "null"]
+          format: uuid
+          description: The id of the staff user who made the last change.
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+          description: "`null` as long as nobody set a limit."
+    RequestLimitsRequest:
+      type: object
+      description: The complete new limits. `null` stands for the default of the platform.
+      additionalProperties: false
+      required: [rpm_limit, tpm_limit, max_concurrent_requests, reason]
+      properties:
+        rpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        tpm_limit:
+          $ref: "#/components/schemas/LimitValue"
+        max_concurrent_requests:
+          $ref: "#/components/schemas/LimitValue"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    UserStatus:
+      type: string
+      enum: [active, suspended, deleted]
+    User:
+      type: object
+      required: [id, email, email_verified_at, display_name, status, mfa_enabled, last_login_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          $ref: "#/components/schemas/Email"
+        email_verified_at:
+          type: [string, "null"]
+          format: date-time
+        display_name:
+          type: [string, "null"]
+        status:
+          $ref: "#/components/schemas/UserStatus"
+        mfa_enabled:
+          type: boolean
+          description: Whether the user has a confirmed second factor.
+        last_login_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    UserDetail:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [organizations]
+          properties:
+            organizations:
+              type: array
+              items:
+                type: object
+                required: [id, name, slug, type, status, role]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  slug:
+                    type: string
+                  type:
+                    $ref: "#/components/schemas/OrganizationType"
+                  status:
+                    $ref: "#/components/schemas/OrganizationStatus"
+                  role:
+                    type: string
+                    enum: [owner]
+    UserList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/User"
+        next_cursor:
+          type: [string, "null"]
+    WalletStatus:
+      type: string
+      enum: [active, frozen, closed]
+    Wallet:
+      type: object
+      required:
+        - id
+        - org_id
+        - currency
+        - balance_micros
+        - reserved_micros
+        - available_micros
+        - non_refundable_micros
+        - low_balance_threshold_micros
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        org_id:
+          type: string
+          format: uuid
+        currency:
+          $ref: "#/components/schemas/Currency"
+        balance_micros:
+          description: The posted balance of the ledger. It can be negative.
+          $ref: "#/components/schemas/Micros"
+        reserved_micros:
+          description: The sum of the holds of running requests.
+          $ref: "#/components/schemas/Micros"
+        available_micros:
+          description: "`balance_micros` minus `reserved_micros`."
+          $ref: "#/components/schemas/Micros"
+        non_refundable_micros:
+          description: The part of the balance that is never refunded.
+          $ref: "#/components/schemas/Micros"
+        low_balance_threshold_micros:
+          type: [integer, "null"]
+          format: int64
+        status:
+          $ref: "#/components/schemas/WalletStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WalletDetail:
+      allOf:
+        - $ref: "#/components/schemas/Wallet"
+        - type: object
+          required: [open_holds_count, open_holds_micros]
+          properties:
+            open_holds_count:
+              type: integer
+              format: int64
+            open_holds_micros:
+              description: |
+                The total of the open holds, counted from the holds themselves. It equals
+                `reserved_micros` unless something is wrong.
+              $ref: "#/components/schemas/Micros"
+    WalletList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Wallet"
+        next_cursor:
+          type: [string, "null"]
+    WalletTransactionType:
+      type: string
+      enum: [usage_capture, topup, refund, chargeback, adjustment, goodwill_credit, writeoff, reversal]
+    LedgerEntry:
+      type: object
+      required:
+        - id
+        - transaction_id
+        - type
+        - direction
+        - amount_micros
+        - currency
+        - wallet_balance_after_micros
+        - idempotency_key
+        - reference_type
+        - reference_id
+        - reverses_transaction_id
+        - approval_request_id
+        - created_by
+        - posted_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        transaction_id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/WalletTransactionType"
+        direction:
+          type: string
+          enum: [debit, credit]
+          description: A credit raises the balance of the wallet, a debit lowers it.
+        amount_micros:
+          description: Always positive.
+          $ref: "#/components/schemas/Micros"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        wallet_balance_after_micros:
+          $ref: "#/components/schemas/Micros"
+        idempotency_key:
+          type: string
+          description: The key of the ledger transaction, which keeps one event from being posted twice.
+        reference_type:
+          type: string
+        reference_id:
+          type: [string, "null"]
+          format: uuid
+        reverses_transaction_id:
+          type: [string, "null"]
+          format: uuid
+        approval_request_id:
+          type: [string, "null"]
+          format: uuid
+        created_by:
+          type: [string, "null"]
+          format: uuid
+          description: The id of a staff user, or `null` for a posting of the system.
+        posted_at:
+          type: string
+          format: date-time
+    LedgerEntryList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LedgerEntry"
+        next_cursor:
+          type: [string, "null"]
+    ApprovalKind:
+      type: string
+      description: |
+        Only `org_limit_change` can be requested and decided for now. The other kinds appear on
+        requests that were created without this API, for example by the development seed.
+      enum:
+        - manual_topup
+        - wallet_adjustment
+        - goodwill_credit
+        - refund
+        - price_change
+        - fx_change
+        - org_limit_change
+    ApprovalStatus:
+      type: string
+      enum: [pending, approved, rejected, cancelled, expired]
+    Approval:
+      type: object
+      required:
+        - id
+        - kind
+        - subject_type
+        - subject_id
+        - payload
+        - amount_micros
+        - currency
+        - reason
+        - status
+        - requested_by
+        - decided_by
+        - decided_at
+        - single_operator
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ApprovalKind"
+        subject_type:
+          type: string
+          description: What the change concerns; `organization` for `org_limit_change`.
+        subject_id:
+          type: [string, "null"]
+          format: uuid
+        payload:
+          type: object
+          description: |
+            The exact change that an approval applies. For `org_limit_change` it has the fields
+            `rpm_limit`, `tpm_limit` and `max_concurrent_requests`.
+          additionalProperties: true
+        amount_micros:
+          type: [integer, "null"]
+          format: int64
+          description: "`null` for a kind without an amount, such as `org_limit_change`."
+        currency:
+          type: [string, "null"]
+          description: The currency of `amount_micros`.
+        reason:
+          type: string
+        status:
+          $ref: "#/components/schemas/ApprovalStatus"
+        requested_by:
+          type: string
+          format: uuid
+          description: The id of a staff user.
+        decided_by:
+          type: [string, "null"]
+          format: uuid
+          description: The id of a staff user.
+        decided_at:
+          type: [string, "null"]
+          format: date-time
+        single_operator:
+          type: boolean
+          description: Whether one person requested and approved the change.
+        created_at:
+          type: string
+          format: date-time
+    ApprovalList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
+        next_cursor:
+          type: [string, "null"]
+    ApproveRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        note:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Recorded in the audit log.
+    RejectRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          description: Recorded in the audit log.
+          $ref: "#/components/schemas/Reason"
+    RequestStatus:
+      type: string
+      enum: [reserved, in_flight, settling, settled, released]
+    RequestOutcome:
+      type: string
+      enum:
+        - success
+        - upstream_error
+        - gateway_error
+        - platform_error
+        - client_cancelled
+        - timeout
+        - content_filtered
+        - abandoned
+    UsdAmount:
+      type: [string, "null"]
+      description: A decimal number in USD.
+    TokenCount:
+      type: [integer, "null"]
+    InferenceRequest:
+      type: object
+      description: |
+        The fields about usage and money are `null` as long as there is no usage record: while the
+        request is open, and after a hold was released without one.
+      required:
+        - id
+        - org_id
+        - api_key_id
+        - attempt_id
+        - model
+        - model_id
+        - provider_model_id
+        - gateway_profile_id
+        - gateway_instance
+        - served_provider
+        - served_model
+        - endpoint
+        - stream
+        - billing_mode
+        - status
+        - outcome
+        - http_status
+        - error_type
+        - error_code
+        - upstream_status
+        - upstream_retries
+        - fault_domain
+        - termination_cause
+        - settle_after
+        - settle_attempts
+        - started_at
+        - first_byte_at
+        - completed_at
+        - duration_ms
+        - ttfb_ms
+        - input_tokens
+        - output_tokens
+        - cached_read_tokens
+        - cached_write_tokens
+        - reasoning_tokens
+        - total_tokens
+        - usage_source
+        - estimated
+        - estimation_detail
+        - output_cap
+        - hold_micros
+        - charge_micros
+        - overage_micros
+        - currency
+        - list_price_usd
+        - fx_rate
+        - provider_cost_usd
+        - absorbed_cost_usd
+        - provider_price_version_id
+        - model_price_version_id
+        - fx_rate_id
+        - ledger_transaction_id
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The `x-request-id` of the answer.
+        org_id:
+          type: string
+          format: uuid
+        api_key_id:
+          type: string
+          format: uuid
+        attempt_id:
+          type: string
+          format: uuid
+          description: The id under which the gateway knows the request.
+        model:
+          type: string
+          description: The slug of the model that the customer asked for.
+        model_id:
+          type: string
+          format: uuid
+        provider_model_id:
+          type: string
+          format: uuid
+        gateway_profile_id:
+          type: string
+          format: uuid
+        gateway_instance:
+          type: [string, "null"]
+        served_provider:
+          type: [string, "null"]
+          description: The provider that answered, as the gateway reports it.
+        served_model:
+          type: [string, "null"]
+          description: The model that answered, as the gateway reports it.
+        endpoint:
+          type: string
+          enum: [chat_completions]
+        stream:
+          type: boolean
+        billing_mode:
+          type: string
+          enum: [managed]
+        status:
+          $ref: "#/components/schemas/RequestStatus"
+        outcome:
+          description: "`null` while the request is open."
+          oneOf:
+            - $ref: "#/components/schemas/RequestOutcome"
+            - type: "null"
+        http_status:
+          type: [integer, "null"]
+          description: The status that the customer got.
+        error_type:
+          type: [string, "null"]
+        error_code:
+          type: [string, "null"]
+        upstream_status:
+          type: [integer, "null"]
+        upstream_retries:
+          type: [integer, "null"]
+        fault_domain:
+          type: [string, "null"]
+          enum: [caller, policy, provider, gateway, null]
+        termination_cause:
+          type: [string, "null"]
+          enum: [core_backstop_timeout, core_idle_timeout, core_shutdown, gateway_connection_lost, null]
+          description: Why BDRouter itself ended the call.
+        settle_after:
+          type: [string, "null"]
+          format: date-time
+          description: When the worker looks at the request again.
+        settle_attempts:
+          type: integer
+        started_at:
+          type: string
+          format: date-time
+        first_byte_at:
+          type: [string, "null"]
+          format: date-time
+        completed_at:
+          type: [string, "null"]
+          format: date-time
+        duration_ms:
+          type: [integer, "null"]
+        ttfb_ms:
+          type: [integer, "null"]
+        input_tokens:
+          description: Includes the cached tokens.
+          $ref: "#/components/schemas/TokenCount"
+        output_tokens:
+          description: Includes the reasoning tokens.
+          $ref: "#/components/schemas/TokenCount"
+        cached_read_tokens:
+          $ref: "#/components/schemas/TokenCount"
+        cached_write_tokens:
+          $ref: "#/components/schemas/TokenCount"
+        reasoning_tokens:
+          $ref: "#/components/schemas/TokenCount"
+        total_tokens:
+          $ref: "#/components/schemas/TokenCount"
+        usage_source:
+          type: [string, "null"]
+          enum: [provider_reported, gateway_reported, gateway_estimated, core_estimate, none, null]
+        estimated:
+          type: [boolean, "null"]
+          description: Whether any part of the usage is an estimate.
+        estimation_detail:
+          type: [object, "null"]
+          additionalProperties: true
+        output_cap:
+          type: [integer, "null"]
+          description: The largest number of output tokens that the model was allowed. Known from the start.
+        hold_micros:
+          type: [integer, "null"]
+          format: int64
+        charge_micros:
+          type: [integer, "null"]
+          format: int64
+        overage_micros:
+          type: [integer, "null"]
+          format: int64
+          description: The part of the charge above the hold.
+        currency:
+          type: [string, "null"]
+          description: The currency of the amounts in micros.
+        list_price_usd:
+          $ref: "#/components/schemas/UsdAmount"
+        fx_rate:
+          type: [string, "null"]
+          description: A decimal number, the wallet currency for 1 USD.
+        provider_cost_usd:
+          description: The provider cost of the usage that was charged.
+          $ref: "#/components/schemas/UsdAmount"
+        absorbed_cost_usd:
+          description: Provider cost without a charge, if a figure is known. Not a part of `provider_cost_usd`.
+          $ref: "#/components/schemas/UsdAmount"
+        provider_price_version_id:
+          type: [string, "null"]
+          format: uuid
+        model_price_version_id:
+          type: [string, "null"]
+          format: uuid
+        fx_rate_id:
+          type: [string, "null"]
+          format: uuid
+        ledger_transaction_id:
+          type: [string, "null"]
+          format: uuid
+    InferenceRequestList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/InferenceRequest"
+        next_cursor:
+          type: [string, "null"]
+    ActorType:
+      type: string
+      enum: [user, staff, system]
+    AuditLog:
+      type: object
+      required:
+        - id
+        - seq
+        - actor_type
+        - actor_id
+        - org_id
+        - action
+        - target_type
+        - target_id
+        - ip
+        - user_agent
+        - before
+        - after
+        - prev_hash
+        - row_hash
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+          description: The position in the hash chain, without gaps.
+        actor_type:
+          $ref: "#/components/schemas/ActorType"
+        actor_id:
+          type: [string, "null"]
+          format: uuid
+        org_id:
+          type: [string, "null"]
+          format: uuid
+        action:
+          type: string
+          examples: [api_key.created, approval_request.approved]
+        target_type:
+          type: string
+        target_id:
+          type: [string, "null"]
+        ip:
+          type: [string, "null"]
+        user_agent:
+          type: [string, "null"]
+        before:
+          type: [object, "null"]
+          description: The changed fields before the change, without secrets.
+          additionalProperties: true
+        after:
+          type: [object, "null"]
+          description: The changed fields after the change, without secrets.
+          additionalProperties: true
+        prev_hash:
+          $ref: "#/components/schemas/ChainHash"
+        row_hash:
+          $ref: "#/components/schemas/ChainHash"
+        created_at:
+          type: string
+          format: date-time
+    ChainHash:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
+      description: |
+        SHA-256 in lower-case hexadecimal digits. `prev_hash` is the `row_hash` of the row before.
+    AuditLogList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLog"
+        next_cursor:
+          type: [string, "null"]
   responses:
     Problem:
       description: The request failed.
@@ -89,3 +2848,36 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    TooManyRequests:
+      description: "`rate_limited`: too many attempts."
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+        retry-after:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+# Which roles have a permission. Fixed: there are no other roles and no exceptions.
+x-bdrouter-permissions:
+  staff.manage: [owner]
+  orgs.view: [owner, finance, support, catalog, readonly]
+  orgs.suspend: [owner, support]
+  org_limits.request: [owner, support]
+  org_limits.approve: [owner, support]
+  users.view: [owner, finance, support, catalog, readonly]
+  users.disable: [owner, support]
+  wallets.view: [owner, finance, support, readonly]
+  approvals.view: [owner, finance, support, catalog, readonly]
+  requests.view: [owner, finance, support, catalog, readonly]
+  audit.view: [owner, finance, readonly]
+# Which roles see the approval requests of a kind.
+x-bdrouter-approval-visibility:
+  manual_topup: [owner, finance, support]
+  wallet_adjustment: [owner, finance, support]
+  goodwill_credit: [owner, finance, support]
+  refund: [owner, finance, support]
+  price_change: [owner, finance, support, catalog, readonly]
+  fx_change: [owner, finance, support, catalog, readonly]
+  org_limit_change: [owner, finance, support, catalog, readonly]

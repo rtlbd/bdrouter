@@ -1,5 +1,6 @@
 // Command devseed loads the development seed into a migrated database and prints a new
-// API key on standard output, once. It is not part of the bdrouter binary and refuses to
+// API key on standard output, once. With -credit-org it gives an existing organization credit
+// instead, and prints nothing on standard output. It is not part of the bdrouter binary and refuses to
 // run without the flag -dev.
 package main
 
@@ -11,6 +12,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/google/uuid"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -34,6 +37,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	flags := flag.NewFlagSet("devseed", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dev := flags.Bool("dev", false, "confirm that DATABASE_URL names a development database")
+	var creditOrg uuid.UUID
+	flags.TextVar(&creditOrg, "credit-org", uuid.Nil, "give 500 BDT of fake credit to the organization with this `id`")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -41,14 +46,20 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		_, _ = fmt.Fprintln(stderr, "devseed: writes fake credit and prices; run it as \"devseed -dev\", on a development database only")
 		return exitUsage
 	}
-	if err := seed(ctx, getenv, stdout, stderr); err != nil {
+	credit := false
+	flags.Visit(func(f *flag.Flag) { credit = credit || f.Name == "credit-org" })
+	if credit && creditOrg == uuid.Nil {
+		_, _ = fmt.Fprintln(stderr, "devseed: -credit-org needs the id of an organization")
+		return exitUsage
+	}
+	if err := seed(ctx, getenv, creditOrg, stdout, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "devseed: %v\n", err)
 		return exitFailure
 	}
 	return exitOK
 }
 
-func seed(ctx context.Context, getenv func(string) string, stdout, stderr io.Writer) error {
+func seed(ctx context.Context, getenv func(string) string, creditOrg uuid.UUID, stdout, stderr io.Writer) error {
 	cfg, err := config.LoadDevSeed(getenv)
 	if err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
@@ -59,6 +70,13 @@ func seed(ctx context.Context, getenv func(string) string, stdout, stderr io.Wri
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 
+	if creditOrg != uuid.Nil {
+		if err := devseed.Credit(ctx, conn, creditOrg); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(stderr, "Organization %s has 500 BDT more. The credit is fake.\n", creditOrg)
+		return nil
+	}
 	key, err := devseed.Run(ctx, conn, cfg.APIKeyPepper)
 	if err != nil {
 		return err

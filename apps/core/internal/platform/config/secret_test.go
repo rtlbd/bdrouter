@@ -35,7 +35,7 @@ func TestSecretNeverPrints(t *testing.T) {
 	values := map[string]any{
 		"secret":                s,
 		"pointer":               &s,
-		"settings":              Serve{APIKeyPepper: s, Gateway: Gateway{ManagedDefaultKey: s}},
+		"settings":              Serve{Edge: Edge{APIKeyPeppers: Keys{Current: s}, Gateway: Gateway{ManagedDefaultKey: s}}, API: API{Sessions: Sessions{Key: s}}},
 		"exported fields":       exported,
 		"pointer to exported":   &exported,
 		"unexported fields":     unexported,

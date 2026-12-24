@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the development environment against the acceptance criteria of work package 1.4
-# (docs/DEVELOPMENT_ROADMAP.md): isolation, database roles, Valkey policy, recovery of the
-# gateway, restart, reset.
+# (docs/DEVELOPMENT_ROADMAP.md): isolation, database roles, Valkey users and policy, recovery of
+# the gateway, restart, reset. Since Phase 3 also which process has which secret, the processes of
+# Core run apart from each other, and the exported heads of the audit chain.
 #
 #   scripts/check-dev-stack.sh                      every service
 #   scripts/check-dev-stack.sh bifrost mailpit ...  these services and what they depend on
@@ -18,7 +19,9 @@ readonly compose_file=deploy/compose/docker-compose.dev.yml
 export COMPOSE_FILE="${COMPOSE_FILE:-$compose_file}"
 # Port 0 lets Docker choose a free one.
 export INFERENCE_PORT=0 MANAGEMENT_PORT=0 ADMIN_PORT=0 WEB_PORT=0 ADMIN_WEB_PORT=0 MAILPIT_PORT=0
+export AUDIT_EXPORT_INTERVAL=1s
 services=("$@")
+readonly parts=(core-edge core-api core-admin core-worker)
 
 # shellcheck source=/dev/null
 source .env.example
@@ -34,6 +37,12 @@ fail() { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 check() {
   local name=$1 output; shift
   if output=$("$@" 2>&1); then pass "$name"; else fail "$name${output:+: $output}"; fi
+}
+
+# not_running TEXT: without a list of services everything must run, so a check that is left out
+# because a service ended is a failure.
+not_running() {
+  if ((${#services[@]} > 0)); then printf '  not checked: %s\n' "$1"; else fail "$1"; fi
 }
 
 # equal NAME ACTUAL EXPECTED
@@ -57,8 +66,14 @@ in_service() { local service=$1; shift; compose exec -T "$service" "$@"; }
 # Quiet, because `refused` looks at the output.
 on_db_net() { compose --progress quiet run --rm --no-deps --entrypoint nc postgres-init -z -w 3 "$@"; }
 
-container() { compose ps --all --quiet "$1"; }
-running() { [[ -n "$(compose ps --quiet --status running "$1")" ]]; }
+# Runs nc with the network of a service whose image has no shell: in_net_of SERVICE HOST PORT.
+in_net_of() {
+  docker run --rm --network "container:$(container "$1")" --entrypoint nc \
+    "$(inspect postgres '{{.Config.Image}}')" -z -w 3 "$2" "$3"
+}
+
+container() { compose --profile split ps --all --quiet "$1"; }
+running() { [[ -n "$(compose --profile split ps --quiet --status running "$1")" ]]; }
 inspect() { docker inspect --format "$2" "$(container "$1")"; }
 
 # Runs SQL as the superuser through the socket of the container.
@@ -83,7 +98,7 @@ cleanup() {
     compose ps --all || true
     compose logs --tail 20 || true
   fi
-  compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+  compose --profile split --profile seed down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -102,6 +117,10 @@ check_images() {
 check_health() {
   section 'Health'
   local service
+  if ((${#services[@]} == 0)); then
+    equal 'every service runs' "$(compose ps --services --status running | sort | paste -sd ' ' -)" \
+      "$(compose config --services | grep -vxE 'postgres-init|migrate' | sort | paste -sd ' ' -)"
+  fi
   for service in $(compose ps --services --status running); do
     equal "$service" "$(inspect "$service" '{{if .State.Health}}{{.State.Health.Status}}{{else}}no health check{{end}}')" healthy
   done
@@ -113,7 +132,9 @@ check_health() {
 
 expected_networks() {
   case $1 in
-    core) echo 'app-net cache-net db-net gw-net' ;;
+    core | core-edge) echo 'app-net cache-net db-net gw-net' ;;
+    core-api | core-admin) echo 'app-net cache-net db-net' ;;
+    core-worker) echo 'db-net gw-net' ;;
     bifrost) echo 'gw-db-net gw-net' ;;
     mock-upstream) echo 'gw-net' ;;
     postgres) echo 'db-net gw-db-net' ;;
@@ -124,15 +145,21 @@ expected_networks() {
   esac
 }
 
-check_networks() {
-  section 'Networks'
-  local service networks network ports ip target port source
-  for service in $(compose ps --all --services); do
+check_membership() {
+  local service networks
+  for service in "$@"; do
     # shellcheck disable=SC2016 # a Go template, not shell
     networks=$(inspect "$service" '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')
     networks=$(sed "/^$/d; s/^${project}_//" <<<"$networks" | sort | paste -sd ' ' -)
     equal "$service is attached to $networks" "$networks" "$(expected_networks "$service")"
   done
+}
+
+check_networks() {
+  section 'Networks'
+  local service network ports ip target port source
+  # shellcheck disable=SC2046 # one word for each service
+  check_membership $(compose ps --all --services)
   for network in gw-net db-net gw-db-net cache-net; do
     docker network inspect "${project}_$network" >/dev/null 2>&1 || continue
     equal "$network has no route to the internet" \
@@ -153,8 +180,8 @@ check_networks() {
   if running bifrost; then
     check 'control: the gateway answers on gw-net' \
       in_service mock-upstream /mock-upstream healthcheck -url http://bifrost:8080/health
-    # postgres-init stands for every service that has db-net and not gw-net: migrate and seed,
-    # which have no shell, and later the parts of Core that do not need the gateway.
+    # postgres-init stands for every service that has db-net and not gw-net, such as migrate and
+    # seed, which have no shell.
     check 'control: a service of db-net alone reaches PostgreSQL' on_db_net postgres 5432
     refused 'a service of db-net alone cannot resolve the gateway' 'bad address' on_db_net bifrost 8080
     for ip in $(inspect bifrost '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'); do
@@ -165,6 +192,15 @@ check_networks() {
       refused 'the host cannot reach the gateway by its container address' 'curl: \((7|28)\)' \
         curl -sS --connect-timeout 3 --noproxy '*' -o /dev/null "http://$ip:8080/health"
     done
+  fi
+
+  if running bifrost && running valkey; then
+    refused 'the gateway cannot resolve Valkey' 'bad address' in_service bifrost nc -z -w 3 valkey 6379
+    refused 'Valkey cannot resolve the gateway' 'bad address' in_service valkey nc -z -w 3 bifrost 8080
+    refused 'Valkey cannot resolve PostgreSQL' 'bad address' in_service valkey nc -z -w 3 postgres 5432
+  fi
+  if running core && running mailpit; then
+    check 'control: core reaches the mail catcher' in_net_of core mailpit 1025
   fi
 
   # mailpit has the same network as the frontends, so it stands in when they are not started.
@@ -272,14 +308,211 @@ check_migrated_schema() {
     "$(admin_sql bdrouter "SELECT has_schema_privilege('bdrouter_app', 'migration', 'USAGE')")" f
 }
 
+# valkey USER PASSWORD COMMAND...: the client of the container as this user. -e makes a refusal fail.
+valkey() {
+  local user=$1 password=$2; shift 2
+  compose exec -T -e REDISCLI_AUTH="$password" valkey valkey-cli -e --raw --user "$user" "$@"
+}
+
 check_valkey() {
   section 'Valkey'
-  running valkey || { echo '  not checked: the service valkey was not started'; return; }
-  equal 'the eviction policy is volatile-lru' \
-    "$(in_service valkey valkey-cli --raw CONFIG GET maxmemory-policy | tail -n 1)" volatile-lru
-  check 'a memory limit makes the policy effective' \
-    test "$(in_service valkey valkey-cli --raw CONFIG GET maxmemory | tail -n 1)" -gt 0
+  running valkey || { not_running 'the service valkey was not started'; return; }
+  local memory user password
+  memory=$(valkey monitor "$VALKEY_MONITOR_PASSWORD" INFO memory | tr -d '\r')
+  equal 'the eviction policy is volatile-lru' "$(sed -n 's/^maxmemory_policy://p' <<<"$memory")" volatile-lru
+  check 'a memory limit makes the policy effective' test "$(sed -n 's/^maxmemory://p' <<<"$memory")" -gt 0
+
+  refused 'nobody gets in without a password' 'NOAUTH' \
+    in_service valkey env -u REDISCLI_AUTH valkey-cli -e PING
+  refused 'the default user is off' 'WRONGPASS' valkey default "$VALKEY_SERVE_PASSWORD" PING
+  # The rules have a test of their own, for which this shows that the server uses them:
+  # TestTheValkeyUsersHaveTheLeastRights in apps/core/cmd/bdrouter.
+  for user in core-edge core-api core-admin core-serve; do
+    password=VALKEY_$(tr '[:lower:]' '[:upper:]' <<<"${user#core-}")_PASSWORD
+    check "$user connects with its own password" valkey "$user" "${!password}" PING
+    refused "$user cannot connect with the password of another one" 'WRONGPASS' \
+      valkey "$user" "$VALKEY_MONITOR_PASSWORD" PING
+    refused "$user cannot run FLUSHALL" 'NOPERM' valkey "$user" "${!password}" FLUSHALL
+    refused "$user cannot run CONFIG" 'NOPERM' valkey "$user" "${!password}" CONFIG GET maxmemory
+    refused "$user cannot use other keys" 'NOPERM' valkey "$user" "${!password}" GET other
+  done
+  check 'control: core-edge writes the authentication cache' \
+    valkey core-edge "$VALKEY_EDGE_PASSWORD" SET bdr:auth:check x PX 5000
+  refused 'core-api cannot write the authentication cache' 'NOPERM' \
+    valkey core-api "$VALKEY_API_PASSWORD" SET bdr:auth:check x PX 5000
+  refused 'core-api cannot read it' 'NOPERM' valkey core-api "$VALKEY_API_PASSWORD" GET bdr:auth:check
+  check 'control: core-api removes entries' valkey core-api "$VALKEY_API_PASSWORD" DEL bdr:auth:check
+  refused 'core-admin cannot remove them' 'NOPERM' valkey core-admin "$VALKEY_ADMIN_PASSWORD" DEL bdr:auth:check
+  refused 'core-admin cannot reset the throttle of customers' 'NOPERM' \
+    valkey core-admin "$VALKEY_ADMIN_PASSWORD" DEL bdr:throttle:customer:login:subject:check
+  refused 'core-api cannot reset the throttle of staff' 'NOPERM' \
+    valkey core-api "$VALKEY_API_PASSWORD" DEL bdr:throttle:staff:login:subject:check
 }
+
+# Who may have each secret of .env.example (docs/SECURITY.md section 10.3).
+expected_holders() {
+  case $1 in
+    POSTGRES_PASSWORD) echo 'postgres postgres-init' ;;
+    BDROUTER_OWNER_PASSWORD) echo 'migrate postgres-init' ;;
+    BDROUTER_APP_PASSWORD) echo 'core core-admin core-api core-edge core-worker postgres-init' ;;
+    BDROUTER_RO_PASSWORD) echo 'postgres-init' ;;
+    BIFROST_DB_PASSWORD) echo 'bifrost postgres-init' ;;
+    VALKEY_SERVE_PASSWORD) echo 'core valkey' ;;
+    VALKEY_EDGE_PASSWORD) echo 'core-edge valkey' ;;
+    VALKEY_API_PASSWORD) echo 'core-api valkey' ;;
+    VALKEY_ADMIN_PASSWORD) echo 'core-admin valkey' ;;
+    VALKEY_MONITOR_PASSWORD) echo 'valkey' ;;
+    API_KEY_PEPPER) echo 'core core-api core-edge' ;;
+    AUTH_CACHE_MAC_KEY) echo 'core core-edge' ;;
+    CUSTOMER_*) echo 'core core-api' ;;
+    STAFF_*) echo 'core core-admin' ;;
+    BIFROST_VK_MANAGED_DEFAULT) echo 'bifrost core core-edge' ;;
+    BIFROST_ADMIN_*) echo 'bifrost core core-worker' ;;
+    BIFROST_ENCRYPTION_KEY | BIFROST_SETUP_TOKEN | MOCK_UPSTREAM_API_KEY) echo 'bifrost' ;;
+    *) echo 'nobody: the secret is not in this list' ;;
+  esac
+}
+
+# The processes that `core` runs as one. The web services stand for whoever faces the public.
+check_parts() {
+  section 'The processes of Core apart from each other'
+  running core || { not_running 'the service core was not started'; return; }
+  local part name value service holders target
+  # With the settings of `core`, which has every secret, none of them starts.
+  for part in edge api admin worker; do
+    refused "$part does not start with the secrets of the others" "must not be given to \"bdrouter $part\"" \
+      compose --progress quiet run --rm --no-deps core "$part"
+  done
+  check 'each starts with its own' compose --profile split up --detach --no-deps --wait --wait-timeout 90 "${parts[@]}"
+  check_membership "${parts[@]}"
+  for part in "${parts[@]}"; do
+    equal "$part publishes no port" "$(docker port "$(container "$part")")" ''
+  done
+  check 'control: core-edge reaches the gateway' in_net_of core-edge bifrost 8080
+  check 'control: core-worker reaches the gateway' in_net_of core-worker bifrost 8080
+  for part in core-api core-admin; do
+    check "control: $part reaches PostgreSQL" in_net_of "$part" postgres 5432
+    for target in bifrost $(inspect bifrost '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}'); do
+      refused "$part cannot reach the gateway as $target" '^$|bad address|unreachable|timed out' in_net_of "$part" "$target" 8080
+    done
+  done
+  refused 'core-worker cannot resolve Valkey' 'bad address' in_net_of core-worker valkey 6379
+
+  # By value, so that a secret in a URL or under another name counts.
+  # shellcheck disable=SC2016 # sed, not shell
+  while IFS='=' read -r name value; do
+    holders=''
+    for service in $(compose --profile split ps --all --services | sort); do
+      if [[ "$(inspect "$service" '{{range .Config.Env}}{{println .}}{{end}}')" == *"$value"* ]]; then
+        holders+="${holders:+ }$service"
+      fi
+    done
+    equal "$name is with: $holders" "$holders" "$(expected_holders "$name")"
+  done < <(sed -n '/^[A-Z_]*=[^$]*dev-only-/{/:\/\//!p}' .env.example)
+  check 'stop them' compose --profile split rm --stop --force "${parts[@]}"
+}
+
+# The metrics of Core, which only its internal listener has. mailpit has a client and is on a
+# network with Core.
+core_metrics() { in_service mailpit wget -q -O - http://core:9090/metrics; }
+# series PATTERN: the lines that match it. A counter of alerts has no line before its first alert, so
+# an answer without a line must not look like one that never came.
+series() {
+  local metrics
+  metrics=$(core_metrics) && grep -q '^go_goroutines ' <<<"$metrics" || { echo 'Core gave no metrics'; return; }
+  grep -E "$1" <<<"$metrics" || true
+}
+# value METRIC: the sum of the lines that begin with it.
+value() {
+  local lines
+  lines=$(series "^${1//[\{\}]/.}")
+  if [[ "$lines" == Core* ]]; then echo "$lines"; else awk '{ sum += $NF } END { print sum + 0 }' <<<"$lines"; fi
+}
+
+# An API answers without Valkey as well, so only its metrics show that it works with its user.
+check_core() {
+  section 'Core with Valkey'
+  running core && running mailpit || { not_running 'core and mailpit were not started'; return; }
+  local key address surface port
+  key=$(compose --progress quiet run --rm --build seed 2>/dev/null | tail -n 1)
+  address=$(docker port "$(container core)" 8080/tcp)
+  for _ in 1 2; do
+    check 'a request with a new key is answered' curl -sS --fail --max-time 30 -o /dev/null \
+      -H "Authorization: Bearer $key" -H 'content-type: application/json' \
+      -d '{"model":"mock-chat-1","messages":[{"role":"user","content":"check"}]}' "http://$address/v1/chat/completions"
+  done
+  equal 'the first one filled the cache' "$(value 'bdrouter_apikeys_cache_total{result="miss"}')" 1
+  equal 'the second one found the entry' "$(value 'bdrouter_apikeys_cache_total{result="hit"}')" 1
+  equal 'the limits are counted in Valkey' "$(value bdrouter_ratelimit_degraded)" 0
+  for surface in '8081 /api/v1' '8082 /admin/v1'; do
+    port=${surface% *}
+    equal "a login with a wrong password on port $port is refused" "$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+      -H 'content-type: application/json' -d '{"email":"nobody@example.invalid","password":"dev-only-wrong-password"}' \
+      "http://$(docker port "$(container core)" "$port/tcp")${surface#* }/auth/login")" 401
+  done
+  equal 'no part of Core had trouble with Valkey' \
+    "$(series '^bdrouter_(ratelimit|throttle|apikeys|apikeys_invalidation)_alerts_total')" ''
+}
+
+# The heads are a witness of the database, so they are not in its volume.
+check_audit_heads() {
+  section 'Heads of the audit chain'
+  running core || { not_running 'the service core was not started'; return; }
+  equal 'core keeps them in a volume of their own' \
+    "$(inspect core '{{range .Mounts}}{{.Name}} {{.Destination}}{{end}}')" "${project}_audit-heads /var/lib/bdrouter/audit"
+  equal 'PostgreSQL does not have it' "$(inspect postgres '{{range .Mounts}}{{.Name}} {{end}}' | grep -c audit || true)" 0
+  check_new_head
+  if running admin; then check_console; fi
+}
+
+staff_email='' staff_password=''
+
+# Making a staff user adds a row to the log. Core exports its head only after it verified the whole
+# chain and compared it with the heads that it exported before.
+check_new_head() {
+  local head exported=''
+  staff_email="check-$RANDOM@example.invalid"
+  # Standard output has the generated password alone.
+  staff_password=$(compose --progress quiet run --rm staff create -email "$staff_email" -role readonly 2>/dev/null) || true
+  check 'the operator command prints one password' test "$(wc -w <<<"$staff_password")" -eq 1
+  head=$(admin_sql bdrouter "SELECT seq || ' ' || encode(row_hash, 'hex') FROM audit_logs ORDER BY seq DESC LIMIT 1")
+  for _ in {1..30}; do
+    exported=$(exported_heads)
+    [[ -n "$head" && "$exported" == *"${head#* }"* ]] && break
+    sleep 1
+  done
+  if [[ -z "$head" ]]; then
+    fail 'making a staff user added no row to the audit log'
+  else
+    check "the head of row ${head%% *} is exported" grep -qF "${head#* }" <<<"$exported"
+  fi
+}
+
+# The staff console and the Admin API are one origin through the proxy of the admin container. The
+# port of this stack is a random one, but the pages of a real one are at ADMIN_BASE_URL.
+check_console() {
+  section 'Login of staff through the admin container'
+  local url answer cookie token
+  url="http://$(docker port "$(container admin)" 5174/tcp)/admin/v1"
+  # console ORIGIN PATH [CURL OPTIONS...]: the status and the headers of a POST with JSON.
+  console() {
+    local origin=$1 path=$2; shift 2
+    curl -sS --max-time 30 -o /dev/null -D - -X POST -H "Origin: $origin" -H 'content-type: application/json' "$@" "$url$path" | tr -d '\r'
+  }
+  local -a login=(-d "{\"email\":\"$staff_email\",\"password\":\"$staff_password\"}")
+  answer=$(console "$ADMIN_BASE_URL" /auth/login "${login[@]}")
+  equal 'the password of the operator command is accepted' "$(awk 'NR == 1 { print $2 }' <<<"$answer")" 200
+  cookie=$(sed -n 's/^set-cookie: \([^;]*\);.*/\1/Ip' <<<"$answer")
+  token=$(sed -n 's/^x-csrf-token: //Ip' <<<"$answer")
+  equal 'a page of another origin cannot log in' \
+    "$(console http://other.example.invalid /auth/login "${login[@]}" | awk 'NR == 1 { print $2 }')" 403
+  equal 'the session needs its CSRF token' \
+    "$(console "$ADMIN_BASE_URL" /auth/logout -H "Cookie: $cookie" | awk 'NR == 1 { print $2 }')" 403
+  equal 'with both the session can be ended' \
+    "$(console "$ADMIN_BASE_URL" /auth/logout -H "Cookie: $cookie" -H "X-Csrf-Token: $token" | awk 'NR == 1 { print $2 }')" 204
+}
+
+exported_heads() { docker cp "$(container core):/var/lib/bdrouter/audit/heads.jsonl" - 2>/dev/null | tar -xO 2>/dev/null || true; }
 
 # Bifrost can report healthy without a working profile; only an authenticated request shows it.
 # gateway_request KEY [MESSAGE]
@@ -292,7 +525,7 @@ gateway_request() {
 
 check_gateway() {
   section 'Gateway'
-  running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
+  running bifrost || { not_running 'the service bifrost was not started'; return; }
   check 'a request with the profile key reaches the mock provider' gateway_request "$BIFROST_VK_MANAGED_DEFAULT"
   refused 'a request with another key is refused' 'HTTP/1.1 401' gateway_request 'dev-only-wrong-key'
 }
@@ -301,7 +534,7 @@ check_gateway() {
 # (CT-13).
 check_negative_count() {
   section 'An impossible answer of a provider'
-  running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
+  running bifrost || { not_running 'the service bifrost was not started'; return; }
   local before
   before=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
   check 'the gateway answers' gateway_request "$BIFROST_VK_MANAGED_DEFAULT" '[[mock:{\"usage\":{\"prompt\":-10}}]]'
@@ -312,7 +545,7 @@ check_negative_count() {
 # SIGQUIT ends a Go process with an error, as a panic does.
 check_recovery() {
   section 'Recovery of the gateway'
-  running bifrost || { echo '  not checked: the service bifrost was not started'; return; }
+  running bifrost || { not_running 'the service bifrost was not started'; return; }
   local before after
   before=$(inspect bifrost '{{.RestartCount}} {{.State.StartedAt}}')
   check 'end the process with an error' in_service bifrost sh -c 'kill -QUIT 1'
@@ -337,13 +570,22 @@ readonly identifier='SELECT system_identifier FROM pg_control_system()'
 
 check_restart() {
   section 'Second start on the same volumes'
-  local before
+  local before heads=''
   before=$(admin_sql postgres "$identifier")
+  if running core; then
+    heads=$(exported_heads)
+    check 'control: heads were exported before' test -n "$heads"
+  fi
   check 'write a marker' sql bdrouter_owner bdrouter 'CREATE TABLE check_marker (id int)'
   check 'down' compose down
   check 'up' start
   equal 'PostgreSQL kept its cluster' "$(admin_sql postgres "$identifier")" "$before"
   check 'the marker is still there' sql bdrouter_owner bdrouter 'TABLE check_marker'
+  if [[ -n "$heads" ]]; then
+    check 'the exported heads are still there' grep -qxF "$(head -n 1 <<<"$heads")" <<<"$(exported_heads)"
+    check_new_head
+    equal 'the audit chain is intact' "$(value bdrouter_audit_alerts_total)" 0
+  fi
   check_health
   check_gateway
 }
@@ -366,6 +608,9 @@ check_networks
 check_roles
 check_migrated_schema
 check_valkey
+check_core
+check_audit_heads
+check_parts
 check_gateway
 check_negative_count
 check_recovery

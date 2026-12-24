@@ -1,13 +1,17 @@
 package inference
 
 import (
+	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 )
+
+const manyMessages = 2048
 
 func ptr[T any](v T) *T { return &v }
 
@@ -74,7 +78,7 @@ func TestParseChat(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, problem := parseChat([]byte(test.body))
+			got, problem := parseChat([]byte(test.body), manyMessages)
 			if problem != nil || !reflect.DeepEqual(got, test.want) {
 				t.Errorf("problem %+v\ngot  %+v\nwant %+v", problem, got, test.want)
 			}
@@ -149,7 +153,7 @@ func TestParseChatRefuses(t *testing.T) {
 		{with(`"stop":[""]`), invalid, "stop"},
 		{with(`"stop":3`), invalid, "stop"},
 	} {
-		_, problem := parseChat([]byte(test.body))
+		_, problem := parseChat([]byte(test.body), manyMessages)
 		if problem == nil {
 			t.Errorf("%.90s: accepted", test.body)
 			continue
@@ -170,7 +174,7 @@ func TestErrorsDoNotQuoteContent(t *testing.T) {
 		`{"model":"m","messages":[{"role":"user","content":"` + marker + `\ud800"}]}`,
 		`{"model":"m","temperature":"` + marker + `"}`,
 	} {
-		_, problem := parseChat([]byte(body))
+		_, problem := parseChat([]byte(body), manyMessages)
 		if problem == nil || strings.Contains(problem.Message+problem.Param, marker) {
 			t.Errorf("%s: got %+v", body, problem)
 		}
@@ -191,6 +195,125 @@ func TestOutputCap(t *testing.T) {
 	} {
 		if got := outputCap(test.requested, test.modelDefault, test.modelMax, platformOutputCap); got != test.want {
 			t.Errorf("%+v: got %d", test, got)
+		}
+	}
+}
+
+// list repeats an element.
+func list(element string, n int) string {
+	return "[" + strings.TrimSuffix(strings.Repeat(element+",", n), ",") + "]"
+}
+
+// names returns an object with so many members.
+func names(n int) string {
+	var text strings.Builder
+	for i := range n {
+		_, _ = fmt.Fprintf(&text, `,"%x":1`, i)
+	}
+	return "{" + strings.TrimPrefix(text.String(), ",") + "}"
+}
+
+func TestNamesOfAnObjectAreLimited(t *testing.T) {
+	with := func(member string) string {
+		return `{"model":"m","messages":[{"role":"user","content":"x"}],` + member + `}`
+	}
+	for name, test := range map[string]struct {
+		body string
+		ok   bool
+	}{
+		"as many as allowed":            {with(`"metadata":` + names(maxNames)), true},
+		"one more":                      {with(`"metadata":` + names(maxNames+1)), false},
+		"one more inside":               {with(`"metadata":{"a":[1,{"b":` + names(maxNames+1) + `}]}`), false},
+		"many small objects":            {with(`"metadata":{"a":` + list(names(maxNames), 50) + `}`), true},
+		"after an object that ended":    {with(`"metadata":{"a":` + names(maxNames) + `,"b":` + names(maxNames-1) + `}`), true},
+		"another field":                 {with(`"user":` + names(maxNames+1)), false},
+		"colons and brackets in a text": {with(`"metadata":{"a":"` + strings.Repeat(`:{[\"\\`, 1000) + `"}`), true},
+		"in a name":                     {with(`"metadata":{"` + strings.Repeat(`:`, 1000) + `":"\\"}`), true},
+		"in the prompt":                 {`{"model":"m","messages":[{"role":"user","content":"` + strings.Repeat(`{\"a\":1}`, 1000) + `"}]}`, true},
+	} {
+		_, problem := parseChat([]byte(test.body), manyMessages)
+		if test.ok != (problem == nil) {
+			t.Errorf("%s: %+v", name, problem)
+		}
+		if !test.ok && problem != nil && (problem.Status != 400 || problem.Code != "invalid_request" || !strings.Contains(problem.Message, "64 names")) {
+			t.Errorf("%s: %+v", name, problem)
+		}
+	}
+	// What is not JSON gets the answer that says so, and does not disturb the count.
+	for _, body := range []string{"", "}", "]", ":", `"`, `"\`, "{]}", strings.Repeat("[", 20_000), strings.Repeat(`{"a":`, 20_000)} {
+		if _, problem := parseChat([]byte(body), manyMessages); problem == nil {
+			t.Errorf("%.20s: accepted", body)
+		}
+	}
+}
+
+func TestListsAreLimited(t *testing.T) {
+	const text, part = `{"role":"user","content":"x"}`, `{"type":"text","text":"x"}`
+	inTwo := func(first, second int) string {
+		return `[{"role":"user","content":` + list(part, first) + `},{"role":"user","content":` + list(part, second) + `}]`
+	}
+	for name, test := range map[string]struct{ messages, more, param, message string }{
+		"as many messages as allowed": {list(text, 5), "", "", ""},
+		"one message more":            {list(text, 6), "", "messages", "At most 5 messages are allowed."},
+		"empty messages":              {list("{}", 6), "", "messages", "At most 5 messages are allowed."},
+		"no messages at all":          {list("null", 6), "", "messages", "At most 5 messages are allowed."},
+		"as many parts as allowed":    {inTwo(2, 3), "", "", ""},
+		"one part more":               {inTwo(3, 3), "", "messages", "At most 5 content parts are allowed in all messages together."},
+		"parts that are none":         {`[{"content":` + list("{}", 6) + `}]`, "", "messages", "At most 5 content parts are allowed in all messages together."},
+		"messages without parts":      {strings.Replace(inTwo(2, 3), "]}]", "]},"+text+"]", 1), "", "", ""},
+		"as many stops as allowed":    {list(text, 1), `,"stop":` + list(`"x"`, 4), "", ""},
+		"one stop more":               {list(text, 1), `,"stop":` + list(`"x"`, 5), "stop", "At most 4 stop sequences are allowed."},
+		"stops that are none":         {list(text, 1), `,"stop":` + list(`null`, 5), "stop", "At most 4 stop sequences are allowed."},
+		"the text ends in a list":     {`[` + text, "", "", "The request body is not a valid JSON object in UTF-8."},
+	} {
+		body := `{"model":"m","messages":` + test.messages + test.more + `}`
+		if name == "the text ends in a list" {
+			body = strings.TrimSuffix(body, "}")
+		}
+		_, problem := parseChat([]byte(body), 5)
+		if test.message == "" {
+			if problem != nil {
+				t.Errorf("%s: %+v", name, problem)
+			}
+			continue
+		}
+		if problem == nil || problem.Status != 400 || problem.Code != "invalid_request" || problem.Param != test.param || problem.Message != test.message {
+			t.Errorf("%s: %+v", name, problem)
+		}
+	}
+}
+
+// A body within the size limit must not take many times its size in memory.
+func TestALargeBodyTakesLittleMemory(t *testing.T) {
+	const size = 9_000_000
+	fill := func(begin, element, end string) []byte {
+		return []byte(`{"model":"m",` + begin + strings.TrimSuffix(strings.Repeat(element+",", size/(len(element)+1)), ",") + end)
+	}
+	for name, body := range map[string][]byte{
+		"messages":            fill(`"messages":[`, `{}`, `]}`),
+		"nulls":               fill(`"messages":[`, `null`, `]}`),
+		"parts":               fill(`"messages":[{"role":"user","content":[`, `{}`, `]}]}`),
+		"text parts":          fill(`"messages":[{"role":"user","content":[`, `{"type":"text","text":""}`, `]}]}`),
+		"messages with parts": fill(`"messages":[`, `{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":""}]}`, `]}`),
+		"stops":               fill(`"stop":[`, `""`, `]}`),
+		// The decoder remembers the names of an object to refuse a second one, whatever the field is.
+		"names of metadata":         []byte(`{"metadata":` + names(700_000) + `}`),
+		"names deep in metadata":    []byte(`{"metadata":{"a":[` + names(700_000) + `]}}`),
+		"names of a dropped field":  []byte(`{"user":` + names(700_000) + `}`),
+		"names of a wrong type":     []byte(`{"model":` + names(700_000) + `}`),
+		"names of a wrong role":     []byte(`{"messages":[{"role":` + names(700_000) + `}]}`),
+		"names of a stop":           []byte(`{"stop":[` + names(700_000) + `]}`),
+		"names after broken syntax": []byte(`{"model"::` + names(700_000) + `}`),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, problem := parseChat(body, manyMessages)
+		runtime.ReadMemStats(&after)
+		if problem == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if used := after.TotalAlloc - before.TotalAlloc; used > 2_000_000 {
+			t.Errorf("%s: %d bytes were allocated", name, used)
 		}
 	}
 }

@@ -3,7 +3,480 @@
  * Do not make direct changes to the file.
  */
 
-export type paths = Record<string, never>;
+export interface paths {
+    "/api/v1/auth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an account
+         * @description Creates the user, their personal organization and its wallet, and sends an email with a
+         *     link to verify the address. The answer is the same when the address is already registered.
+         *     When it was never verified and nobody ever logged in, the new password and the new name replace
+         *     the old ones and older links end. Otherwise nothing changes, and the owner of the address gets
+         *     a notice.
+         */
+        post: operations["register"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a session
+         * @description When the user has a confirmed second factor, `mfa_required` is `true` and the session can
+         *     only complete or abandon the login, with `POST /api/v1/auth/login/mfa` or
+         *     `POST /api/v1/auth/logout`.
+         *
+         *     A second cookie, `__Host-bdrouter_device`, marks the browser for 90 days. It opens nothing.
+         *     Attempts from a marked browser are counted apart, so that wrong attempts of strangers do not
+         *     keep the owner of the account waiting.
+         */
+        post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login/mfa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete a login with the second factor
+         * @description The session becomes a full one and gets a new token. A session that waits for the second factor
+         *     ends 10 minutes after the password, and after 10 wrong codes in a row, of which the user is
+         *     told by email.
+         */
+        post: operations["completeLogin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** End the session */
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/verify-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm an email address
+         * @description Needs the token of the email and the password of the registration. So nobody who opens the
+         *     link of a registration that somebody else began confirms the password of that person. A wrong
+         *     password does not use up the token.
+         */
+        post: operations["verifyEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/verify-email/resend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the verification email again
+         * @description For the address in `email`, or without it for the user of the session. A new email makes the
+         *     links of older ones invalid. Nothing is sent to an address that is unknown or verified, and
+         *     the answer does not say so. The session, and with it the CSRF token, matters only without
+         *     `email`.
+         */
+        post: operations["resendVerificationEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password/forgot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send an email to reset the password
+         * @description A new email makes the links of older ones invalid.
+         */
+        post: operations["forgotPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set a new password with the token of an email
+         * @description Revokes every session of the user. The second factor stays: the next login asks for it. The
+         *     token works once. It also proves the address: an address that was not verified is verified, and
+         *     a second factor and API keys that were set up before are removed. An email lists the API keys
+         *     that still work.
+         */
+        post: operations["resetPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password/change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change the password
+         * @description Gives the session a new token and revokes every other session of the user.
+         */
+        post: operations["changePassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/mfa/totp/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin to set up the second factor
+         * @description Creates a secret for an authenticator app and shows it once. The factor does not count
+         *     before `POST /api/v1/auth/mfa/totp/verify` confirms it. Enrolling again before that replaces
+         *     the secret.
+         */
+        post: operations["enrollTotp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/mfa/totp/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the second factor with a first code
+         * @description The session counts as one with a completed second factor and gets a new token. Every other
+         *     session of the user has to complete the second factor before its next request, or, when it
+         *     began more than 10 minutes ago, sign in again.
+         */
+        post: operations["verifyTotp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/mfa/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove the second factor and its recovery codes
+         * @description The session gets a new token. Without a factor the request changes nothing and succeeds, and the
+         *     session keeps its token.
+         */
+        delete: operations["removeTotp"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/mfa/recovery-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a new set of recovery codes
+         * @description Shows the codes once and makes the previous set invalid.
+         */
+        post: operations["createRecoveryCodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the active sessions of the user */
+        get: operations["listSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one session of the user
+         * @description Revoking the session of the request itself is a logout and clears the cookie.
+         */
+        delete: operations["revokeSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the signed-in user and their organizations
+         * @description Also the way to get the CSRF token again after the page was reloaded.
+         */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the organizations of the user
+         * @description Exactly one for now, the personal organization.
+         */
+        get: operations["listOrganizations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one organization */
+        get: operations["getOrganization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit an organization */
+        patch: operations["updateOrganization"];
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/notification-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the notification settings */
+        get: operations["getNotificationSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit the notification settings */
+        patch: operations["updateNotificationSettings"];
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the API keys
+         * @description Revoked and expired keys are part of the list.
+         */
+        get: operations["listApiKeys"];
+        put?: never;
+        /**
+         * Create an API key
+         * @description The answer is the only place that ever shows the full key. A key lives longer than the session
+         *     that makes it, so the request needs the password again. The user gets an email about the new
+         *     key. The number of active keys of an organization is limited, by default to 100. A rotation
+         *     works at the limit too.
+         */
+        post: operations["createApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/api-keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one API key */
+        get: operations["getApiKey"];
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an API key
+         * @description The key stops working at once, in the worst case after 30 seconds. Its record stays, with the
+         *     status `revoked`. Revoking it again changes nothing and succeeds.
+         */
+        delete: operations["revokeApiKey"];
+        options?: never;
+        head?: never;
+        /**
+         * Edit an API key
+         * @description The inference API follows the change within 30 seconds. A change that lets the key do more needs
+         *     the password again: another scope, model or network, a restriction, a limit or an expiry
+         *     removed, a higher limit, a later expiry.
+         */
+        patch: operations["updateApiKey"];
+        trace?: never;
+    };
+    "/api/v1/orgs/{org_id}/api-keys/{key_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace an API key
+         * @description Creates a new key with a new id, a new prefix and the settings of the old one, and revokes the
+         *     old one. There is no time in which both work, apart from the 30 seconds that a revocation can
+         *     take. The request needs the password again, and the user gets an email about the new key.
+         */
+        post: operations["rotateApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
@@ -17,11 +490,14 @@ export interface components {
             title: string;
             /** @description The HTTP status. */
             status: number;
+            /** @description For humans. More about this occurrence, never with a secret in it. */
+            detail?: string;
             /**
              * @description A stable code. New codes can appear within an existing status.
              * @example not_found
-             * @example request_too_large
-             * @example internal_error
+             * @example validation_failed
+             * @example unauthenticated
+             * @example idempotency_replay
              */
             code: string;
             /**
@@ -29,6 +505,304 @@ export interface components {
              * @description The value of the `x-request-id` response header.
              */
             request_id: string;
+            /** @description Only with `validation_failed`. One entry for each invalid field or parameter. */
+            errors?: {
+                /** @description The name of the field, or of the query parameter or header. */
+                field: string;
+                message: string;
+            }[];
+            /**
+             * @description Only with `idempotency_replay`. What the first request created or changed.
+             * @enum {string}
+             */
+            resource_type?: "api_key" | "totp_factor";
+            /**
+             * Format: uuid
+             * @description Only with `idempotency_replay`.
+             */
+            resource_id?: string;
+        };
+        /** Format: email */
+        Email: string;
+        /** @description Length counts, not the kinds of characters. A known breached password can be refused. */
+        NewPassword: string;
+        CurrentPassword: string;
+        /** @description The code of the authenticator app. Each code works once. */
+        TotpCode: string;
+        /** @description One of the recovery codes. Each works once. */
+        RecoveryCode: string;
+        /** @description The token of the link in the email. */
+        EmailToken: string;
+        LimitValue: number | null;
+        Acknowledgement: {
+            /** @description For humans. The text is the same in every case. */
+            message: string;
+        };
+        RegisterRequest: {
+            email: components["schemas"]["Email"];
+            password: components["schemas"]["NewPassword"];
+            display_name: string;
+        };
+        LoginRequest: {
+            email: components["schemas"]["Email"];
+            password: components["schemas"]["CurrentPassword"];
+        };
+        LoginResult: {
+            /** @description Whether the login still needs the second factor. */
+            mfa_required: boolean;
+            /** @description The user, or `null` as long as the second factor is missing. */
+            user: components["schemas"]["User"] | null;
+        };
+        MfaLoginResult: {
+            user: components["schemas"]["User"];
+        };
+        /** @description Either `code` or `recovery_code`. */
+        SecondFactor: {
+            code?: components["schemas"]["TotpCode"];
+            recovery_code?: components["schemas"]["RecoveryCode"];
+        };
+        VerifyEmailRequest: {
+            token: components["schemas"]["EmailToken"];
+            /** @description The password of the registration. */
+            password: components["schemas"]["CurrentPassword"];
+        };
+        ResendVerificationRequest: {
+            email?: components["schemas"]["Email"];
+        };
+        ForgotPasswordRequest: {
+            email: components["schemas"]["Email"];
+        };
+        ResetPasswordRequest: {
+            token: components["schemas"]["EmailToken"];
+            new_password: components["schemas"]["NewPassword"];
+        };
+        ChangePasswordRequest: {
+            current_password: components["schemas"]["CurrentPassword"];
+            new_password: components["schemas"]["NewPassword"];
+        };
+        EnrollTotpRequest: {
+            current_password: components["schemas"]["CurrentPassword"];
+        };
+        VerifyTotpRequest: {
+            code: components["schemas"]["TotpCode"];
+        };
+        /**
+         * @description Proves again who is asking. A user with a confirmed second factor also sends `code` or
+         *     `recovery_code`, unless this session completed the second factor within the last 10 minutes.
+         */
+        Reauthentication: {
+            current_password: components["schemas"]["CurrentPassword"];
+            code?: components["schemas"]["TotpCode"];
+            recovery_code?: components["schemas"]["RecoveryCode"];
+        };
+        TotpEnrollment: {
+            /** @description The secret in base 32, for typing it into the app. */
+            secret: string;
+            /** @description The same secret as an `otpauth://totp/` address, for a QR code. */
+            otpauth_uri: string;
+        };
+        RecoveryCodes: {
+            recovery_codes: string[];
+        };
+        Session: {
+            /** Format: uuid */
+            id: string;
+            ip: string | null;
+            user_agent: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description Not updated with every request.
+             */
+            last_seen_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** @description Whether this is the session of the request. */
+            current: boolean;
+        };
+        SessionList: {
+            data: components["schemas"]["Session"][];
+            next_cursor: string | null;
+        };
+        User: {
+            /** Format: uuid */
+            id: string;
+            email: components["schemas"]["Email"];
+            /** Format: date-time */
+            email_verified_at: string | null;
+            display_name: string | null;
+            /** @enum {string} */
+            status: "active" | "suspended" | "deleted";
+            /** @description Whether the user has a confirmed second factor. */
+            mfa_enabled: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        Me: {
+            user: components["schemas"]["User"];
+            organizations: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+                slug: string;
+                type: components["schemas"]["OrganizationType"];
+                /** @enum {string} */
+                role: "owner";
+            }[];
+        };
+        /** @enum {string} */
+        OrganizationType: "personal";
+        Organization: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            slug: string;
+            type: components["schemas"]["OrganizationType"];
+            /** @enum {string} */
+            status: "active" | "suspended" | "closed";
+            /** @description The ISO 3166-1 alpha-2 code. */
+            country: string | null;
+            /** Format: email */
+            billing_email: string | null;
+            limits: components["schemas"]["OrganizationLimits"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Set by BDRouter. `null` means that the default of the platform applies. */
+        OrganizationLimits: {
+            /** @description Requests per minute. */
+            rpm_limit: components["schemas"]["LimitValue"];
+            /** @description Tokens per minute, counted with the estimate before a request is sent. */
+            tpm_limit: components["schemas"]["LimitValue"];
+            max_concurrent_requests: components["schemas"]["LimitValue"];
+        };
+        OrganizationList: {
+            data: components["schemas"]["Organization"][];
+            next_cursor: string | null;
+        };
+        /** @description A field that is left out keeps its value. */
+        UpdateOrganizationRequest: {
+            name?: string;
+            /** @description The ISO 3166-1 alpha-2 code. */
+            country?: string | null;
+            /** Format: email */
+            billing_email?: string | null;
+        };
+        NotificationSettings: {
+            /** @description Whether a notice is wanted when the balance runs low. */
+            low_balance_enabled: boolean;
+            /** @description Further recipients of notices about money. */
+            billing_emails: components["schemas"]["Email"][];
+            /** Format: date-time */
+            low_balance_last_sent_at: string | null;
+        };
+        /** @description A field that is left out keeps its value. */
+        UpdateNotificationSettingsRequest: {
+            low_balance_enabled?: boolean;
+            billing_emails?: components["schemas"]["Email"][];
+        };
+        /** @enum {string} */
+        ApiKeyStatus: "active" | "revoked" | "expired";
+        /** @description What the key may be used for. No scope implies another one. */
+        ApiKeyScopes: ("inference" | "models.read")[];
+        /** @description The slugs of the models that the key may use. `null` means every model of the organization. */
+        AllowedModels: string[] | null;
+        /**
+         * @description The address ranges, in CIDR notation, from which the key may be used. `null` means every
+         *     address. A single address is written with `/32` or `/128`.
+         * @example [
+         *       "192.0.2.0/24",
+         *       "2001:db8::/32"
+         *     ]
+         */
+        AllowedIps: string[] | null;
+        ApiKey: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /**
+             * Format: uuid
+             * @description The id of the user who created the key.
+             */
+            created_by: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description The public part of the key, 12 characters. Not a secret. */
+            key_prefix: string;
+            /** @description The last four characters of the key. They are not part of the secret. */
+            last4: string;
+            status: components["schemas"]["ApiKeyStatus"];
+            scopes: components["schemas"]["ApiKeyScopes"];
+            allowed_models: components["schemas"]["AllowedModels"];
+            allowed_ips: components["schemas"]["AllowedIps"];
+            /** @description Requests per minute of this key. `null` means that only the organization is limited. */
+            rpm_limit: components["schemas"]["LimitValue"];
+            /** @description Tokens per minute of this key. `null` means that only the organization is limited. */
+            tpm_limit: components["schemas"]["LimitValue"];
+            /** Format: date-time */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @description Updated some time after a request.
+             */
+            last_used_at: string | null;
+            /** Format: date-time */
+            revoked_at: string | null;
+        };
+        ApiKeyWithSecret: components["schemas"]["ApiKey"] & {
+            /** @description The full key. It is shown here once and cannot be read again. */
+            key: string;
+        };
+        ApiKeyList: {
+            data: components["schemas"]["ApiKey"][];
+            next_cursor: string | null;
+        };
+        /**
+         * @description A code of the authenticator. Needed when the user has a confirmed second factor, unless this
+         *     session completed the second factor within the last 10 minutes.
+         */
+        KeyChangeCode: components["schemas"]["TotpCode"];
+        CreateApiKeyRequest: {
+            current_password: components["schemas"]["CurrentPassword"];
+            code?: components["schemas"]["KeyChangeCode"];
+            name: string;
+            /** @description Both scopes when the field is left out. */
+            scopes?: components["schemas"]["ApiKeyScopes"];
+            allowed_models?: components["schemas"]["AllowedModels"];
+            allowed_ips?: components["schemas"]["AllowedIps"];
+            rpm_limit?: components["schemas"]["LimitValue"];
+            tpm_limit?: components["schemas"]["LimitValue"];
+            /**
+             * Format: date-time
+             * @description A time in the future. `null` means that the key does not expire.
+             */
+            expires_at?: string | null;
+        };
+        RotateApiKeyRequest: {
+            current_password: components["schemas"]["CurrentPassword"];
+            code?: components["schemas"]["KeyChangeCode"];
+        };
+        /**
+         * @description A field that is left out keeps its value. `current_password` is needed only for a change that
+         *     lets the key do more.
+         */
+        UpdateApiKeyRequest: {
+            current_password?: components["schemas"]["CurrentPassword"];
+            code?: components["schemas"]["KeyChangeCode"];
+            name?: string;
+            scopes?: components["schemas"]["ApiKeyScopes"];
+            allowed_models?: components["schemas"]["AllowedModels"];
+            allowed_ips?: components["schemas"]["AllowedIps"];
+            rpm_limit?: components["schemas"]["LimitValue"];
+            tpm_limit?: components["schemas"]["LimitValue"];
+            /**
+             * Format: date-time
+             * @description A time in the future. `null` means that the key does not expire.
+             */
+            expires_at?: string | null;
         };
     };
     responses: {
@@ -42,21 +816,1213 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description `rate_limited`: too many attempts. */
+        TooManyRequests: {
+            headers: {
+                "x-request-id": components["headers"]["XRequestId"];
+                "retry-after": components["headers"]["RetryAfter"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
     };
     parameters: {
         /** @description The largest number of items to return. */
         Limit: number;
         /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
         Cursor: string;
-        /** @description Makes a `POST` request safe to repeat. An opaque string; a UUID is recommended. */
+        /**
+         * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+         *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+         *     route, and it is kept for 24 hours.
+         *
+         *     A repetition with the same body executes nothing. Its answer depends on
+         *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+         *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+         *     409 `idempotency_key_reused`.
+         */
         IdempotencyKey: string;
+        /** @description The id of the organization. */
+        OrgId: string;
+        /** @description The id of the API key. */
+        KeyId: string;
     };
     requestBodies: never;
     headers: {
         /** @description The id that BDRouter gave to the request. */
         XRequestId: string;
+        /**
+         * @description The CSRF token of the session, to be sent back in the request header of the same name. It
+         *     replaces the one received before.
+         */
+        XCsrfToken: string;
+        /** @description Sets the session cookie, or clears it at the end of a session. */
+        SetCookie: string;
+        /** @description The number of seconds to wait before the next attempt. */
+        RetryAfter: number;
     };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
-export type operations = Record<string, never>;
+export interface operations {
+    register: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted, whether or not the address was registered before. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Acknowledgement"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the request comes from another site. */
+            403: components["responses"]["Problem"];
+            /** @description `idempotency_in_progress`, `idempotency_key_reused`. */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     The password policy counts as validation.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description The session has begun. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "x-csrf-token": components["headers"]["XCsrfToken"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResult"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `invalid_credentials`, whatever is wrong: the address, the password, the state of the
+             *     account, or an address that is not verified yet. `detail` tells everybody to check the
+             *     address and the password, and to open the link in the email after a registration.
+             */
+            401: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the request comes from another site. */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    completeLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecondFactor"];
+            };
+        };
+        responses: {
+            /** @description The login is complete. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "x-csrf-token": components["headers"]["XCsrfToken"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaLoginResult"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the code is wrong, or it was used before.
+             */
+            401: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the CSRF token is missing or wrong. */
+            403: components["responses"]["Problem"];
+            /** @description `conflict`: the login is already complete. */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session is revoked and the cookie is cleared. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the CSRF token is missing or wrong. */
+            403: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    verifyEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyEmailRequest"];
+            };
+        };
+        responses: {
+            /** @description The address is verified. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    /** @description Marks the browser, as a login does. */
+                    "set-cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `invalid_credentials`: the token is unknown, used or expired, or the password is wrong. */
+            401: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the request comes from another site. */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    resendVerificationEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResendVerificationRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted, whether or not an email is sent. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Acknowledgement"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the CSRF token is missing or wrong. */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     `email` is missing and there is no session.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    forgotPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted, whether or not the address is registered. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Acknowledgement"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the request comes from another site. */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    resetPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description The new password is set. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    /** @description Marks the browser, as a login does. */
+                    "set-cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `invalid_credentials`: the token is unknown, used or expired. */
+            401: components["responses"]["Problem"];
+            /** @description `csrf_failed`: the request comes from another site. */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     The password policy counts as validation. The token stays valid.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    changePassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description The new password is set. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "x-csrf-token": components["headers"]["XCsrfToken"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the current password is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     The password policy counts as validation.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    enrollTotp: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrollTotpRequest"];
+            };
+        };
+        responses: {
+            /** @description The secret, shown once. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpEnrollment"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the current password is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the user has a confirmed factor.
+             *     `idempotency_replay`, with `resource_type` `totp_factor`.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    verifyTotp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyTotpRequest"];
+            };
+        };
+        responses: {
+            /** @description The factor is confirmed. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "x-csrf-token": components["headers"]["XCsrfToken"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `conflict`: there is no factor that waits for its confirmation. */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    removeTotp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reauthentication"];
+            };
+        };
+        responses: {
+            /** @description The user has no second factor. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    /** @description The new CSRF token of the session. Only when a factor was removed. */
+                    "x-csrf-token"?: string;
+                    /** @description The new token of the session. Only when a factor was removed. */
+                    "set-cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the password or the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createRecoveryCodes: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reauthentication"];
+            };
+        };
+        responses: {
+            /** @description The codes, shown once. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryCodes"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the password or the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the user has no confirmed factor.
+             *     `idempotency_replay`, with `resource_type` `totp_factor`, the factor of the codes.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of sessions. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokeSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the session. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session is revoked. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "set-cookie": components["headers"]["SetCookie"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no session of the user. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    "x-csrf-token": components["headers"]["XCsrfToken"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listOrganizations: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of organizations. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The organization. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Organization"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrganizationRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed organization. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Organization"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many changes. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateNotificationSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateNotificationSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed settings. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettings"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many changes. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listApiKeys: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                status?: components["schemas"]["ApiKeyStatus"];
+            };
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of keys. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The new key with its secret, shown once. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyWithSecret"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the password or the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the organization has as many active keys as it may have.
+             *     `idempotency_replay`, with `resource_type` `api_key`. Whoever lost the secret revokes the
+             *     key and creates another one.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     An unknown scope, an unknown model and an invalid address range count as validation.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+                /** @description The id of the API key. */
+                key_id: components["parameters"]["KeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key, without its secret. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /** @description `mfa_required`: the login is not complete. */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such key in this organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokeApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+                /** @description The id of the API key. */
+                key_id: components["parameters"]["KeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key is revoked. */
+            204: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such key in this organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+                /** @description The id of the API key. */
+                key_id: components["parameters"]["KeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed key. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKey"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the password or the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `reauthentication_required`: the change lets the key do more, and `current_password` is
+             *     missing.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such key in this organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /** @description `conflict`: the key is revoked or expired. */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    rotateApiKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The id of the organization. */
+                org_id: components["parameters"]["OrgId"];
+                /** @description The id of the API key. */
+                key_id: components["parameters"]["KeyId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The new key with its secret, shown once. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiKeyWithSecret"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /**
+             * @description `unauthenticated`: no valid session.
+             *     `invalid_credentials`: the password or the code is wrong.
+             */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such key in this organization, or the user is not its member. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the key is revoked or expired.
+             *     `idempotency_replay`, with `resource_type` `api_key` and the id of the new key.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `rate_limited`: too many attempts. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+}

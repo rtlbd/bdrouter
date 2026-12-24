@@ -1,5 +1,6 @@
 // Package archcheck enforces ADR-04: all knowledge of the AI gateway product lives in
-// the adapter package, behind the port internal/aigateway.
+// the adapter package, behind the port internal/aigateway. It also keeps the queries that cross
+// organizations away from everything but the Admin API.
 package archcheck
 
 import (
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +21,12 @@ const (
 	adapter    = port + "/bifrost"
 	self       = "internal/archcheck" // this package has to name what it forbids
 	wiringFile = "cmd/bdrouter/gateway.go"
+
+	backoffice = "internal/backoffice" // its queries are not limited to one organization
 )
+
+// mayImportBackoffice are the Admin API and the package that wires the binary together.
+var mayImportBackoffice = []string{backoffice, "internal/admin", "cmd/bdrouter"}
 
 // forbiddenImport matches the gateway's own Go modules. Core integrates over HTTP only
 // (ADR-03), so not even the adapter may import them.
@@ -107,6 +114,9 @@ func checkImports(name string, source []byte) ([]Violation, error) {
 		}
 		if within(imported, module+"/"+adapter) && !mayImportAdapter {
 			found = append(found, Violation{name, line, "only " + port + " and " + wiringFile + " may import the gateway adapter"})
+		}
+		if within(imported, module+"/"+backoffice) && !slices.Contains(mayImportBackoffice, path.Dir(name)) {
+			found = append(found, Violation{name, line, "only internal/admin may import " + backoffice + ", whose queries cross organizations"})
 		}
 	}
 	return found, nil

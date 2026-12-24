@@ -1,4 +1,5 @@
-# The default rules plus two credential formats that BDRouter defines or uses.
+# The default rules, two credential formats that BDRouter defines or uses, and passwords in URLs.
+# Exceptions belong here only: the scan ignores gitleaks:allow comments and refuses a .gitleaksignore file.
 # The same configuration serves CI, `make secret-scan` and the pre-commit hook.
 title = "BDRouter secret scan"
 
@@ -23,3 +24,20 @@ keywords = ["sk-bf-"]
 description = "Development placeholder"
 regexTarget = "match"
 regexes = ['''\bsk-bf-dev-only-[a-z0-9-]+$''']
+
+# DATABASE_URL and the like: the default rules do not look into the user part of a URL.
+# They do allow variables such as ${DB_PASSWORD} everywhere. JSON may write "/" as "\/".
+[[rules]]
+id = "url-password"
+description = "Password in a URL"
+regex = ''':\\?/\\?/[^\s:/]*:([^\s@"'`<>]{8,})@'''
+secretGroup = 1
+keywords = ["://", ':\/\/']
+
+[[rules.allowlists]]
+description = "Development placeholder, or the word password in an example"
+regexes = ['''^dev-only-[a-z0-9-]+$''', '''^password$''']
+
+[[rules.allowlists]]
+description = "Port, path and a later @ in a URL without a password"
+regexes = ['''^[0-9]{1,5}\\?[/?#][^:]*$''']

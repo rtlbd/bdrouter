@@ -44,15 +44,17 @@ const PepperVersion = 1
 var ErrMalformed = errors.New("malformed API key")
 
 // Key is a well-formed API key. Printing or logging it shows the public prefix only.
-type Key struct{ text string }
+type Key struct{ text config.Secret }
 
 // Generate returns a new random key.
 func Generate() Key {
 	secret := make([]byte, secretBytes)
 	_, _ = rand.Read(secret) // never returns an error
 	text := scheme + rand.Text()[:prefixLength] + "_" + base62(new(big.Int).SetBytes(secret), secretLength)
-	return Key{text + checksum(text)}
+	return newKey(text + checksum(text))
 }
+
+func newKey(text string) Key { return Key{config.NewSecret(text)} }
 
 // Parse accepts a string in the exact form of an API key with a correct checksum.
 func Parse(s string) (Key, error) {
@@ -61,22 +63,22 @@ func Parse(s string) (Key, error) {
 		s[secretEnd:] != checksum(s[:secretEnd]) {
 		return Key{}, ErrMalformed
 	}
-	return Key{s}, nil
+	return newKey(s), nil
 }
 
 // Prefix returns the public lookup identifier.
-func (k Key) Prefix() string { return k.text[len(scheme):prefixEnd] }
+func (k Key) Prefix() string { return k.Reveal()[len(scheme):prefixEnd] }
 
 // Last4 returns the last four characters, which the console displays.
-func (k Key) Last4() string { return k.text[keyLength-4:] }
+func (k Key) Last4() string { return k.Reveal()[keyLength-4:] }
 
 // Reveal returns the whole key. It is shown to its owner once and never stored.
-func (k Key) Reveal() string { return k.text }
+func (k Key) Reveal() string { return k.text.Reveal() }
 
 // Hash returns the HMAC-SHA-256 of the secret part under the pepper.
 func (k Key) Hash(pepper config.Secret) []byte {
 	mac := hmac.New(sha256.New, []byte(pepper.Reveal()))
-	mac.Write([]byte(k.text[secretStart:secretEnd]))
+	mac.Write([]byte(k.Reveal()[secretStart:secretEnd]))
 	return mac.Sum(nil)
 }
 
@@ -86,10 +88,11 @@ func (k Key) Matches(pepper config.Secret, storedHash []byte) bool {
 }
 
 func (k Key) redacted() string {
-	if k.text == "" {
+	text := k.Reveal()
+	if text == "" {
 		return scheme
 	}
-	return k.text[:secretStart] + "[REDACTED]"
+	return text[:secretStart] + "[REDACTED]"
 }
 
 // Format covers every fmt verb.

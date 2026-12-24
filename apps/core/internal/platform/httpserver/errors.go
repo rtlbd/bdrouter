@@ -25,16 +25,16 @@ func WriteOpenAIError(w http.ResponseWriter, _ *http.Request, e APIError) {
 		Code    string  `json:"code"`
 		Param   *string `json:"param"`
 	}
-	body := object{Message: e.Message, Type: openAIType(e.Status), Code: e.Code}
+	body := object{Message: e.Message, Type: OpenAIErrorType(e.Status), Code: e.Code}
 	if e.Param != "" {
 		body.Param = &e.Param
 	}
 	writeJSON(w, "application/json", e.Status, map[string]object{"error": body})
 }
 
-// openAIType follows the error table of the API specification, in which the HTTP
-// status determines the type.
-func openAIType(status int) string {
+// OpenAIErrorType returns the type of an error. It follows the error table of the API
+// specification, in which the HTTP status determines the type.
+func OpenAIErrorType(status int) string {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return "invalid_request_error"

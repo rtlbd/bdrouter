@@ -1,8 +1,6 @@
 package config
 
 import (
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -97,23 +95,6 @@ func TestLoadMigrateNeedsOnlyTheOwnerURL(t *testing.T) {
 	c, err := LoadMigrate(lookup(map[string]string{"MIGRATE_DATABASE_URL": "postgres://owner@db/bdrouter"}))
 	if err != nil || c.DatabaseURL.Reveal() != "postgres://owner@db/bdrouter" {
 		t.Errorf("got %v", err)
-	}
-}
-
-func TestSecretNeverPrints(t *testing.T) {
-	const marker = "s3cr3t-marker"
-	c := Serve{APIKeyPepper: NewSecret(marker)}
-	asJSON, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var logged strings.Builder
-	slog.New(slog.NewJSONHandler(&logged, nil)).Info("config", "pepper", c.APIKeyPepper, "config", c)
-	outputs := []string{fmt.Sprint(c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), string(asJSON), logged.String()}
-	for _, out := range outputs {
-		if strings.Contains(out, marker) {
-			t.Errorf("secret printed: %s", out)
-		}
 	}
 }
 

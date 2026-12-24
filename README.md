@@ -17,7 +17,8 @@ which runs unmodified behind a private network and is spoken to over HTTP only.
 | Docker Engine with Compose v2 | Engine 28 or newer: older ones do not know the isolated networks that the environment uses |
 | Go | 1.21 or newer; it downloads the pinned toolchain (1.27.5) itself |
 | Node.js and pnpm | Node 22; the pnpm version is pinned in `package.json` |
-| GNU Make, Git, Bash | any recent version |
+| GNU Make | 4 or newer. macOS ships 3.81, which the Makefile refuses: run `brew install make` and use `gmake` |
+| Git, Bash | any recent version |
 
 ## Start the development environment
 

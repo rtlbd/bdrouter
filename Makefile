@@ -1,5 +1,11 @@
 # One entry point for local work and CI. `make help` lists the targets.
 
+# Older versions, such as the 3.81 of macOS, ignore .SHELLFLAGS without a word. A recipe
+# with a pipe or a loop would then report success although a check in it failed.
+ifeq ($(filter-out 0.% 1.% 2.% 3.%,$(MAKE_VERSION)),)
+$(error GNU Make 4 or newer is required, this is version $(MAKE_VERSION). On macOS: brew install make, then run gmake instead of make)
+endif
+
 SHELL         := /bin/bash
 .SHELLFLAGS   := -eu -o pipefail -c
 .DEFAULT_GOAL := help
@@ -22,7 +28,7 @@ GOVULNCHECK   := $(BIN)/$(GOVULNCHECK_VERSION)/govulncheck
 GO_MODULES := apps/core tests
 
 # Packages of the tests module that need running containers have their own targets.
-UNIT_TEST_PACKAGES = $$(go list ./... | grep -Ev '/(contract|e2e)(/|$$)')
+UNIT_TEST_PACKAGES = $$(go list ./... | grep -Ev '/(contract|e2e)$$')
 
 COMPOSE := docker compose --env-file .env -f deploy/compose/docker-compose.dev.yml
 
@@ -88,7 +94,7 @@ api-client: web-install ## Regenerate the TypeScript API client from the OpenAPI
 
 .PHONY: api-client-check
 api-client-check: ## Fail if the API client differs from the OpenAPI files
-	./scripts/check-api-client.sh
+	@MAKE='$(MAKE_COMMAND)' ./scripts/check-api-client.sh
 
 # govulncheck needs the pinned toolchain itself on PATH, not an older go that switches to it.
 .PHONY: vuln-check
@@ -100,19 +106,27 @@ vuln-check: $(GOVULNCHECK) ## Scan the Go and frontend dependencies for known vu
 	done
 	pnpm audit --audit-level high
 
+# Exceptions belong in .gitleaks.toml, where a review sees them. A secret must not pass
+# because of a gitleaks:allow comment, a .gitleaksignore file or a GITLEAKS_CONFIG variable.
+GITLEAKS_SCAN = if [ -e .gitleaksignore ]; then echo '.gitleaksignore is not allowed' >&2; exit 1; fi; \
+  $(GITLEAKS) git --redact --no-banner --verbose --ignore-gitleaks-allow --config .gitleaks.toml
+
 # Merge commits are diffed against their first parent: by default git log shows no diff
 # for a merge, and a secret added while resolving a conflict would go unnoticed.
 .PHONY: secret-scan
-secret-scan: $(GITLEAKS) ## Scan the full Git history for secrets
+secret-scan: secret-scan-check ## Scan the full Git history for secrets
 	@if [ "$$(git rev-parse --is-shallow-repository)" = true ]; then \
 	  echo "secret-scan: shallow clone, the full history is not available" >&2; exit 1; \
 	fi
-	$(GITLEAKS) git --redact --no-banner --verbose \
-	  --log-opts="--all --full-history --diff-merges=first-parent" .
+	$(GITLEAKS_SCAN) --log-opts="--all --full-history --diff-merges=first-parent" .
 
 .PHONY: secret-scan-staged
 secret-scan-staged: $(GITLEAKS) ## Scan the staged changes for secrets (pre-commit hook)
-	@$(GITLEAKS) git --staged --redact --no-banner --verbose .
+	@$(GITLEAKS_SCAN) --staged .
+
+.PHONY: secret-scan-check
+secret-scan-check: $(GITLEAKS) ## Check that the secret scan finds test secrets and allows placeholders
+	@MAKE='$(MAKE_COMMAND)' ./scripts/check-secret-scan.sh
 
 # --- Development environment ---------------------------------------------------
 
@@ -160,10 +174,21 @@ images: ## Build every container image
 test-integration: ## Run the Core tests that need PostgreSQL
 	./scripts/test-integration.sh
 
+# GROUP=A runs the tests of one group, RUN=CT21 the tests whose name matches. The
+# summary decides only without a filter: then every test of the gate must have left a
+# result in this run.
+CONTRACT_FILTER := $(if $(RUN),$(RUN),$(if $(GROUP),^Test$(GROUP)_))
+CONTRACT_LOG    := tests/results/contract/test$(if $(RUN),-run,$(if $(GROUP),-$(GROUP))).log
+
 .PHONY: test-contract
-test-contract: ## Run the gateway contract tests against the pinned image
-	mkdir -p tests/results/contract
-	cd tests && go test -tags contract -count=1 -timeout 40m -v ./contract/... 2>&1 | tee results/contract/test.log
+test-contract: ## Run the gateway contract tests against the pinned image (GROUP=A, RUN=CT21)
+	@mkdir -p tests/results/contract
+	@status=0; started=$$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+	(cd tests && go test -tags contract -count=1 -timeout 30m -v $(if $(CONTRACT_FILTER),-run '$(CONTRACT_FILTER)') ./contract/) 2>&1 \
+	  | tee '$(CONTRACT_LOG)' || status=1; \
+	if grep -q 'no tests to run' '$(CONTRACT_LOG)'; then echo 'no test matches the filter' >&2; status=1; fi; \
+	(cd tests && go run ./cmd/contract-summary $(if $(CONTRACT_FILTER),,-all -since "$$started")) || $(if $(CONTRACT_FILTER),true,status=1); \
+	exit $$status
 
 .PHONY: test-e2e
 test-e2e: ## Run the end-to-end test of the walking skeleton

@@ -3,4 +3,7 @@
 # It runs the same scanner and configuration as CI, and fails if the scanner cannot run.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-exec make --no-print-directory secret-scan-staged
+# The Makefile needs GNU Make 4, which is called gmake where make is an older or other one.
+make=make
+if command -v gmake >/dev/null; then make=gmake; fi
+exec "$make" --no-print-directory secret-scan-staged

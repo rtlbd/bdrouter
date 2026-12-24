@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,14 +22,16 @@ func TestTemplatePasses(t *testing.T) {
 }
 
 // TestNegativeFixtures applies each patch of testdata/ruleN.json to the real
-// template and expects exactly one finding, for that rule and that path.
+// template and expects one finding for that rule and that path, one finding of
+// rule 7 for each path in "also", and no other.
 func TestNegativeFixtures(t *testing.T) {
 	template := readFile(t, templatePath)
 	for rule := 1; rule <= 7; rule++ {
 		var fixtures []struct {
-			Name  string `json:"name"`
-			Path  string `json:"path"`
-			Patch object `json:"patch"`
+			Name  string   `json:"name"`
+			Path  string   `json:"path"`
+			Also  []string `json:"also"`
+			Patch object   `json:"patch"`
 		}
 		file := fmt.Sprintf("testdata/rule%d.json", rule)
 		if err := json.Unmarshal(readFile(t, file), &fixtures); err != nil {
@@ -52,10 +55,101 @@ func TestNegativeFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(findings) != 1 || findings[0].Rule != rule || findings[0].Path != fixture.Path {
-					t.Errorf("want one finding for rule %d at %s, got %v", rule, fixture.Path, findings)
+				want := []string{fmt.Sprintf("rule %d: %s", rule, fixture.Path)}
+				for _, path := range fixture.Also {
+					want = append(want, "rule 7: "+path)
+				}
+				var got []string
+				for _, finding := range findings {
+					got = append(got, fmt.Sprintf("rule %d: %s", finding.Rule, finding.Path))
+				}
+				slices.Sort(want)
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("want findings %q, got %v", want, findings)
 				}
 			})
+		}
+	}
+}
+
+// TestEveryKeyIsMatchedExactly changes the template at one place at a time: it
+// spells a key in another case, adds an unknown key to an object, and puts an
+// object where a plain value belongs. The lint must see each change.
+func TestEveryKeyIsMatchedExactly(t *testing.T) {
+	template := readFile(t, templatePath)
+	// change applies edit to the n-th key of the template and reports whether there
+	// is one.
+	change := func(n int, edit func(parent object, key string)) bool {
+		var doc object
+		if err := json.Unmarshal(template, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var parent object
+		var path, name string
+		walkParents(doc, "", func(at string, node object, key string) {
+			if n == 0 {
+				path, parent, name = at, node, key
+			}
+			n--
+		})
+		if parent == nil {
+			return false
+		}
+		edit(parent, name)
+		changed, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		findings, err := Check(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(findings) == 0 {
+			t.Errorf("no finding after a change at %s", path)
+		}
+		return true
+	}
+
+	edits := map[string]func(parent object, key string){
+		"another case": func(parent object, key string) {
+			parent[strings.ToUpper(key)] = parent[key]
+			delete(parent, key)
+		},
+		"unknown sibling": func(parent object, _ string) { parent["unreviewed"] = false },
+		"object form": func(parent object, key string) {
+			switch parent[key].(type) {
+			case object:
+				parent[key] = "plain"
+			default:
+				parent[key] = object{"value": parent[key]}
+			}
+		},
+	}
+	for name, edit := range edits {
+		t.Run(name, func(t *testing.T) {
+			count := 0
+			for change(count, edit) {
+				count++
+			}
+			if count < 50 {
+				t.Errorf("only %d keys visited", count)
+			}
+		})
+	}
+}
+
+// walkParents calls visit for every key below v with the object that holds it.
+func walkParents(v any, path string, visit func(path string, parent object, key string)) {
+	switch node := v.(type) {
+	case object:
+		for _, key := range sortedKeys(node) {
+			visit(join(path, key), node, key)
+			walkParents(node[key], join(path, key), visit)
+		}
+	case []any:
+		for i, item := range node {
+			walkParents(item, fmt.Sprintf("%s[%d]", path, i), visit)
 		}
 	}
 }

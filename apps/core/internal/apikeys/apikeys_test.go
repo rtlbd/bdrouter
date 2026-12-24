@@ -38,7 +38,7 @@ func TestGeneratedKeysHaveTheDocumentedForm(t *testing.T) {
 		if !ok || sum.Uint64() != uint64(crc32.ChecksumIEEE([]byte(body))) {
 			t.Fatal("wrong checksum")
 		}
-		if parsed, err := Parse(key.Reveal()); err != nil || parsed != key {
+		if parsed, err := Parse(key.Reveal()); err != nil || parsed.Reveal() != key.Reveal() {
 			t.Fatalf("a generated key does not parse: %v", err)
 		}
 		prefixes[key.Prefix()] = true
@@ -116,6 +116,30 @@ func TestHashIsKeyedAndCoversTheSecretOnly(t *testing.T) {
 	}
 	if key.Matches(pepper, nil) {
 		t.Error("an empty stored hash matches")
+	}
+}
+
+// fmt cannot call the methods of a value in an unexported field. It prints what it finds there.
+func TestKeyInUnexportedFieldsIsNeverPrinted(t *testing.T) {
+	key := Generate()
+	type inner struct{ key Key }
+	value := struct {
+		key    Key
+		ptr    *Key
+		any    any
+		nested inner
+		list   []Key
+		byName map[string]Key
+	}{key, &key, key, inner{key}, []Key{key}, map[string]Key{"k": key}}
+
+	secret := key.Reveal()[secretStart:secretEnd]
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+		for _, output := range []string{fmt.Sprintf(verb, value), fmt.Sprintf(verb, &value), fmt.Errorf(verb, value).Error()} {
+			lower := strings.ToLower(output)
+			if strings.Contains(output, secret) || strings.Contains(lower, fmt.Sprintf("%x", secret)) {
+				t.Errorf("%s printed the secret", verb)
+			}
+		}
 	}
 }
 

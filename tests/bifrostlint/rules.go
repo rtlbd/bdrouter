@@ -2,7 +2,6 @@ package bifrostlint
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,7 +32,8 @@ var foldedNames = []string{
 	"bedrock", "cohere", "together", "vertex_ai", "runwayml", "fireworks_ai", "github_copilot",
 }
 
-// placement maps a key to the only object that may contain it.
+// placement maps a key to the only object that may contain it, for the message of
+// rule 6. The profile lists each key there only.
 var placement = map[string]string{
 	"log_retention_days":          "client",
 	"usage_estimation_tokenizers": "client",
@@ -46,18 +46,19 @@ var placement = map[string]string{
 // has an effect at v2.9.2.
 var storeHonouringBases = []string{"openai", "fireworks", "bedrock", "bedrock_mantle", "vertex"}
 
-// unusedSections are gateway features the profile leaves unconfigured, plus
-// the deprecated location of the admin credential.
-var unusedSections = []string{
-	"agents", "auth_config", "mcp", "relays", "vector_store", "webhooks", "websocket",
-}
-
 var (
 	envReference = regexp.MustCompile(`^env\.[A-Za-z_][A-Za-z0-9_]*$`)
 
-	credentialKey = regexp.MustCompile(`(?i)(^|_)(password|passphrase|secret|token|credentials?|private_key|api_key|access_key|secret_key|encryption_key|authorization|admin_username)$`)
-	keyValuePath  = regexp.MustCompile(`(^|\.)(keys|virtual_keys)\[\d+\]\.value$`)
-	headerPath    = regexp.MustCompile(`(^|\.)(extra_headers|headers)\.[^.]+$`)
+	// These patterns ignore case because the gateway does. They also cover fields
+	// outside the profile, so that a credential is reported as one wherever it is.
+	credentialKey = regexp.MustCompile(`(?i)(^|_)(password|passphrase|secret|token|credentials?|credentials_json|connection_string|private_key|key_pem|api_key|access_key|access_key_id|secret_key|encryption_key|authorization|admin_username)$`)
+	keyValuePath  = regexp.MustCompile(`(?i)(^|\.)(keys|virtual_keys)\[\d+\]\.value$`)
+	headerPath    = regexp.MustCompile(`(?i)(^|\.)(extra_headers|headers)\.[^.]+$`)
+
+	// urlCredential finds user information or a query in a URL, with or without a
+	// scheme. It works on the text, because a URL with a stray % or / in its password
+	// does not parse.
+	urlCredential = regexp.MustCompile(`(?s)(^|:)//.*[@?]|^[^/@:\s]+:[^@\s]*@`)
 )
 
 // passthroughClosed is rule 1. An omitted block on a built-in provider forwards
@@ -74,26 +75,19 @@ func (c *checker) passthroughClosed() {
 	})
 }
 
-// credentialsAreReferences is rule 2.
+// credentialsAreReferences is rule 2. Only the string form of a reference passes:
+// the gateway also reads a credential from an object such as {"value": "..."}, where
+// it takes a literal as it is.
 func (c *checker) credentialsAreReferences() {
 	walk(c.root, "", func(path, key string, value any) {
-		if s, ok := value.(string); ok {
-			if u, err := url.Parse(s); err == nil && u.User != nil {
-				c.fail(2, path, "must not carry credentials in a URL")
-				return
-			}
+		if s, ok := value.(string); ok && urlCredential.MatchString(s) {
+			c.fail(2, path, "must not carry credentials or a query in a URL")
+			return
 		}
 		if !credentialKey.MatchString(key) && !keyValuePath.MatchString(path) && !headerPath.MatchString(path) {
 			return
 		}
-		switch v := value.(type) {
-		case object, []any:
-			// Containers are checked through their members.
-		case string:
-			if !envReference.MatchString(v) {
-				c.fail(2, path, "holds a credential and must be an env.NAME reference")
-			}
-		default:
+		if s, ok := value.(string); !ok || !envReference.MatchString(s) {
 			c.fail(2, path, "holds a credential and must be an env.NAME reference")
 		}
 	})
@@ -113,8 +107,12 @@ func (c *checker) securitySwitches() {
 
 // explicitDecisions is rule 4.
 func (c *checker) explicitDecisions() {
-	c.wantPresent(4, "client.log_retention_days")
-	c.wantPresent(4, "client.max_request_body_size_mb")
+	// Zero is no decision: the gateway then keeps logs for ever, and uses its default size.
+	for _, path := range []string{"client.log_retention_days", "client.max_request_body_size_mb"} {
+		if v, _ := lookup(c.root, path); !positive(v) {
+			c.fail(4, path, "must be set explicitly to a positive number")
+		}
+	}
 	c.wantPresent(4, "client.vk_rotation_cooldown")
 	c.wantPresent(4, "client.usage_estimation_tokenizers")
 
@@ -157,26 +155,17 @@ func (c *checker) customUpstreams() {
 	})
 }
 
-// keyPlacement is rule 6.
-func (c *checker) keyPlacement() {
-	for _, key := range sortedKeys(c.root) {
-		_, misplaced := placement[key] // reported below, with the right place
-		if !misplaced && !slices.Contains(topLevelKeys, key) {
-			c.fail(6, key, "is not a top-level key of the v2.9.2 configuration schema")
-		}
-	}
-	walk(c.root, "", func(path, key string, _ any) {
-		if parent, restricted := placement[key]; restricted && path != parent+"."+key {
-			c.fail(6, path, "belongs under %s", parent)
-		}
-	})
+// datasheetSettings is rule 6, except for unknown and misplaced keys, which
+// onlyReviewedKeys reports.
+func (c *checker) datasheetSettings() {
 	c.wantPresent(6, "framework.pricing.pricing_url")
 	c.wantPresent(6, "framework.pricing.model_parameters_url")
 	c.want(6, "framework.pricing.mcp_library_sync_interval", float64(0))
 }
 
 // remainingProfile is rule 7: the file properties of the hardening profile that
-// rules 1 to 6 do not name.
+// rules 1 to 6 do not name. onlyReviewedKeys adds to it that nothing else is
+// configured.
 func (c *checker) remainingProfile() {
 	c.wantPresent(7, "setup_token")
 	c.wantPresent(7, "encryption_key")
@@ -200,19 +189,6 @@ func (c *checker) remainingProfile() {
 			}
 		}
 	}
-	for _, section := range unusedSections {
-		if _, present := c.root[section]; present {
-			c.fail(7, section, "is not part of the profile and must not be configured")
-		}
-	}
-	for i, plugin := range listAt(c.root, "plugins") {
-		if p, _ := plugin.(object); p["name"] == "semantic_cache" {
-			c.fail(7, fmt.Sprintf("plugins[%d]", i), "the semantic cache must not be configured")
-		}
-	}
-	if len(listAt(c.root, "client.whitelisted_routes")) > 0 {
-		c.fail(7, "client.whitelisted_routes", "must not exempt any route from authentication")
-	}
 
 	c.eachProvider(c.providerProfile)
 	c.virtualKeys()
@@ -231,6 +207,11 @@ func (c *checker) providerProfile(path string, provider object) {
 		if v, ok := lookup(provider, "on_client_disconnect."+mode); ok && v != "cancel" {
 			c.fail(7, path+".on_client_disconnect."+mode, "must stay at \"cancel\"")
 		}
+	}
+
+	// Without the block, the gateway allows every kind of request.
+	if custom, ok := provider["custom_provider_config"].(object); ok && custom["allowed_requests"] == nil {
+		c.fail(7, path+".custom_provider_config.allowed_requests", "must list the allowed kinds of request")
 	}
 
 	base := strings.TrimPrefix(path, "providers.")
@@ -256,12 +237,6 @@ func (c *checker) virtualKeys() {
 				c.fail(7, path+"."+field, "must be set")
 			}
 		}
-		if v, ok := vk["allow_all_providers"]; ok && v != false {
-			c.fail(7, path+".allow_all_providers", "must not be enabled")
-		}
-		if v, ok := vk["disable_content_logging"]; ok && v != true {
-			c.fail(7, path+".disable_content_logging", "must not switch content logging back on")
-		}
 		configs := listAt(vk, "provider_configs")
 		if len(configs) == 0 {
 			c.fail(7, path+".provider_configs", "must list the allowed providers")
@@ -269,7 +244,7 @@ func (c *checker) virtualKeys() {
 		for j, item := range configs {
 			config, _ := item.(object)
 			for _, field := range []string{"allowed_models", "key_ids"} {
-				if list := listAt(config, field); len(list) == 0 || slices.Contains(list, any("*")) {
+				if list := listAt(config, field); len(list) == 0 || !allExact(list) {
 					c.fail(7, fmt.Sprintf("%s.provider_configs[%d].%s", path, j, field), "must list exact values")
 				}
 			}
@@ -280,4 +255,13 @@ func (c *checker) virtualKeys() {
 func positive(v any) bool {
 	n, ok := v.(float64)
 	return ok && n > 0
+}
+
+// allExact reports whether every entry of an allow-list names one value. The gateway
+// takes "*" as every value and "regex:..." as a pattern.
+func allExact(list []any) bool {
+	return !slices.ContainsFunc(list, func(entry any) bool {
+		s, _ := entry.(string)
+		return s == "" || s == "*" || strings.HasPrefix(strings.ToLower(s), "regex:")
+	})
 }

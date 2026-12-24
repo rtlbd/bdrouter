@@ -88,7 +88,8 @@ func sortedKeys(obj object) []string {
 	return slices.Sorted(maps.Keys(obj))
 }
 
-// walk calls visit for every key of every object below v, in a stable order.
+// walk calls visit for every key of every object and, with an empty key, for every
+// list item below v, in a stable order.
 func walk(v any, path string, visit func(path, key string, value any)) {
 	switch node := v.(type) {
 	case object:
@@ -99,7 +100,9 @@ func walk(v any, path string, visit func(path, key string, value any)) {
 		}
 	case []any:
 		for i, item := range node {
-			walk(item, path+"["+strconv.Itoa(i)+"]", visit)
+			child := path + "[" + strconv.Itoa(i) + "]"
+			visit(child, "", item)
+			walk(item, child, visit)
 		}
 	}
 }

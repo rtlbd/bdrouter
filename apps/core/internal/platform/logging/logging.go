@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,32 +25,35 @@ func New(w io.Writer, level slog.Level) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: replaceAttr}))
 }
 
-// sensitiveNames are attribute names whose value is never written.
-var sensitiveNames = map[string]bool{
-	"authorization": true, "cookie": true, "set-cookie": true, "headers": true,
-	"password": true, "secret": true, "token": true, "pepper": true, "api_key": true, "credential": true,
-	"database_url": true, "dsn": true,
-	"body": true, "content": true, "messages": true, "prompt": true, "completion": true, "input": true, "output": true,
+// sensitiveNames are the names of attributes and groups whose value is never written,
+// alone or as the last words of a longer name: "token" covers "session_token", "X-Session-Token",
+// "sessionToken" and "session.token". Plurals are listed when no count uses them, as
+// "input_tokens" does.
+var sensitiveNames = []string{
+	"authorization", "cookie", "cookies", "header", "headers",
+	"password", "passwords", "passwd", "secret", "secrets", "token", "pepper", "credential", "credentials", "hash",
+	"api_key", "apikey", "api_keys", "private_key", "secret_key", "access_key", "encryption_key", "signing_key",
+	"database_url", "dsn",
+	"body", "bodies", "content", "messages", "prompt", "completion", "input", "output", "input_text", "output_text",
 }
 
-// sensitiveSuffixes catch compound names such as "session_token".
-var sensitiveSuffixes = []string{"_password", "_secret", "_token", "_pepper", "_credential", "_hash", "_body"}
+var (
+	wordStart = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	separator = regexp.MustCompile(`[^a-z0-9]+`)
+)
 
 func isSensitive(name string) bool {
-	name = strings.ToLower(name)
-	if sensitiveNames[name] {
-		return true
-	}
-	for _, suffix := range sensitiveSuffixes {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	name = wordStart.ReplaceAllString(name, "${1}_${2}")
+	name = "_" + separator.ReplaceAllString(strings.ToLower(name), "_")
+	return slices.ContainsFunc(sensitiveNames, func(sensitive string) bool {
+		return strings.HasSuffix(name, "_"+sensitive)
+	})
 }
 
-func replaceAttr(_ []string, a slog.Attr) slog.Attr {
-	if isSensitive(a.Key) {
+// replaceAttr is called for the members of a group, never for the group itself, so the
+// names of the open groups decide as well.
+func replaceAttr(groups []string, a slog.Attr) slog.Attr {
+	if isSensitive(a.Key) || slices.ContainsFunc(groups, isSensitive) {
 		return slog.String(a.Key, redacted)
 	}
 	switch a.Value.Kind() {
@@ -80,8 +84,11 @@ var credentialShapes = []struct {
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"',;]+`), "$1 " + redacted},
 	{regexp.MustCompile(`\b(bdr_[a-z]+_[A-Za-z0-9]+)_[A-Za-z0-9]+`), "${1}_" + redacted}, // the prefix is public
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{6,}`), redacted},
-	{regexp.MustCompile(`://[^/\s@]*@`), "://" + redacted + "@"}, // credentials in a URL
-	{regexp.MustCompile(`(?i)\b(password|secret|token)=[^\s&"']+`), "$1=" + redacted},
+	// Credentials in a URL. The error about an invalid URL quotes it, with any "/" or "@" of its password.
+	{regexp.MustCompile("://[^\\s\"'`<>]*@"), "://" + redacted + "@"},
+	// A setting, header or JSON member: name=value, name: value, "name": "value".
+	{regexp.MustCompile(`(?i)\b([\w-]*(?:password|passwd|secret|token|api[_-]?key|authorization))[\\"']*\s*[=:]\s*(?:'[^']*'?|\\?"[^"]*"?|[^\s&"',;]+)`),
+		"$1=" + redacted},
 }
 
 func scrub(s string) string {

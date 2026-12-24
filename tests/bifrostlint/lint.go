@@ -18,8 +18,8 @@ import (
 
 // Finding is one violation of a lint rule. Rules 1 to 6 are defined in
 // docs/DEVELOPMENT_ROADMAP.md, work package 1.5; rule 7 covers the remaining
-// file properties of the hardening profile. A finding never contains the
-// offending value, because that value may be a credential.
+// file properties of the hardening profile and refuses every key outside it. A finding
+// never contains the offending value, because that value may be a credential.
 type Finding struct {
 	Rule    int
 	Path    string
@@ -57,8 +57,9 @@ func Check(data []byte) ([]Finding, error) {
 	c.securitySwitches()
 	c.explicitDecisions()
 	c.customUpstreams()
-	c.keyPlacement()
+	c.datasheetSettings()
 	c.remainingProfile()
+	c.onlyReviewedKeys()
 	return c.findings, nil
 }
 

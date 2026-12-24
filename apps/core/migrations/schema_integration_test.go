@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -127,7 +128,7 @@ var privileges = map[string]struct{ app, ro string }{
 	"fx_rates":                {"INSERT SELECT", "SELECT"},
 	"wallets":                 {"DELETE INSERT SELECT UPDATE", "SELECT"},
 	"wallet_reservations":     {"INSERT SELECT UPDATE", "SELECT"},
-	"ledger_accounts":         {"DELETE INSERT SELECT UPDATE", "SELECT"},
+	"ledger_accounts":         {"INSERT SELECT", "SELECT"},
 	"ledger_transactions":     {"INSERT SELECT", "SELECT"},
 	"ledger_entries":          {"INSERT SELECT", "SELECT"},
 	"inference_requests":      {"DELETE INSERT SELECT UPDATE", "SELECT"},
@@ -197,6 +198,9 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 		"CREATE INDEX ON wallets (status)",
 		"TRUNCATE wallets",
 		"TRUNCATE ledger_entries",
+		"UPDATE ledger_accounts SET kind = 'revenue_byok_fee' WHERE kind = 'promo_expense'",
+		"UPDATE ledger_accounts SET wallet_id = wallet_id",
+		"DELETE FROM ledger_accounts WHERE kind = 'rounding'",
 		"UPDATE ledger_transactions SET description = 'changed'",
 		"DELETE FROM ledger_transactions",
 		"UPDATE ledger_entries SET amount_micros = 1",
@@ -210,6 +214,9 @@ func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
 	}
 	// The owner has the privilege and is stopped by the triggers.
 	for _, statement := range []string{
+		"UPDATE ledger_accounts SET kind = 'revenue_byok_fee' WHERE kind = 'promo_expense'",
+		"DELETE FROM ledger_accounts WHERE kind = 'rounding'",
+		"TRUNCATE ledger_accounts, ledger_transactions, ledger_entries, usage_records",
 		"UPDATE ledger_transactions SET description = 'changed'",
 		"DELETE FROM ledger_transactions",
 		"TRUNCATE ledger_transactions, ledger_entries, usage_records",
@@ -240,6 +247,16 @@ var oldVersions = map[string]string{
 		  FROM fx_rates WHERE source <> 'test'`,
 }
 
+// approvalRequest returns the statement that creates a decided request, and its id as a
+// SQL literal.
+func approvalRequest(kind, status string) (statement, id string) {
+	id = "'" + uuid.NewString() + "'"
+	return fmt.Sprintf(`
+		INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status,
+		                               requested_by, decided_by, decided_at, single_operator)
+		SELECT %s, '%s', 'test', '{}', 'test', '%s', id, id, now(), true FROM staff_users`, id, kind, status), id
+}
+
 func TestVersionsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 	_, app := seeded(t)
 	for table, insert := range oldVersions {
@@ -247,22 +264,15 @@ func TestVersionsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 		if table == "fx_rates" {
 			kind, otherKind = otherKind, kind
 		}
-		request := func(kind, status string) (statement, id string) {
-			id = query[string](t, app, "SELECT gen_random_uuid()::text")[0]
-			return fmt.Sprintf(`
-				INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status,
-				                               requested_by, decided_by, decided_at, single_operator)
-				SELECT '%s', '%s', 'test', '{}', 'test', '%s', id, id, now(), true FROM staff_users`, id, kind, status), "'" + id + "'"
-		}
 		expect(t, app, checkViolation, "approved request", fmt.Sprintf(insert, "NULL"))
 		expect(t, app, checkViolation, "approved request", fmt.Sprintf(insert, "gen_random_uuid()"))
 		for _, status := range []string{"pending", "rejected", "cancelled", "expired"} {
-			statement, id := request(kind, status)
+			statement, id := approvalRequest(kind, status)
 			expect(t, app, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
 		}
-		statement, id := request(otherKind, "approved")
+		statement, id := approvalRequest(otherKind, "approved")
 		expect(t, app, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
-		statement, id = request(kind, "approved")
+		statement, id = approvalRequest(kind, "approved")
 		expect(t, app, "", "", statement, fmt.Sprintf(insert, id))
 		// The same period again.
 		expect(t, app, exclusionViolation, table+"_no_overlap", fmt.Sprintf(insert, id))
@@ -290,18 +300,24 @@ func TestVersionsCanOnlyBeClosedOnce(t *testing.T) {
 	}
 }
 
+// Two kinds of ledger account.
+const wallet, revenue = "customer_wallet", "revenue_usage"
+
+// header inserts a ledger transaction whose id is derived from the key.
+func header(key string) string {
+	return `INSERT INTO ledger_transactions (id, type, idempotency_key, reference_type)
+	        VALUES (md5('` + key + `')::uuid, 'usage_capture', '` + key + `', 'test')`
+}
+
+// entry inserts an entry of that transaction on the account of the kind.
+func entry(key, kind, direction string, amount int, currency string) string {
+	return fmt.Sprintf(`INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency)
+	                    SELECT gen_random_uuid(), md5('%s')::uuid, id, '%s', %d, '%s'
+	                      FROM ledger_accounts WHERE kind = '%s'`, key, direction, amount, currency, kind)
+}
+
 func TestLedgerTransactionsMustBalance(t *testing.T) {
 	_, app := seeded(t)
-	header := func(key string) string {
-		return `INSERT INTO ledger_transactions (id, type, idempotency_key, reference_type)
-		        VALUES (md5('` + key + `')::uuid, 'usage_capture', '` + key + `', 'test')`
-	}
-	entry := func(key, kind, direction string, amount int, currency string) string {
-		return fmt.Sprintf(`INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency)
-		                    SELECT gen_random_uuid(), md5('%s')::uuid, id, '%s', %d, '%s'
-		                      FROM ledger_accounts WHERE kind = '%s'`, key, direction, amount, currency, kind)
-	}
-	const wallet, revenue = "customer_wallet", "revenue_usage"
 
 	expect(t, app, "", "", header("good"), entry("good", wallet, "debit", 5, "BDT"), entry("good", revenue, "credit", 5, "BDT"))
 	expect(t, app, uniqueViolation, "idempotency_key",
@@ -312,7 +328,6 @@ func TestLedgerTransactionsMustBalance(t *testing.T) {
 		entry("unequal", wallet, "debit", 5, "BDT"), entry("unequal", revenue, "credit", 4, "BDT"))
 	expect(t, app, checkViolation, "not balanced", header("same side"),
 		entry("same side", wallet, "debit", 5, "BDT"), entry("same side", revenue, "debit", 5, "BDT"))
-	expect(t, app, checkViolation, "not balanced", entry("good", revenue, "credit", 5, "BDT"))
 	expect(t, app, checkViolation, "amount_micros", header("zero"), entry("zero", wallet, "debit", 0, "BDT"))
 	expect(t, app, foreignKeyMissing, "account_id_currency_fkey", header("currency"), entry("currency", wallet, "debit", 5, "USD"))
 
@@ -324,6 +339,186 @@ func TestLedgerTransactionsMustBalance(t *testing.T) {
 
 	expect(t, app, checkViolation, "approval_check", strings.Replace(header("free"), "usage_capture", "goodwill_credit", 1))
 	expect(t, app, checkViolation, "reversal_check", strings.Replace(header("undo"), "usage_capture", "reversal", 1))
+}
+
+func TestNothingIsAddedToACommittedLedgerTransaction(t *testing.T) {
+	owner, app := seeded(t)
+	debit := func(key string) string { return entry(key, wallet, "debit", 5, "BDT") }
+	credit := func(key string) string { return entry(key, revenue, "credit", 5, "BDT") }
+
+	expect(t, app, "", "", header("good"), debit("good"), credit("good"))
+	const closed = "another database transaction"
+	for _, conn := range []*pgx.Conn{app, owner} {
+		expect(t, conn, restrictViolation, closed, debit("good"), credit("good")) // balanced
+		expect(t, conn, restrictViolation, closed, credit("good"))
+		expect(t, conn, restrictViolation, closed, "SAVEPOINT a", debit("good"), credit("good"))
+	}
+	expect(t, app, restrictViolation, closed, debit("no header"), credit("no header"))
+
+	// Savepoints do not separate a header from its entries.
+	expect(t, app, "", "", header("before"), "SAVEPOINT a", debit("before"), "RELEASE a", credit("before"))
+	expect(t, app, "", "", "SAVEPOINT a", header("inside"), "RELEASE a", debit("inside"), "SAVEPOINT b", credit("inside"))
+	expect(t, app, "", "", header("retried"), "SAVEPOINT a", debit("retried"), "ROLLBACK TO a", debit("retried"), credit("retried"))
+	expect(t, app, "", "", "SAVEPOINT a", header("again"), debit("again"), "ROLLBACK TO a",
+		header("again"), debit("again"), credit("again"))
+
+	// The writer cannot choose the stored transaction id.
+	expect(t, app, "", "",
+		strings.NewReplacer("(id, type", "(created_xid, id, type", "VALUES (", "VALUES ('1', ").Replace(header("forged")),
+		debit("forged"), credit("forged"))
+	expect(t, app, restrictViolation, closed, debit("forged"), credit("forged"))
+
+	if got := query[string](t, app, `SELECT string_agg(DISTINCT n::text, ',') FROM (
+			SELECT sum(amount_micros) AS n FROM ledger_entries JOIN ledger_transactions h ON h.id = transaction_id
+			 WHERE h.type = 'usage_capture' GROUP BY transaction_id) AS totals`)[0]; got != "10" {
+		t.Errorf("totals of the transactions: %s, want 10 each", got)
+	}
+}
+
+func TestLedgerPostingsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
+	_, app := seeded(t)
+	n := 0
+	// posting returns a balanced transaction of the type with the approval request.
+	posting := func(kind, approval string) []string {
+		n++
+		key := fmt.Sprint(kind, n)
+		reversed := "NULL"
+		if kind == "reversal" {
+			reversed = "(SELECT id FROM ledger_transactions WHERE type = 'goodwill_credit' LIMIT 1)"
+		}
+		return []string{
+			fmt.Sprintf(`INSERT INTO ledger_transactions (id, type, idempotency_key, reference_type, reverses_transaction_id, approval_request_id)
+			             VALUES (md5('%[1]s')::uuid, '%[2]s', '%[1]s', 'test', %[3]s, %[4]s)`, key, kind, reversed, approval),
+			entry(key, wallet, "debit", 5, "BDT"), entry(key, revenue, "credit", 5, "BDT"),
+		}
+	}
+	approvals := []string{"manual_topup", "wallet_adjustment", "goodwill_credit", "refund", "price_change", "fx_change", "org_limit_change"}
+	const message = "approved request"
+	for posted, want := range map[string]string{ // the kind of the request; empty when the type takes none
+		"topup": "manual_topup", "refund": "refund", "refund_payout": "refund", "goodwill_credit": "goodwill_credit",
+		"adjustment": "wallet_adjustment", "writeoff": "wallet_adjustment", "chargeback": "wallet_adjustment",
+		"reversal": "wallet_adjustment", "usage_capture": "", "payout": "",
+	} {
+		for _, kind := range approvals {
+			if kind != want {
+				request, id := approvalRequest(kind, "approved")
+				expect(t, app, checkViolation, message, append([]string{request}, posting(posted, id)...)...)
+			}
+		}
+		if want == "" {
+			continue
+		}
+		for _, status := range []string{"pending", "rejected", "cancelled", "expired"} {
+			request, id := approvalRequest(want, status)
+			expect(t, app, checkViolation, message, append([]string{request}, posting(posted, id)...)...)
+		}
+		request, id := approvalRequest(want, "approved")
+		expect(t, app, "", "", append([]string{request}, posting(posted, id)...)...)
+	}
+
+	// The check runs at commit, so the decision and the posting may come in either order,
+	// and a decision that the same transaction withdraws does not count.
+	request, id := approvalRequest("refund", "pending")
+	expect(t, app, "", "", append(append([]string{request}, posting("refund", id)...),
+		"UPDATE approval_requests SET status = 'approved' WHERE id = "+id)...)
+	request, id = approvalRequest("refund", "approved")
+	expect(t, app, checkViolation, message, append(append([]string{request}, posting("refund", id)...),
+		"UPDATE approval_requests SET status = 'cancelled' WHERE id = "+id)...)
+
+	// Postings of the system and customer top-up claims carry no request.
+	for _, posted := range []string{"usage_capture", "topup", "payout", "refund_payout", "chargeback"} {
+		expect(t, app, "", "", posting(posted, "NULL")...)
+	}
+	for _, posted := range []string{"adjustment", "goodwill_credit", "refund", "writeoff"} {
+		expect(t, app, checkViolation, "approval_check", posting(posted, "NULL")...)
+	}
+}
+
+func TestLedgerAccountsFollowTheChartOfAccounts(t *testing.T) {
+	owner, app := seeded(t)
+	const second = `INSERT INTO ledger_accounts (id, kind, wallet_id, ref, currency, normal_side)
+	                SELECT gen_random_uuid(), 'customer_wallet', id, %s, currency, 'credit' FROM wallets`
+	expect(t, app, checkViolation, "ledger_accounts_ref_check", fmt.Sprintf(second, "'second'"))
+	expect(t, app, checkViolation, "ledger_accounts_ref_check", fmt.Sprintf(second, "''"))
+	expect(t, app, uniqueViolation, "ledger_accounts_kind_wallet_id_ref_currency_key", fmt.Sprintf(second, "NULL"))
+
+	// Another spelling of a currency or of a payment provider does not make another account.
+	account := func(kind, ref, currency, side string) string {
+		return fmt.Sprintf(`INSERT INTO ledger_accounts (id, kind, ref, currency, normal_side)
+		                    VALUES (gen_random_uuid(), '%s', %s, '%s', '%s')`, kind, ref, currency, side)
+	}
+	for _, currency := range []string{"bdt", "Bdt", "BD", "", "BD1", "ＢDT"} {
+		expect(t, app, checkViolation, "ledger_accounts_currency_check", account("revenue_usage", "NULL", currency, "credit"))
+		expect(t, app, checkViolation, "wallets_currency_check",
+			`INSERT INTO wallets (id, org_id, currency) SELECT gen_random_uuid(), org_id, '`+currency+`' FROM wallets`)
+	}
+	for _, ref := range []string{"", "Manual", " manual", "manual ", "manual\n"} {
+		expect(t, app, checkViolation, "ledger_accounts_ref_check", account("gateway_clearing", "'"+ref+"'", "BDT", "debit"))
+	}
+	expect(t, app, uniqueViolation, "ledger_accounts_kind_wallet_id_ref_currency_key",
+		account("gateway_clearing", "'manual'", "BDT", "debit"))
+	expect(t, app, "", "", account("gateway_clearing", "'example_pay-2'", "BDT", "debit"))
+
+	// The chart of docs/DATABASE_SCHEMA.md, section 4.6. Each account is tried in USD, which has none.
+	expect(t, app, "", "", `INSERT INTO wallets (id, org_id, currency) SELECT gen_random_uuid(), org_id, 'USD' FROM wallets`)
+	sides := map[string]string{
+		"customer_wallet": "credit", "gateway_clearing": "debit", "bank_settlement": "debit", "payment_fee_expense": "debit",
+		"tax_payable": "credit", "revenue_usage": "credit", "revenue_byok_fee": "credit", "promo_expense": "debit",
+		"refund_payable": "credit", "chargeback_loss": "debit", "bad_debt_expense": "debit", "adjustment": "debit", "rounding": "debit",
+	}
+	for kind, side := range sides {
+		account := func(ref, side string) string {
+			return fmt.Sprintf(`INSERT INTO ledger_accounts (id, kind, wallet_id, ref, currency, normal_side)
+			                    SELECT gen_random_uuid(), '%[1]s', CASE '%[1]s' WHEN 'customer_wallet' THEN id END, %[2]s, currency, '%[3]s'
+			                      FROM wallets WHERE currency = 'USD'`, kind, ref, side)
+		}
+		ref, other := "NULL", map[string]string{"debit": "credit", "credit": "debit"}[side]
+		if kind == "gateway_clearing" {
+			ref = "'manual'"
+		} else {
+			expect(t, app, checkViolation, "ledger_accounts_ref_check", account("'x'", side))
+		}
+		expect(t, app, checkViolation, "ledger_accounts_normal_side_kind_check", account(ref, other))
+		expect(t, app, "", "", account(ref, side))
+	}
+	const seededKinds = `SELECT count(DISTINCT kind) FROM ledger_accounts WHERE currency = 'BDT'`
+	if got := query[int](t, owner, seededKinds)[0]; got != len(sides) {
+		t.Errorf("%d kinds exist in BDT, the test knows %d", got, len(sides))
+	}
+}
+
+// PostgreSQL sorts NaN above every number, so a lower bound alone lets it pass. Every
+// numeric column must refuse it, including those that later migrations add.
+func TestNumericColumnsRefuseNaN(t *testing.T) {
+	owner, app := seeded(t)
+	expect(t, app, "", "", `
+		INSERT INTO usage_records (request_id, org_id, api_key_id, model_id, provider_model_id, billing_mode, usage_source,
+		                           provider_cost_usd, list_price_usd, charge_micros, hold_micros, currency,
+		                           fx_rate_id, provider_price_version_id, model_price_version_id)
+		SELECT gen_random_uuid(), k.org_id, k.id, r.model_id, r.provider_model_id, 'managed', 'none', 0, 0, 0, 0, 'BDT',
+		       f.id, p.id, m.id
+		  FROM api_keys k, model_routes r, fx_rates f, provider_price_versions p, model_price_versions m`)
+	columns := query[string](t, owner, `
+		SELECT c.relname || ' ' || a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+		 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+		   AND a.atttypid = 'numeric'::regtype AND a.attnum > 0 AND NOT a.attisdropped`)
+	if len(columns) != 15 {
+		t.Errorf("%d numeric columns, want 5 + 5 prices, 2 rates and 3 costs: %v", len(columns), columns)
+	}
+	// copied inserts a copy of the row that the seed made, with some columns changed. The
+	// checks run before the unique and exclusion constraints, which a copy violates.
+	copied := func(table, changes string) string {
+		return fmt.Sprintf(`INSERT INTO %[1]s SELECT (jsonb_populate_record(t, '%[2]s')).* FROM %[1]s t`, table, changes)
+	}
+	for _, column := range columns {
+		table, name, _ := strings.Cut(column, " ")
+		expect(t, app, checkViolation, table+"_not_nan_check", copied(table, `{"`+name+`": "NaN"}`))
+	}
+	// The rate check compares the two columns, and NaN equals NaN.
+	expect(t, app, checkViolation, "fx_rates_not_nan_check", copied("fx_rates", `{"mid_rate": "NaN", "rate": "NaN"}`))
+	// Without a NaN, the same statement reaches the next constraint.
+	expect(t, app, exclusionViolation, "fx_rates_no_overlap",
+		copied("fx_rates", `{"id": "`+uuid.NewString()+`"}`))
 }
 
 func TestConstraints(t *testing.T) {

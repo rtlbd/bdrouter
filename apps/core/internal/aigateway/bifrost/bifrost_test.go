@@ -116,6 +116,29 @@ func TestRequestIsBuiltFromScratch(t *testing.T) {
 	}
 	full.Temperature, full.TopP, full.FrequencyPenalty, full.PresencePenalty = number(0), number(0.5), number(-2), number(1.5)
 	full.Seed, full.Stop = &seed, []string{"x", "y"}
+	yes, no := true, false
+	full.LogitBias, full.ReasoningEffort, full.ParallelToolCalls = map[string]int64{"7": -100}, "none", &no
+	full.Tools = []aigateway.Tool{
+		{Name: "find", Description: "<a>", Parameters: json.RawMessage("{ \"z\": 1.0,\n \"a\": \"<\u2028\" }"), Strict: &yes},
+		{Name: "read", Parameters: json.RawMessage(`{}`)},
+	}
+	full.ToolChoice = &aigateway.ToolChoice{Mode: "function", Name: "find"}
+	full.ResponseFormat = &aigateway.ResponseFormat{Type: "json_schema", Name: "n", Description: "d", Strict: &no, Schema: json.RawMessage(`{"z":1,"a":2}`)}
+	conversation := chatCall()
+	conversation.Messages = []aigateway.Message{
+		{Role: "user", Parts: []aigateway.Part{{Text: "a"}, {Image: &aigateway.Image{MediaType: "image/png", Base64: "AA+/", Detail: "low"}}}},
+		{Role: "user", Parts: []aigateway.Part{{Image: &aigateway.Image{MediaType: "image/gif", Base64: "AAAA"}}}},
+		{Role: "assistant", ToolCalls: []aigateway.ToolCall{{ID: "c1", Name: "find", Arguments: `{"q":"<"`}, {ID: "c2", Name: "read"}}},
+		{Role: "tool", ToolCallID: "c1", Parts: aigateway.Text("r")},
+		{Role: "tool", ToolCallID: "c2", Parts: aigateway.Text("r", "s")},
+		{Role: "assistant", Refusal: "No."},
+		{Role: "user", Parts: aigateway.Text("")},
+		{Role: "assistant", Parts: aigateway.Text("t"), ToolCalls: []aigateway.ToolCall{{ID: "c3", Name: "read", Arguments: "{}"}}},
+	}
+	conversation.ToolChoice, conversation.ParallelToolCalls = &aigateway.ToolChoice{Mode: "required"}, &yes
+	conversation.ResponseFormat = &aigateway.ResponseFormat{Type: "json_object"}
+	marked := full
+	marked.Purpose = aigateway.PurposeProbe
 
 	for name, test := range map[string]struct {
 		call aigateway.ChatRequest
@@ -125,13 +148,27 @@ func TestRequestIsBuiltFromScratch(t *testing.T) {
 		"full": {full, `{"model":"a-provider/vendor/a-model","messages":[` +
 			`{"role":"system","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]},` +
 			`{"role":"user","content":"<b>&\u2028 বাংলা"}],` +
-			`"max_completion_tokens":100,"temperature":0,"top_p":0.5,"frequency_penalty":-2,"presence_penalty":1.5,"seed":-7,"stop":["x","y"]}`},
+			`"max_completion_tokens":100,"temperature":0,"top_p":0.5,"frequency_penalty":-2,"presence_penalty":1.5,"seed":-7,"stop":["x","y"],"logit_bias":{"7":-100},"reasoning_effort":"none",` +
+			`"tools":[{"type":"function","function":{"name":"find","description":"<a>","parameters":{"z":1.0,"a":"<\u2028"},"strict":true}},` +
+			`{"type":"function","function":{"name":"read","parameters":{}}}],` +
+			`"tool_choice":{"type":"function","function":{"name":"find"}},"parallel_tool_calls":false,` +
+			`"response_format":{"type":"json_schema","json_schema":{"name":"n","description":"d","strict":false,"schema":{"z":1,"a":2}}}}`},
+		"conversation": {conversation, `{"model":"a-provider/vendor/a-model","messages":[` +
+			`{"role":"user","content":[{"type":"text","text":"a"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA+/","detail":"low"}}]},` +
+			`{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/gif;base64,AAAA"}}]},` +
+			`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"find","arguments":"{\"q\":\"<\""}},{"id":"c2","type":"function","function":{"name":"read","arguments":""}}]},` +
+			`{"role":"tool","content":"r","tool_call_id":"c1"},` +
+			`{"role":"tool","content":[{"type":"text","text":"r"},{"type":"text","text":"s"}],"tool_call_id":"c2"},` +
+			`{"role":"assistant","refusal":"No."},{"role":"user","content":""},` +
+			`{"role":"assistant","content":"t","tool_calls":[{"id":"c3","type":"function","function":{"name":"read","arguments":"{}"}}]}],` +
+			`"max_completion_tokens":100,"tool_choice":"required","parallel_tool_calls":true,"response_format":{"type":"json_object"}}`},
+		"marked": {marked, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := c.Chat(t.Context(), test.call); err != nil {
 				t.Fatal(err)
 			}
-			if strings.TrimSpace(body) != test.want {
+			if test.want != "" && strings.TrimSpace(body) != test.want {
 				t.Errorf("body\n%s\nwant\n%s", body, test.want)
 			}
 			want := http.Header{
@@ -140,6 +177,12 @@ func TestRequestIsBuiltFromScratch(t *testing.T) {
 				"Traceparent":     {"00-0190000000007000800000000000000b-800000000000000a-01"},
 				"X-Bf-Lh-Org":     {orgID},
 				"X-Bf-Lh-Request": {requestID},
+			}
+			if test.call.Purpose != "" { // no id of a customer, and none that is empty
+				delete(want, "X-Bf-Lh-Org")
+				delete(want, "X-Bf-Lh-Request")
+				want.Set("X-Bf-Lh-Purpose", "probe")
+				want.Set("Traceparent", "00-0190000000007000800000000000000a-800000000000000a-01")
 			}
 			if got.Method != "POST" || got.RequestURI != "/v1/chat/completions" || !reflect.DeepEqual(got.Header, want) {
 				t.Errorf("%s %s\n%v\nwant\n%v", got.Method, got.RequestURI, got.Header, want)
@@ -159,19 +202,23 @@ func TestWhatIsNotSent(t *testing.T) {
 		"cap that Bifrost would raise": {
 			func(r *aigateway.ChatRequest) { r.MaxOutputTokens = aigateway.MinOutputTokens - 1 }, aigateway.Error{FaultDomain: aigateway.FaultGateway},
 		},
-		// Each has a field that the adapter does not send yet: it must not get lost.
-		"purpose":        {func(r *aigateway.ChatRequest) { r.Purpose = aigateway.PurposeProbe }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"logit bias":     {func(r *aigateway.ChatRequest) { r.LogitBias = map[string]int64{"1": 1} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"effort":         {func(r *aigateway.ChatRequest) { r.ReasoningEffort = "low" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"tools":          {func(r *aigateway.ChatRequest) { r.Tools = []aigateway.Tool{{Name: "f"}} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"tool choice":    {func(r *aigateway.ChatRequest) { r.ToolChoice = &aigateway.ToolChoice{Mode: "auto"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"parallel calls": {func(r *aigateway.ChatRequest) { r.ParallelToolCalls = new(bool) }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"format":         {func(r *aigateway.ChatRequest) { r.ResponseFormat = &aigateway.ResponseFormat{} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"image":          {func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0].Image = &aigateway.Image{} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"calls":          {func(r *aigateway.ChatRequest) { r.Messages[0].ToolCalls = []aigateway.ToolCall{{ID: "1"}} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"tool result":    {func(r *aigateway.ChatRequest) { r.Messages[0].ToolCallID = "1" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"refusal":        {func(r *aigateway.ChatRequest) { r.Messages[0].Refusal = "no" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
-		"no content":     {func(r *aigateway.ChatRequest) { r.Messages[0].Parts = nil }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		// Each asks for something that the body cannot express: it must not get lost.
+		"message without anything": {func(r *aigateway.ChatRequest) { r.Messages[0].Parts = nil }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"text beside an image":     {func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0].Image = &aigateway.Image{} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"tool without parameters":  {func(r *aigateway.ChatRequest) { r.Tools = []aigateway.Tool{{Name: "f"}} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"tool with broken parameters": {func(r *aigateway.ChatRequest) {
+			r.Tools = []aigateway.Tool{{Name: "f", Parameters: json.RawMessage("{")}}
+		}, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"unknown choice":              {func(r *aigateway.ChatRequest) { r.ToolChoice = &aigateway.ToolChoice{Mode: "any"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"named choice without a name": {func(r *aigateway.ChatRequest) { r.ToolChoice = &aigateway.ToolChoice{Mode: "function"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"other choice with a name":    {func(r *aigateway.ChatRequest) { r.ToolChoice = &aigateway.ToolChoice{Mode: "auto", Name: "f"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"unknown format":              {func(r *aigateway.ChatRequest) { r.ResponseFormat = &aigateway.ResponseFormat{Type: "text"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"schema format without schema": {func(r *aigateway.ChatRequest) {
+			r.ResponseFormat = &aigateway.ResponseFormat{Type: "json_schema", Name: "n"}
+		}, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"object format with a name": {func(r *aigateway.ChatRequest) {
+			r.ResponseFormat = &aigateway.ResponseFormat{Type: "json_object", Name: "n"}
+		}, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
 		"too large": {
 			func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0].Text = strings.Repeat("x", maxRequestBytes) },
 			aigateway.Error{FaultDomain: aigateway.FaultCaller},
@@ -225,6 +272,25 @@ func TestAnswerVariants(t *testing.T) {
 	want := aigateway.ChatResponse{Refusal: &refusal, FinishReason: "content_filter", UpstreamStatus: 200}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+// The index of Bifrost is dropped, and what the model wrote is not touched.
+func TestToolCallsOfAnAnswer(t *testing.T) {
+	c := newClient(t, respond(200, `{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[
+		{"index":0,"id":"c1","type":"function","function":{"name":"find","arguments":"{\"q\": \"x"}},
+		{"index":1,"id":"c2","type":"function","function":{"name":"read","arguments":""}}]}}]}`))
+	got, err := c.Chat(t.Context(), chatCall())
+	want := aigateway.ChatResponse{FinishReason: "tool_calls", UpstreamStatus: 200, ToolCalls: []aigateway.ToolCall{
+		{ID: "c1", Name: "find", Arguments: `{"q": "x`}, {ID: "c2", Name: "read"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	// Core offers functions only. Another kind of call must not look like an answer without one.
+	c = newClient(t, respond(200, `{"choices":[{"message":{"content":"x","tool_calls":[{"id":"c1","type":"custom","custom":{"name":"n","input":"i"}}]}}]}`))
+	response, err := c.Chat(t.Context(), chatCall())
+	if got := failed(t, response, err); got.Reason != aigateway.ReasonOutcomeUnknown {
+		t.Errorf("a call of another kind: %+v", got)
 	}
 }
 
@@ -332,11 +398,11 @@ func TestErrorsAreClassified(t *testing.T) {
 		{403, provider("invalid_request_error", ""), aigateway.FaultProvider, aigateway.ReasonCredentials, false},
 
 		{401, refused("policy_access_denied"), aigateway.FaultPolicy, "", false},
-		{403, refused("policy_model_blocked"), aigateway.FaultPolicy, "", false},
-		{403, refused("policy_provider_blocked"), aigateway.FaultPolicy, "", false},
+		{403, refused("policy_model_blocked"), aigateway.FaultPolicy, aigateway.ReasonRouteRefused, false},
+		{403, refused("policy_provider_blocked"), aigateway.FaultPolicy, aigateway.ReasonRouteRefused, false},
 		{402, refused("policy_budget_exceeded"), aigateway.FaultPolicy, aigateway.ReasonPolicyLimit, true},
 		{429, refused("policy_rate_limited"), aigateway.FaultPolicy, aigateway.ReasonPolicyLimit, true},
-		{400, refused("caller_model_not_available"), aigateway.FaultPolicy, "", false},
+		{400, refused("caller_model_not_available"), aigateway.FaultPolicy, aigateway.ReasonRouteRefused, false},
 
 		// Bifrost refuses a request of Core with a 400 of its own: no fault of the customer.
 		{400, gateway(false, ""), aigateway.FaultGateway, "", false},
@@ -355,6 +421,40 @@ func TestErrorsAreClassified(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), marker) {
 			t.Errorf("text of the gateway came through: %v", err)
+		}
+	}
+}
+
+// A provider that the gateway does not have and a body that it cannot read get the same answer. Only a
+// call of Core itself, which has a body that Core wrote, says which of them it was.
+func TestRouteRefusalWithoutAnErrorType(t *testing.T) {
+	const undeclared = `{"is_bifrost_error":false,"error":{"message":"` + marker + `"},"extra_fields":{"routing_info":{}}}`
+	for _, test := range []struct {
+		purpose aigateway.Purpose
+		status  int
+		body    string
+		want    aigateway.Error
+	}{
+		{"", 400, undeclared, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		{aigateway.PurposeProbe, 400, undeclared, aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonRouteRefused}},
+		{aigateway.PurposeDriftCheck, 400, undeclared, aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonRouteRefused}},
+		// Neither of these is about the route.
+		{aigateway.PurposeProbe, 413, undeclared, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		{aigateway.PurposeProbe, 400, "<html>", aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		{aigateway.PurposeProbe, 400, strings.Replace(undeclared, `"routing_info":{}`, `"routing_info":{"provider":"a-provider"}`, 1), aigateway.Error{FaultDomain: aigateway.FaultCaller}},
+		{aigateway.PurposeProbe, 401, strings.Replace(undeclared, `"routing_info":{}`, `"error_type":"policy_access_denied"`, 1), aigateway.Error{FaultDomain: aigateway.FaultPolicy}},
+	} {
+		test.want.UpstreamStatus = test.status
+		call := chatCall()
+		call.Purpose = test.purpose
+		c := newClient(t, respond(test.status, test.body))
+		response, err := c.Chat(t.Context(), call)
+		if got := failed(t, response, err); got != test.want {
+			t.Errorf("%q %d %s: got %+v", test.purpose, test.status, test.body, got)
+		}
+		s, err := c.ChatStream(t.Context(), call)
+		if got := noStream(t, s, err); got != test.want {
+			t.Errorf("stream, %q %d %s: got %+v", test.purpose, test.status, test.body, got)
 		}
 	}
 }

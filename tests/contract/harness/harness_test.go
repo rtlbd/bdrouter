@@ -326,12 +326,12 @@ func TestSummary(t *testing.T) {
 	}
 }
 
-func TestGateHas25Tests(t *testing.T) {
+func TestGateHasAllTests(t *testing.T) {
 	groups := map[string]int{}
 	for _, test := range Gate {
 		groups[test.Group]++
 	}
-	if len(Gate) != 25 || len(groups) != 6 {
+	if len(Gate) != 27 || len(groups) != 7 {
 		t.Errorf("%d tests in %d groups", len(Gate), len(groups))
 	}
 }

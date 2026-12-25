@@ -128,8 +128,8 @@ func TestOnlyDocumentedFieldsAndHeadersLeaveCore(t *testing.T) {
 		headers []string
 	}{
 		"chat": {200, fmt.Sprintf(completion, `"mock-1 mock-2 mock-3 "`, "stop"), headers},
-		// No request of Phase 1 can declare a tool, so this answer has no text either.
-		"tool_call": {200, fmt.Sprintf(completion, "null", "tool_calls"), headers},
+		// The request offered no tool, so a call in the answer is malformed, and its name stays here.
+		"tool_call": {502, fmt.Sprintf(failure, "The model could not answer the request.", "upstream_error", "upstream_error"), headers},
 		"upstream_error": {429, fmt.Sprintf(failure, "The model is receiving too many requests. Try again later.", "rate_limit_error", "rate_limit_exceeded"),
 			append([]string{"Retry-After"}, headers...)},
 		"refusal": {503, fmt.Sprintf(failure, "The service is not available at the moment.", "api_error", "service_unavailable"),

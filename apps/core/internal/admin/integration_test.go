@@ -30,7 +30,6 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/unbuilt"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricebook"
@@ -242,7 +241,7 @@ func TestEveryRoleOnEveryEndpointWithRealSessions(t *testing.T) {
 			denied := s.one("SELECT count(*) FROM security_events WHERE kind = 'permission_denied'")
 			got := b.do(method, p, body)
 			allowed := e.permission == staff.Self || slices.Contains(matrix[string(e.permission)], string(role))
-			if allowed == (got.code == "forbidden") || got.status >= 500 && got.code != unbuilt.Err.Code || got.status == 401 || got.code == "csrf_failed" {
+			if allowed == (got.code == "forbidden") || got.status >= 500 || got.status == 401 || got.code == "csrf_failed" {
 				t.Errorf("%s as %s: %d %s, allowed %v", e.pattern, role, got.status, got.code, allowed)
 			}
 			if recorded := s.one("SELECT count(*) FROM security_events WHERE kind = 'permission_denied'") != denied; recorded == allowed {

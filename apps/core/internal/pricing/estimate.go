@@ -7,7 +7,7 @@ import "unicode/utf8"
 const (
 	asciiBytesPerToken    = 3
 	tokensPerNonASCII     = 2 // k_family
-	overheadTokensPerPart = 8 // role and message framing; also counted for every further part
+	overheadTokensPerPart = 8 // role and message framing; also counted for every further part, and once for a message without text
 
 	overheadTokensPerTool     = 16  // the frame of a definition or of a call
 	overheadTokensPerGuidance = 512 // what a provider adds by itself when there are tools or a response format
@@ -40,7 +40,7 @@ func (e *InputEstimate) Add(text string) {
 	e.NonASCIICodepoints += runes - ascii
 }
 
-// AddDense counts JSON, names and results of tools, where short tokens are common. A tokenizer that
+// AddDense counts JSON, and the names, ids and results of tools, where short tokens are common. A tokenizer that
 // works on bytes gives at most one token for each byte, so that is what they count.
 func (e *InputEstimate) AddDense(text string) { e.DenseBytes += int64(len(text)) }
 

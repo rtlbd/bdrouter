@@ -1,7 +1,7 @@
 # Gateway contract tests
 
 These tests ask the pinned Bifrost image whether it behaves the way BDRouter's
-design needs (CT-01 to CT-28, `docs/ARCHITECTURE.md` appendix B). They run the real
+design needs (CT-01 to CT-30, `docs/ARCHITECTURE.md` appendix B). They run the real
 image with the real template `deploy/bifrost/config.json`; the upstream is
 `tests/mock-upstream`. No provider is called: the network has no egress.
 
@@ -42,6 +42,7 @@ run, also after a panic, a timeout or an interrupt. If the machine itself went d
 | D | `group_d_test.go` | CT-07, 08, 10, 19, 25 |
 | E | `group_e_test.go` | CT-11, 14, 22, 23, 28 |
 | F | `group_f_test.go` | CT-13, 27 |
+| G | `group_g_test.go` | CT-29, 30 |
 
 All files are one Go package with build tag `contract`. To stay out of each other's
 way: name tests `Test<Group>_CTnn_<Topic>`, start the name of every helper, type and
@@ -209,3 +210,16 @@ fails the test, and so does an entry that no longer applies.
 - A client disconnect is noticed within 500 ms, sooner when Bifrost is writing a stream. The
   row then has status `cancelled`.
 - Without PostgreSQL, inference goes on, but a valid management session gets 401.
+- What a provider gets depends on the name of the model (CT-29), at a custom provider too:
+  `reasoning_effort` is replaced by the nearest word of a list, and for some names a forced
+  `tool_choice` is removed. A built-in provider also loses `temperature` and `top_p` for the names
+  of reasoning models. The answer says nothing about it.
+- `parameters` of a tool are read and written again: keys that Bifrost does not know at the root
+  of the schema are lost, structural keys are sorted, and numbers go through a float64. The names of
+  properties keep their order. The schema of `response_format` arrives byte for byte.
+- `"content": null` of a message is removed.
+- In an answer that is not a stream, every tool call has `index` 0. In a stream the index is right.
+- A filter of `GET /api/logs` that Bifrost does not know or cannot read is ignored. Check the rows.
+  Several values of one label are a JSON array: `metadata_purpose=["probe","canary"]`.
+- Of the four ways to refuse a route, an undeclared provider has no `error_type`. An unreadable body
+  gets the same answer.

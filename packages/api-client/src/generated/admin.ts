@@ -1271,10 +1271,17 @@ export interface components {
          */
         Capabilities: {
             streaming?: boolean;
-            /** @description Whether `temperature` and `top_p` have an effect. */
+            /**
+             * @description Whether `temperature` and `top_p` have an effect. A provider `openai` of the gateway gets
+             *     neither for models with the names of reasoning models, and nothing reports it (contract test
+             *     CT-29), so it stays off for them.
+             */
             sampling?: boolean;
             tools?: boolean;
-            /** @description Whether `tool_choice` can demand a call. Needs `tools`. */
+            /**
+             * @description Whether `tool_choice` can demand a call. Needs `tools`. It opens nothing in a request yet: the
+             *     gateway drops the demand for some names of models, and nothing reports it (contract test CT-29).
+             */
             forced_tool_choice?: boolean;
             json_object?: boolean;
             json_schema?: boolean;
@@ -1287,7 +1294,10 @@ export interface components {
              *     largest number, `vision` stays off.
              */
             image_input_tokens?: number;
-            /** @description The accepted values of `reasoning_effort`. */
+            /**
+             * @description The accepted values of `reasoning_effort`. Requests can use `low`, `medium` and `high` only: the
+             *     gateway replaces the others for some models, and nothing reports it (contract test CT-29).
+             */
             reasoning_efforts?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")[];
             /** @description Only shown. It opens nothing in a request. */
             prompt_caching?: boolean;
@@ -1406,7 +1416,7 @@ export interface components {
             data: components["schemas"]["Model"][];
             next_cursor: string | null;
         };
-        /** @description Public. */
+        /** @description Public. One line, as every text of the catalog. */
         ModelDescription: string | null;
         /** @description Public. Models of one family have the same text here. */
         ModelFamily: string | null;

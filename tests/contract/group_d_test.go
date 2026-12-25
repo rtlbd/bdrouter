@@ -840,10 +840,33 @@ func TestD_CT25_WorkerAccess(t *testing.T) {
 		bad.Set("start_time", "yesterday")
 		ignored, resp := dList(t, admin, bad)
 		r.Observe("a_malformed_start_time", object{"status": resp.Status, "is_ignored": slices.Contains(dIDs(ignored), before.ID)})
-		marked := dWindow(from, to)
-		marked.Set("metadata_purpose", "probe")
-		found, _ := dList(t, admin, marked)
-		r.Observe("filter_by_the_purpose_label", slices.Equal(dIDs(found), []string{probe.ID}))
+	})
+
+	t.Run("purpose", func(t *testing.T) {
+		// Core lists the calls that it made for itself by their label, one value or several of them.
+		from := time.Now()
+		sent := map[string]string{}
+		for _, purpose := range []string{"probe", "canary", "drift-check", "", "probe-2"} {
+			sent[purpose] = s.Send(t, harness.Request{Purpose: purpose, Body: harness.ChatBody(mockupstream.Directive{})}).ID
+		}
+		to := time.Now()
+		for _, id := range sent {
+			admin.Log(t, id, from)
+		}
+		list := func(name string, values ...string) (found []string, total any) {
+			query := dWindow(from, to)
+			query[name] = values
+			rows, resp := dList(t, admin, query)
+			return dIDs(rows), resp.Get("pagination.total_count")
+		}
+		one, oneTotal := list("metadata_purpose", "probe")
+		r.Equal("filter_by_one_purpose", object{"exactly_its_rows": true, "total_count": 1},
+			object{"exactly_its_rows": slices.Equal(one, []string{sent["probe"]}), "total_count": oneTotal})
+		three, threeTotal := list("metadata_purpose", `["probe","canary","drift-check"]`)
+		r.Equal("filter_by_three_purposes", object{"exactly_their_rows": true, "total_count": 3},
+			object{"exactly_their_rows": slices.Equal(three, []string{sent["probe"], sent["canary"], sent["drift-check"]}), "total_count": threeTotal})
+		misspelled, _ := list("metadata.purpose", "probe")
+		r.Control("another_name_of_the_filter_is_ignored", len(misspelled) == len(sent), "every row of the window", len(misspelled))
 	})
 
 	t.Run("late row", func(t *testing.T) {

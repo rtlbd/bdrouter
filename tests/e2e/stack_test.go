@@ -28,6 +28,7 @@ const jobInterval = time.Second
 const (
 	repo        = "../.."
 	composeFile = "deploy/compose/docker-compose.dev.yml"
+	gatewayFile = "tests/e2e/gateway.compose.yml" // puts the configuration of these tests into the gateway
 	resultsDir  = repo + "/tests/results/e2e"
 )
 
@@ -37,11 +38,13 @@ const (
 type stack struct {
 	project string
 	env     []string
+	temp    string // has the configuration of the gateway
 
 	management string    // base URL of the Management API
 	admin      string    // base URL of the Admin API
 	customer   *customer // who signed up when the stack was started
 	staff      *visitor  // the first staff user, once a test has made one
+	second     *visitor  // a second one, for what needs two people
 
 	apiKey  string        // the first key of the customer
 	core    string        // base URL of the Inference API
@@ -69,6 +72,9 @@ func TestMain(m *testing.M) {
 			err = errors.Join(err, writeResults(code), s.saveLogs(), remove())
 		}
 	}
+	if s != nil {
+		err = errors.Join(err, os.RemoveAll(s.temp))
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e:", err)
 		code = max(code, 1)
@@ -86,7 +92,14 @@ func newStack() (*stack, error) {
 	if files == "" {
 		files = composeFile
 	}
-	s.env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+s.project, "COMPOSE_FILE="+files)
+	var err error
+	if s.temp, err = os.MkdirTemp("", s.project+"-"); err != nil {
+		return nil, err
+	}
+	if err := s.configureGateway(secondModel); err != nil {
+		return s, err
+	}
+	s.env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+s.project, "COMPOSE_FILE="+files+":"+gatewayFile, "E2E_GATEWAY_CONFIG="+s.gatewayConfig())
 	for _, port := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "WEB", "ADMIN_WEB", "MAILPIT"} {
 		s.env = append(s.env, port+"_PORT=0") // Docker chooses a free one.
 	}
@@ -102,14 +115,66 @@ func newStack() (*stack, error) {
 	return s, os.MkdirAll(resultsDir, 0o755)
 }
 
+// secondModel is a model of the mock upstream that the tracked configuration of the gateway does not
+// have. The mock answers any name.
+const secondModel = "mock-chat-2"
+
+func (s *stack) gatewayConfig() string { return filepath.Join(s.temp, "config.json") }
+
+// configureGateway writes the tracked configuration, with more models of the mock upstream. The gateway
+// reads it when its container is made.
+func (s *stack) configureGateway(models ...any) error {
+	text, err := os.ReadFile(repo + "/deploy/bifrost/config.json")
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Governance struct {
+			VirtualKeys []struct {
+				ProviderConfigs []struct {
+					AllowedModels []any `json:"allowed_models"`
+				} `json:"provider_configs"`
+			} `json:"virtual_keys"`
+		}
+		Providers map[string]struct{ Keys []struct{ Models []any } }
+	}
+	if err := json.Unmarshal(text, &config); err != nil {
+		return err
+	}
+	if keys := config.Governance.VirtualKeys; len(keys) != 1 || len(keys[0].ProviderConfigs) != 1 || len(config.Providers["mock-upstream"].Keys) != 1 {
+		return errors.New("the configuration of the gateway has another form than these tests know")
+	}
+	var all map[string]any
+	if err := json.Unmarshal(text, &all); err != nil {
+		return err
+	}
+	key := all["governance"].(map[string]any)["virtual_keys"].([]any)[0].(map[string]any)["provider_configs"].([]any)[0].(map[string]any)
+	key["allowed_models"] = append(key["allowed_models"].([]any), models...)
+	provider := all["providers"].(map[string]any)["mock-upstream"].(map[string]any)["keys"].([]any)[0].(map[string]any)
+	provider["models"] = append(provider["models"].([]any), models...)
+	if text, err = json.MarshalIndent(all, "", "  "); err != nil {
+		return err
+	}
+	// A new file and not new content: the container that runs keeps the one that it has. It has no secret,
+	// and the user of the gateway has to read it.
+	draft := s.gatewayConfig() + ".new"
+	if err := os.WriteFile(draft, text, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(draft, s.gatewayConfig())
+}
+
 func (s *stack) forwarder() string { return s.project + "-forwarder" }
+
+// adminRelay publishes the port of core-admin, which the Compose file does not.
+func (s *stack) adminRelay() string { return s.project + "-admin-relay" }
 
 // removeAtEnd starts a process that removes the stack when remove is called or when this
 // process ends in any other way, such as a timeout of the test.
 func (s *stack) removeAtEnd() (remove func() error, err error) {
 	cleaner := exec.Command("sh", "-c", `cat >/dev/null
-		docker rm --force "$1" >/dev/null 2>&1
-		exec docker compose --env-file .env.example --profile seed down --volumes --remove-orphans --rmi local --timeout 5 2>&1`, "sh", s.forwarder())
+		docker rm --force "$1" "$2" >/dev/null 2>&1
+		exec docker compose --env-file .env.example --profile seed --profile split down --volumes --remove-orphans --rmi local --timeout 5 2>&1`, "sh", s.forwarder(), s.adminRelay())
 	cleaner.Dir, cleaner.Env = repo, s.env
 	cleaner.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C must not stop it.
 	log, err := os.Create(filepath.Join(resultsDir, "remove.log"))
@@ -208,8 +273,10 @@ func (s *stack) findCore() error {
 	if s.customer != nil {
 		s.customer.base = s.management
 	}
-	if s.staff != nil {
-		s.staff.base = s.admin
+	for _, v := range []*visitor{s.staff, s.second} {
+		if v != nil {
+			v.base = s.admin
+		}
 	}
 	return errors.Join(err1, err2, err3)
 }
@@ -250,7 +317,7 @@ func passwords() (map[string]string, error) {
 }
 
 func (s *stack) saveLogs() error {
-	logs, err := s.compose("logs", "--no-color", "--timestamps")
+	logs, err := s.compose("--profile", "split", "logs", "--no-color", "--timestamps")
 	return errors.Join(err, os.WriteFile(filepath.Join(resultsDir, "compose.log"), []byte(logs+"\n"), 0o600))
 }
 

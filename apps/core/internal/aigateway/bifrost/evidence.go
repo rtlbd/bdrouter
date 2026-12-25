@@ -29,8 +29,8 @@ const (
 )
 
 // Evidence reads the request log of one Bifrost instance through its management API. It
-// implements aigateway.EvidenceReader and aigateway.EvidenceHealthReader, and it is safe for
-// concurrent use. It only reads: the one thing that it creates is its own session.
+// implements aigateway.EvidenceReader, aigateway.EvidenceHealthReader, and in platform.go
+// aigateway.EvidenceLister and aigateway.ConfigurationChecker. It is safe for concurrent use. It only reads: the one thing that it creates is its own session.
 type Evidence struct {
 	link
 	username, password config.Secret
@@ -103,17 +103,26 @@ func (e *Evidence) FetchEvidence(ctx context.Context, attemptID uuid.UUID) (aiga
 	if a.status != http.StatusOK || json.Unmarshal(a.body, &row) != nil || row.ID != attemptID.String() {
 		return aigateway.Evidence{}, notAsked(a.status)
 	}
+	evidence, ok := row.evidence()
+	if !ok {
+		return aigateway.Evidence{}, notAsked(a.status)
+	}
+	return evidence, nil
+}
+
+// evidence translates the row. It fails for a state that nobody has read about.
+func (row logRow) evidence() (aigateway.Evidence, bool) {
 	switch row.Status {
 	case rowProcessing:
-		return aigateway.Evidence{State: aigateway.EvidenceProcessing}, nil
+		return aigateway.Evidence{State: aigateway.EvidenceProcessing}, true
 	case rowSuccess, rowError, rowCancelled:
 		return aigateway.Evidence{
 			State: aigateway.EvidenceTerminal, Succeeded: row.Status == rowSuccess, Usage: row.Usage.normalized(),
 			Served:  aigateway.ServedRoute{Provider: row.Provider, Model: row.Model},
 			Retries: row.Retries, UpstreamStatus: row.Error.StatusCode,
-		}, nil
+		}, true
 	default:
-		return aigateway.Evidence{}, notAsked(a.status) // a state that nobody has read about
+		return aigateway.Evidence{}, false
 	}
 }
 

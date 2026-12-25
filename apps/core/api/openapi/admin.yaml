@@ -3813,12 +3813,17 @@ components:
           type: boolean
         sampling:
           type: boolean
-          description: Whether `temperature` and `top_p` have an effect.
+          description: |
+            Whether `temperature` and `top_p` have an effect. A provider `openai` of the gateway gets
+            neither for models with the names of reasoning models, and nothing reports it (contract test
+            CT-29), so it stays off for them.
         tools:
           type: boolean
         forced_tool_choice:
           type: boolean
-          description: Whether `tool_choice` can demand a call. Needs `tools`.
+          description: |
+            Whether `tool_choice` can demand a call. Needs `tools`. It opens nothing in a request yet: the
+            gateway drops the demand for some names of models, and nothing reports it (contract test CT-29).
         json_object:
           type: boolean
         json_schema:
@@ -3838,7 +3843,9 @@ components:
         reasoning_efforts:
           type: array
           uniqueItems: true
-          description: The accepted values of `reasoning_effort`.
+          description: |
+            The accepted values of `reasoning_effort`. Requests can use `low`, `medium` and `high` only: the
+            gateway replaces the others for some models, and nothing reports it (contract test CT-29).
           items:
             type: string
             enum: [none, minimal, low, medium, high, xhigh, max]
@@ -4086,7 +4093,7 @@ components:
     ModelDescription:
       type: [string, "null"]
       maxLength: 2000
-      description: Public.
+      description: Public. One line, as every text of the catalog.
     ModelFamily:
       type: [string, "null"]
       maxLength: 100

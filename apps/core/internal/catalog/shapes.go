@@ -43,39 +43,43 @@ func ShapeEffort(word string) string { return "reasoning_effort." + word }
 // the answer comes back whole, for each of the two wires. An empty name closes the shape there. The
 // list in the description of ChatCompletionRequest (api/openapi/inference.yaml) names what is closed.
 var proven = map[string]struct{ chat, stream string }{
-	ShapeTools:              {chat: "CT-20"}, // the stream waits for CT-30: nobody has seen a call arrive in pieces
-	ShapeToolChoiceNone:     {},
+	ShapeTools:          {"CT-20", "CT-30"}, // CT-29 showed the request on both wires, CT-30 the calls in a stream
+	ShapeToolChoiceNone: {"CT-29", "CT-29"},
+	// CT-29: the gateway takes a forced choice away for some names of models and reports nothing. Closed
+	// until the owner agrees that such a model never gets the capability (tests/contract/dispositions.json).
 	ShapeToolChoiceRequired: {},
 	ShapeToolChoiceFunction: {},
-	ShapeParallelToolCalls:  {},
-	ShapeNotStrict:          {},
-	ShapeCallsWithoutText:   {},
-	ShapeToolMessageInParts: {},
-	ShapeRefusal:            {},
+	ShapeParallelToolCalls:  {"CT-29", "CT-29"},
+	ShapeNotStrict:          {"CT-29", "CT-29"},
+	ShapeCallsWithoutText:   {"CT-29", "CT-29"},
+	ShapeToolMessageInParts: {"CT-29", "CT-29"},
+	ShapeRefusal:            {"CT-29", "CT-29"},
 
-	ShapeSchemaDescription: {},
-	ShapeSchemaTitle:       {},
-	ShapeSchemaDefs:        {},
-	ShapeSchemaDefinitions: {},
+	ShapeSchemaDescription: {"CT-29", "CT-29"},
+	ShapeSchemaTitle:       {"CT-29", "CT-29"},
+	ShapeSchemaDefs:        {"CT-29", "CT-29"},
+	ShapeSchemaDefinitions: {"CT-29", "CT-29"},
 
-	ShapeJSONObject:            {},
+	ShapeJSONObject:            {"CT-29", "CT-29"},
 	ShapeJSONSchema:            {"CT-20", "CT-20"},
-	ShapeJSONSchemaDescription: {},
+	ShapeJSONSchemaDescription: {"CT-29", "CT-29"},
 
 	ShapePNG:            {"CT-20", "CT-20"},
-	ShapeJPEG:           {},
-	ShapeWebP:           {},
-	ShapeGIF:            {},
+	ShapeJPEG:           {"CT-29", "CT-29"},
+	ShapeWebP:           {"CT-29", "CT-29"},
+	ShapeGIF:            {"CT-29", "CT-29"},
 	ShapeDetailLow:      {"CT-20", "CT-20"},
-	ShapeDetailHigh:     {},
-	ShapeDetailAuto:     {},
-	ShapeDetailNotGiven: {},
+	ShapeDetailHigh:     {"CT-29", "CT-29"},
+	ShapeDetailAuto:     {"CT-29", "CT-29"},
+	ShapeDetailNotGiven: {"CT-29", "CT-29"},
 
+	// CT-29: the gateway replaces the four closed words by others, depending on the provider and on the
+	// name of the model, and reports nothing.
 	ShapeEffort("none"):    {},
 	ShapeEffort("minimal"): {},
 	ShapeEffort("low"):     {"CT-20", "CT-20"},
-	ShapeEffort("medium"):  {},
-	ShapeEffort("high"):    {},
+	ShapeEffort("medium"):  {"CT-29", "CT-29"},
+	ShapeEffort("high"):    {"CT-29", "CT-29"},
 	ShapeEffort("xhigh"):   {},
 	ShapeEffort("max"):     {},
 }

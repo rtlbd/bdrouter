@@ -230,7 +230,7 @@ const (
 	refusedBySlots = 2
 )
 
-var countTokens = valkey.NewScript(counting + `
+var countAmount = valkey.NewScript(counting + `
 local full, state = look(#KEYS)
 if full then return answer(1, state) end
 add(state)
@@ -321,19 +321,9 @@ func (l *Limiter) Admit(ctx context.Context, c Caller) (*Lease, Decision) {
 // one is not counted.
 func (l *Limiter) Tokens(ctx context.Context, c Caller, estimate int64) Decision {
 	limits := rules(c, c.Org.Tokens, l.defaults.OrgTokensPerMinute, c.Key.Tokens)
-	refused, readings, err := l.ask(ctx, countTokens, "tpm", limits, estimate, nil)
-	if err != nil {
-		limits = halved(limits)
-		l.mu.Lock()
-		windows := make([]*window, len(limits))
-		for i, r := range limits {
-			windows[i] = &l.local.touch(r.id).tokens
-		}
-		refused, readings = countLocal(limits, windows, estimate, true)
-		l.mu.Unlock()
-	}
+	limits, refused, readings := l.add(ctx, "tpm", limits, estimate, func(u *usage) *window { return &u.tokens })
 	d := Decision{Tokens: report(limits, readings)}
-	if refused != 0 {
+	if refused {
 		d.Refused, d.RetryAfter = ByTokens, wait(limits, readings, estimate)
 	}
 	l.count(d)

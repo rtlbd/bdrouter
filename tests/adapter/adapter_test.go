@@ -9,6 +9,7 @@
 package adapter
 
 import (
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,7 +66,9 @@ func TestAdapter(t *testing.T) {
 	check("Template")
 	check("Answers")
 	check("Stream")
+	check("Parameters")
 	check("Evidence")
+	check("PlatformCalls")
 
 	// The test says when it is ready for the next step.
 	t.Run("EvidenceOutage", func(t *testing.T) {
@@ -141,6 +144,50 @@ func TestAdapter(t *testing.T) {
 	check("CapNotEnforced")
 	s.Reconfigure(t, compat("convert_chat_to_responses", `{"provider":"openai","mode":"responses","supported_endpoints":["/v1/responses"]}`))
 	check("CapNotEnforced")
+
+	// A provider that the key does not allow, and a model on the key that no provider key has.
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
+		harness.Add("/providers/mock-second", map[string]any{
+			"keys":                   []any{map[string]any{"id": "second", "name": "second", "value": "env.MOCK_UPSTREAM_API_KEY", "models": []string{"mock-chat-1"}, "weight": 1}},
+			"network_config":         map[string]any{"base_url": "http://mock-upstream:8080", "allow_private_network": true},
+			"passthrough":            map[string]any{"allowed_routes": []any{}},
+			"custom_provider_config": map[string]any{"base_provider_type": "openai", "allowed_requests": map[string]any{"chat_completion": true, "chat_completion_stream": true}},
+		}),
+		harness.Replace("/governance/virtual_keys/0/provider_configs/0/allowed_models", []string{"mock-chat-1", "mock-chat-2"}),
+	}})
+	check("RouteRefusals")
+
+	s.Reconfigure(t, harness.Options{Patch: []harness.PatchOp{
+		harness.Replace("/governance/virtual_keys/0/provider_configs/0/allowed_models", []string{"*"}),
+		harness.Replace("/providers/mock-upstream/keys/0/models", []string{"*"}),
+	}})
+	check("CanaryNotRefused")
+
+	// Everything that the drift check looks at. The skill and the folder stay in the database.
+	prices, err := os.ReadFile("../../deploy/bifrost/datasheets/pricing.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Reconfigure(t, harness.Options{
+		Patch: []harness.PatchOp{
+			harness.Replace("/framework/pricing/pricing_url", "file:///app/variant/pricing.json"),
+			harness.Replace("/framework/pricing/model_parameters_url", "file:///app/variant/model-parameters.json"),
+			harness.Replace("/client/enforce_auth_on_inference", false),
+			harness.Replace("/client/allow_direct_keys", true),
+			harness.Replace("/client/disable_content_logging", false),
+			harness.Add("/client/hidden_request_types", []string{"embedding"}),
+		},
+		Files: map[string][]byte{"pricing.json": prices, "model-parameters.json": []byte(`{"mock-chat-1":{"provider":"openai","mode":"chat"}}`)},
+	})
+	for path, body := range map[string]map[string]any{
+		"/api/skills":              {"name": "added", "description": "added", "version": "1.0.0", "skill_md_body": "added"},
+		"/api/prompt-repo/folders": {"name": "added"},
+	} {
+		if resp := s.Admin(t).Do(t, http.MethodPost, path, body); resp.Status >= 300 {
+			t.Fatalf("POST %s: status %d: %s", path, resp.Status, resp.Body)
+		}
+	}
+	check("ConfigurationChanged")
 
 	// Without the prefix, Bifrost replaces the key and still calls itself healthy. It counts
 	// this as a rotation: with the cooldown of the template, the value that was configured

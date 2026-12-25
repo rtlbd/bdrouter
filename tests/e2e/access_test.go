@@ -320,7 +320,8 @@ func TestStaffSuspendsAnOrganization(t *testing.T) {
 	observe(t, object{"stopped_after_seconds": stopped.Seconds(), "resumed_after_seconds": resumed.Seconds()})
 }
 
-// theStaff returns the only staff user, and makes one for the first test that asks.
+// theStaff returns the first staff user, the owner, and makes one for the first test that asks. The tests of
+// this file are over before catalog_test.go makes a second one.
 func theStaff(t *testing.T) *visitor {
 	t.Helper()
 	if env.staff == nil {

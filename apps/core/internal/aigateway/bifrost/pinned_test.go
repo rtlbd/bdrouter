@@ -178,7 +178,7 @@ func TestPinnedTemplate(t *testing.T) {
 				r := scripted("")
 				r.Route.Model = "mock-chat-2"
 				return r
-			}(), aigateway.Error{FaultDomain: policy, UpstreamStatus: 403}, false},
+			}(), aigateway.Error{FaultDomain: policy, Reason: aigateway.ReasonRouteRefused, UpstreamStatus: 403}, false},
 			{"undeclared provider", func() aigateway.ChatRequest {
 				r := scripted("")
 				r.Route.Provider = "nobody"
@@ -200,10 +200,19 @@ func TestPinnedTemplate(t *testing.T) {
 		if err := c.Health(t.Context()); err != nil {
 			t.Error(err)
 		}
+		if report := c.Inspect(t.Context()); !reflect.DeepEqual(report, aigateway.HealthReport{Canaries: map[string]string{"managed-default": ""}}) {
+			t.Errorf("inspection: %+v", report)
+		}
 		if after := len(upstream(t, "")); after != before {
 			t.Errorf("the canary made %d requests to the provider", after-before)
 		}
 		healthFails(t, withKey(c, "sk-bf-dev-only-unknown"))
+	})
+
+	t.Run("configuration", func(t *testing.T) {
+		if differences, err := pinnedEvidence(t).CheckConfiguration(t.Context()); err != nil || len(differences) != 0 {
+			t.Errorf("got %q, %v", differences, err)
+		}
 	})
 }
 
@@ -217,6 +226,9 @@ func healthFails(t *testing.T, c *Client) {
 	var e *aigateway.Error
 	if want := (aigateway.Error{FaultDomain: aigateway.FaultPolicy, UpstreamStatus: 401}); !errors.As(err, &e) || *e != want {
 		t.Errorf("health: %v", err)
+	}
+	if report := c.Inspect(t.Context()); !reflect.DeepEqual(report, aigateway.HealthReport{Canaries: map[string]string{"managed-default": "key_refused"}}) {
+		t.Errorf("inspection: %+v", report)
 	}
 }
 

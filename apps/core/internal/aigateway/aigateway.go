@@ -300,7 +300,9 @@ const (
 	ReasonTimeout        Reason = "timeout"          // the gateway gave up waiting for the provider
 	ReasonUnreachable    Reason = "unreachable"      // the gateway did not accept the request
 	ReasonCapNotEnforced Reason = "cap_not_enforced" // the output cap was dropped or the request type converted
-	ReasonRouteRefused   Reason = "route_refused"    // the gateway refused the call before a provider was asked
+	// ReasonRouteRefused: the gateway refused the route before a provider was asked. For a customer's
+	// call an unknown provider looks like a request that the gateway cannot read, and has no reason.
+	ReasonRouteRefused Reason = "route_refused"
 
 	// ReasonOutcomeUnknown: the request was sent, and its result was lost or cannot be read.
 	// The provider may bill it, so Core keeps the hold. Use it whenever in doubt.

@@ -3,17 +3,13 @@
 package control
 
 import (
-	"context"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/problem"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/unbuilt"
-	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
 )
 
 // Alerts tell staff of a change that they must look at.
@@ -32,17 +28,21 @@ func NewAlerts(log *slog.Logger, registry prometheus.Registerer) *Alerts {
 	return a
 }
 
-// Kinds returns the kinds of approval that change the data of this package, for approvals.New.
-func Kinds(*Alerts) map[string]approvals.Kind {
-	return map[string]approvals.Kind{approvals.SettingChange: {
-		Request: staff.EditSettings, Approve: staff.ApproveSettings,
-		Check: func(context.Context, pgx.Tx, approvals.Approval) error { return unbuilt.Err },
-		Apply: func(context.Context, pgx.Tx, approvals.Approval) (before, after map[string]any, err error) {
-			return nil, nil, unbuilt.Err
-		},
-		// A higher limit of what one person may do alone always needs a second person.
-		Alone: func(context.Context, pgx.Tx, approvals.Approval) error { return problem.GuardRail },
-	}}
+// changed reports a change after its commit, if it is one that staff must look at.
+func (a *Alerts) changed(key, before, value string, by uuid.UUID) {
+	event := ""
+	switch {
+	case known[key].guardsMoney:
+		event = "money_guard_changed"
+	case key == drainKey && value == "true":
+		event = "drain_on"
+	case key == drainKey:
+		event = "drain_off"
+	default:
+		return
+	}
+	a.events.WithLabelValues(event).Inc()
+	a.log.Error("settings alert", "event", event, "key", key, "before", before, "value", value, "staff_user_id", by.String())
 }
 
 // Service reads and changes the settings for staff.

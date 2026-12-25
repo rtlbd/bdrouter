@@ -335,19 +335,11 @@ components:
         answered with 400 `unsupported_parameter`.
 
         BDRouter accepts a form of a request only after a test has shown that it reaches the provider as it
-        was written. For these there is no such test yet, so they are answered with 400
+        was written. For these no test has shown it for every name of a model, so they are answered with 400
         `unsupported_parameter` as well, although the schema has them:
 
-        - `tools` together with `stream` set to true
-        - `tool_choice` with `none`, `required` or a named function
-        - `parallel_tool_calls` set to true
-        - `strict` set to false
-        - `description`, `title`, `$defs` and `definitions` at the root of `parameters`
-        - an assistant message without content, or with `refusal`
-        - a tool message whose content is a list of parts
-        - an image that is not PNG, or whose `detail` is absent or not `low`
-        - `response_format` with the type `json_object`, or with a `description`
-        - every `reasoning_effort` except `low`
+        - `tool_choice` with `required` or a named function
+        - `reasoning_effort` with `none`, `minimal`, `xhigh` or `max`
 
         `logprobs` and `top_logprobs` are not supported.
       properties:
@@ -693,7 +685,8 @@ components:
                 At its root only these keywords are accepted: `type`, `properties`, `required`,
                 `additionalProperties`, `description`, `title`, `$defs` and `definitions`. `$schema` and `$id`
                 are accepted there and dropped. Any other one is answered with 400 `unsupported_parameter`,
-                because it would not reach the provider.
+                because it would not reach the provider. So is a number with more digits than a 64-bit
+                floating-point number keeps, at any depth.
               oneOf:
                 - $ref: "#/components/schemas/JsonSchema"
                 - type: "null"

@@ -56,6 +56,9 @@ const (
 // Core knows better.
 const retryAfter = "5"
 
+// drainRetryAfter is what they tell it in drain mode, which lasts longer: a working default.
+const drainRetryAfter = 30 * time.Second
+
 // Routes returns the endpoints of the Inference API.
 func (s *Service) Routes() []httpserver.Route {
 	return []httpserver.Route{
@@ -67,6 +70,11 @@ func (s *Service) Routes() []httpserver.Route {
 
 func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// Only to answer early, before anything is counted: billing.Reserve is what lets nothing through.
+	if s.settings.Draining(ctx) {
+		s.refuse(w, r, errDraining)
+		return
+	}
 	access, err := s.authenticate(r, apikeys.ScopeInference)
 	if err != nil {
 		s.refuse(w, r, err)
@@ -116,12 +124,14 @@ func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 // refusal is an answer to a request that Core refuses before it places a hold.
 type refusal struct {
 	answer httpserver.APIError
-	wait   time.Duration // for a limit of Core
+	wait   time.Duration // for a limit of Core and in drain mode
 }
 
 func (r *refusal) Error() string { return r.answer.Code }
 
 func refused(answer httpserver.APIError) *refusal { return &refusal{answer: answer} }
+
+var errDraining = &refusal{errUnavailable, drainRetryAfter}
 
 // refuse answers a request that was not admitted. An error that is no refusal is a fault
 // of Core.
@@ -244,6 +254,12 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 	case err != nil:
 		return admitted{}, err
 	}
+	if problem := call.unmet(route.Capabilities); problem != nil {
+		return admitted{}, refused(*problem)
+	}
+	if call.estimate.Images > 0 {
+		call.estimate.TokensPerImage = route.Capabilities.ImageInputTokens
+	}
 	current, err := s.settings.Current(ctx)
 	if err != nil {
 		s.log.Error("request refused without settings", "request_id", httpserver.RequestID(ctx).String(), "error", err.Error())
@@ -254,7 +270,11 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 
 	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, access.Currency, current.FXMaxAge)
 	if errors.Is(err, pricing.ErrUnavailable) {
-		s.alert("pricing_unavailable", httpserver.RequestID(ctx), "model", route.ModelSlug)
+		cause := "missing"
+		if errors.Is(err, pricing.ErrRateTooOld) {
+			cause = "rate_too_old"
+		}
+		s.alert("pricing_unavailable", httpserver.RequestID(ctx), "model", route.ModelSlug, "cause", cause)
 		return admitted{}, refused(errPricing)
 	}
 	if err != nil {
@@ -288,7 +308,7 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 	})
 	a.admittedAt = time.Now()
 	if errors.Is(err, billing.ErrDraining) {
-		return admitted{}, refused(errUnavailable)
+		return admitted{}, errDraining
 	}
 	if errors.Is(err, wallet.ErrNotAdmitted) {
 		return admitted{}, s.notAdmitted(ctx, access.OrgID, quote.HoldMicros)
@@ -330,6 +350,9 @@ func (s *Service) run(ctx context.Context, a admitted) (*chatCompletion, *httpse
 		return nil, answer
 	}
 	response, closedByCore, err := dispatch(ctx, s.gateway, a.upstream, s.limits(ctx, a))
+	if err == nil && len(response.ToolCalls) > 0 && len(a.upstream.Tools) == 0 {
+		err = errUnaskedCalls
+	}
 	if err != nil {
 		f := explain(err, closedByCore)
 		s.fail(ctx, a, f, progress{})
@@ -343,6 +366,9 @@ func (s *Service) run(ctx context.Context, a admitted) (*chatCompletion, *httpse
 		if text != nil {
 			got.receive(*text)
 		}
+	}
+	for _, call := range response.ToolCalls {
+		got.receiveCall(call.Name, call.Arguments)
 	}
 	usage := readUsage(a, response.Usage)
 	s.succeed(ctx, a, usage, got)
@@ -395,6 +421,13 @@ func (p *progress) receive(texts ...string) {
 		p.text.Add(text)
 	}
 	p.text.TextParts = 1 // one answer, in however many pieces it came
+}
+
+// receiveCall counts a tool call or a piece of one. The model wrote it, so it is output like the text.
+func (p *progress) receiveCall(name, arguments string) {
+	p.text.AddDense(name)
+	p.text.AddDense(arguments)
+	p.text.TextParts = 1
 }
 
 // outputEstimate returns an upper bound of the output tokens that Core has received.
@@ -457,7 +490,8 @@ func (s *Service) succeed(ctx context.Context, a admitted, usage usageReading, g
 }
 
 // settle captures known usage. The one exception is output above the cap that Core sent: the
-// hold is no upper bound then, so a person has to look at it first.
+// hold is no upper bound then, so a person has to look at it first, and no further request may use the
+// provider model.
 func (s *Service) settle(ctx context.Context, a admitted, usage usageReading, r billing.Result, got progress) {
 	u := usage.priced.Usage
 	if anomaly := a.versions.Anomaly(u); anomaly != "" {
@@ -468,6 +502,7 @@ func (s *Service) settle(ctx context.Context, a admitted, usage usageReading, r 
 		s.deferTo(ctx, a, billing.Deferral{
 			Rule: billing.RuleManualReview, Result: r, OutputEstimate: got.outputEstimate(a), Reported: &u,
 		})
+		s.withdrawCap(ctx, a, catalog.OutputAboveCap)
 		return
 	}
 	closed, err := s.billing.Settle(ctx, a.id, usage.priced, r)
@@ -519,6 +554,10 @@ func (s *Service) fail(ctx context.Context, a admitted, f failure, got progress)
 		s.release(ctx, a, result, nil)
 	case e.Reason != aigateway.ReasonTimeout || !got.begun:
 		s.release(ctx, a, result, &priced)
+		if !e.BilledUsage.Estimated && e.BilledUsage.OutputTokens > a.upstream.MaxOutputTokens && e.Reason != aigateway.ReasonCapNotEnforced {
+			s.alert("output_above_cap", a.id, "output_tokens", e.BilledUsage.OutputTokens, "output_cap", a.upstream.MaxOutputTokens)
+			s.withdrawCap(ctx, a, catalog.OutputAboveCap)
+		}
 	case e.BilledUsage.Estimated:
 		// The gateway ended a stream that had fallen silent. This is the only estimate that is
 		// charged without a look at the evidence, and never above the hold.

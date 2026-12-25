@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Refusal } from '../lib/session';
+import { say, unmetTexts } from '../lib/words';
 
 defineProps<{ refusal: Refusal | undefined }>();
 </script>
@@ -17,6 +18,14 @@ defineProps<{ refusal: Refusal | undefined }>();
         :key="error.field + error.message"
       >
         <code v-if="error.field">{{ error.field }}</code> {{ error.message }}
+      </li>
+    </ul>
+    <ul v-if="refusal.unmet.length > 0">
+      <li
+        v-for="word in refusal.unmet"
+        :key="word"
+      >
+        {{ say(unmetTexts, word) }}
       </li>
     </ul>
     <p v-if="refusal.retryAfter > 0">

@@ -30,7 +30,7 @@ func (c *Client) ChatStream(ctx context.Context, r aigateway.ChatRequest) (aigat
 	response, err := c.open(ctx, http.MethodPost, chatPath, p.header(), p.body) //nolint:bodyclose // stream.Close closes it
 	if err != nil {
 		cancel()
-		return nil, failureOf(answer{}, err)
+		return nil, failureOf(answer{}, err, r.Purpose)
 	}
 	s := &stream{body: response.Body, cancel: cancel, events: newEventReader(response.Body, c.maxResponseBytes)}
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
@@ -38,7 +38,8 @@ func (c *Client) ChatStream(ctx context.Context, r aigateway.ChatRequest) (aigat
 		return s, nil
 	}
 	defer func() { _ = s.Close() }()
-	if failure := failureOf(c.read(response)); failure != nil {
+	a, err := c.read(response)
+	if failure := failureOf(a, err, r.Purpose); failure != nil {
 		return nil, failure
 	}
 	return nil, outcomeUnknown(response.StatusCode) // a success, but not a stream
@@ -70,6 +71,11 @@ type streamChunk struct {
 		Delta struct {
 			Content string `json:"content"`
 			Refusal string `json:"refusal"`
+			// Only the first piece of a call has the id, the type and the name (CT-30).
+			ToolCalls []struct {
+				Index int `json:"index"`
+				toolCall
+			} `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -149,8 +155,17 @@ func (s *stream) decode(e event) {
 		if choice.Index != 0 {
 			continue // Core asks for one choice
 		}
-		if choice.Delta.Content != "" || choice.Delta.Refusal != "" {
-			s.ready = append(s.ready, aigateway.Delta{Content: choice.Delta.Content, Refusal: choice.Delta.Refusal})
+		delta := aigateway.Delta{Content: choice.Delta.Content, Refusal: choice.Delta.Refusal}
+		for _, call := range choice.Delta.ToolCalls {
+			if call.Type != "" && call.Type != function {
+				s.fail(outcomeUnknown(http.StatusOK)) // as decodeCalls
+				return
+			}
+			delta.ToolCalls = append(delta.ToolCalls, aigateway.ToolCallDelta{
+				Index: call.Index, ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
+		}
+		if delta.Content != "" || delta.Refusal != "" || delta.ToolCalls != nil {
+			s.ready = append(s.ready, delta)
 		}
 		if choice.FinishReason != "" {
 			s.finished, s.reason = true, choice.FinishReason

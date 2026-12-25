@@ -129,6 +129,41 @@ button.quiet {
   background: none;
 }
 
+button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+  background: var(--soft);
+  border-color: var(--line);
+}
+
+fieldset {
+  padding: 0.25rem 1rem 1rem;
+  margin: 1rem 0 0;
+  border: 1px solid var(--soft-line);
+}
+
+legend {
+  font-weight: 600;
+}
+
+.check input {
+  width: auto;
+  margin: 0 0.5rem 0 0;
+}
+
+.check label {
+  display: inline;
+}
+
+.check .hint {
+  margin-left: 0.5rem;
+}
+
+.efforts .check {
+  display: inline-block;
+  margin: 0.25rem 1rem 0 0;
+}
+
 button[aria-busy='true'] {
   cursor: progress;
   opacity: 0.7;
@@ -169,14 +204,43 @@ form.filters > div:not(.buttons) {
 }
 
 .notice,
-.once {
+.once,
+.question {
   padding: 0.75rem 1rem;
   margin: 1rem 0;
   background: var(--warning);
   border: 1px solid var(--soft-line);
 }
 
+/* Every screen has it while customers are refused. */
+.drain {
+  padding: 0.75rem 1rem;
+  margin: 0 0 1rem;
+  background: var(--warning);
+  border: 2px solid var(--danger);
+}
+
 /* Data */
+
+.conditions {
+  padding: 0;
+  list-style: none;
+}
+
+.conditions li {
+  padding: 0.25rem 0.75rem;
+  margin: 0.25rem 0;
+  border-left: 6px solid var(--soft-line);
+}
+
+.conditions li.open {
+  border-left-color: var(--danger);
+}
+
+td.bad {
+  font-weight: 600;
+  color: var(--danger);
+}
 
 .scroll {
   overflow-x: auto;
@@ -213,6 +277,10 @@ td.number {
 
 td.time {
   white-space: nowrap;
+}
+
+td.status {
+  min-width: 12rem;
 }
 
 dl {

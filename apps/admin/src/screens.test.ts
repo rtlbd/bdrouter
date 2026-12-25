@@ -339,7 +339,7 @@ test('the own request can be cancelled, not rejected', async () => {
 test('another kind of request is shown and cannot be decided here', async () => {
   signedIn();
   serve({
-    [`GET ${approvalPath}`]: () => ok(approval({ kind: 'price_change', subject_type: 'model', payload: { price: '1.5' } })),
+    [`GET ${approvalPath}`]: () => ok(approval({ kind: 'manual_topup', subject_type: 'wallet', payload: { price: '1.5' } })),
   });
   await open(`#/approvals/${id('e')}`);
   expect(page()).toContain('"price": "1.5"');

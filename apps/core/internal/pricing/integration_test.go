@@ -4,6 +4,7 @@ package pricing_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog/catalogtest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
@@ -130,6 +133,73 @@ func TestCurrentVersions(t *testing.T) {
 	exec("UPDATE fx_rates SET effective_to = clock_timestamp()")
 	if _, err := book.Current(t.Context(), model, providerModel, "BDT", maxAge); !errors.Is(err, pricing.ErrUnavailable) {
 		t.Errorf("the rate has ended: %v", err)
+	}
+}
+
+// Exit criterion 4: without one of the three versions, or with a rate that is too old, there is no price.
+func TestNoPriceWithoutEveryVersion(t *testing.T) {
+	roles := migrationstest.New(t)
+	owner := migrationstest.Connect(t, roles.Owner)
+	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret(strings.Repeat("dev-only-pepper-", 4))); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := database.OpenPool(t.Context(), roles.App)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	book := pricing.Book{Pool: pool}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := owner.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	tables := []string{"provider_price_versions", "model_price_versions", "fx_rates"}
+	for _, table := range tables {
+		exec("ALTER TABLE " + table + " DISABLE TRIGGER USER") // the versions of a published table do not change
+	}
+	for i, table := range tables {
+		m := catalogtest.Servable(t, owner, "m"+strconv.Itoa(i), catalog.Capabilities{})
+		catalogtest.Priced(t, owner, m, "1", "2")
+		where := map[string]string{"provider_price_versions": " WHERE provider_model_id = '" + m.ProviderModelID.String() + "'",
+			"model_price_versions": " WHERE model_id = '" + m.ID.String() + "'"}[table]
+		for name, c := range map[string]struct {
+			change string
+			want   error
+		}{
+			"in force":  {"effective_from = now() - interval '1 hour', effective_to = NULL", nil},
+			"ends":      {"effective_from = now() - interval '1 hour', effective_to = now() + interval '1 hour'", nil},
+			"ended":     {"effective_from = now() - interval '1 hour', effective_to = now()", pricing.ErrUnavailable},
+			"planned":   {"effective_from = now() + interval '1 hour', effective_to = NULL", pricing.ErrUnavailable},
+			"withdrawn": {"effective_from = now() + interval '1 hour', effective_to = now() + interval '1 hour'", pricing.ErrUnavailable},
+		} {
+			exec("UPDATE " + table + " SET " + c.change + where)
+			_, err := book.Current(t.Context(), m.ID, m.ProviderModelID, "BDT", maxAge)
+			if !errors.Is(err, c.want) || c.want == nil && err != nil || errors.Is(err, pricing.ErrRateTooOld) {
+				t.Errorf("%s, %s: got %v, want %v", table, name, err, c.want)
+			}
+		}
+		exec("UPDATE " + table + " SET effective_from = now() - interval '1 hour', effective_to = NULL" + where)
+	}
+
+	// Exactly as old as allowed, and one microsecond older, in a transaction whose clock stands still.
+	tx, err := owner.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	m := catalogtest.Servable(t, tx, "age", catalog.Capabilities{})
+	catalogtest.Priced(t, tx, m, "1", "2")
+	for age, want := range map[string]bool{"168 hours": false, "168 hours 1 microsecond": true} {
+		if _, err := tx.Exec(t.Context(), "UPDATE fx_rates SET effective_from = now() - $1::text::interval", age); err != nil {
+			t.Fatal(err)
+		}
+		var tooOld bool
+		query := "SELECT v.old FROM (" + pricing.CurrentVersions + ") v (old)"
+		if err := tx.QueryRow(t.Context(), query, m.ProviderModelID, m.ID, "BDT", maxAge).Scan(&tooOld); err != nil || tooOld != want {
+			t.Errorf("a rate of %s: too old is %v, %v", age, tooOld, err)
+		}
 	}
 }
 

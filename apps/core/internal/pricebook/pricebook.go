@@ -1,5 +1,6 @@
 // Package pricebook is what staff see and change of the prices and the exchange rate. Every change is a
-// new version that a second person approves. Only the Admin API may import it.
+// new version that a second person approves, or one person alone within the guard rail. Only the Admin
+// API may import it. Design: docs/BILLING_DESIGN.md, section 3.6.
 package pricebook
 
 import (
@@ -11,7 +12,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
-	"github.com/rtlbd/bdrouter/apps/core/internal/platform/unbuilt"
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
 )
 
@@ -31,16 +31,22 @@ func NewAlerts(log *slog.Logger, registry prometheus.Registerer) *Alerts {
 	return a
 }
 
+func (a *Alerts) raise(event string, attrs ...any) {
+	a.events.WithLabelValues(event).Inc()
+	a.log.Error("pricing alert", append([]any{"event", event}, attrs...)...)
+}
+
 // Kinds returns the kinds of approval that change the data of this package, for approvals.New.
-func Kinds(*Alerts) map[string]approvals.Kind {
+func Kinds(alerts *Alerts) map[string]approvals.Kind {
 	kind := approvals.Kind{
 		Request: staff.RequestPrices, Approve: staff.ApprovePrices,
-		Check: func(context.Context, pgx.Tx, approvals.Approval) error { return unbuilt.Err },
-		Apply: func(context.Context, pgx.Tx, approvals.Approval) (before, after map[string]any, err error) {
-			return nil, nil, unbuilt.Err
+		Check: check, Apply: apply, Alone: alone,
+		Review: func(ctx context.Context, tx pgx.Tx, a approvals.Approval) (any, error) { return review(ctx, tx, a) },
+		Applied: func(a approvals.Approval, after map[string]any) {
+			if after[belowCost] == true {
+				alerts.raise(belowCost, "approval_request_id", a.ID.String(), "subject_type", a.SubjectType, "single_operator", a.SingleOperator)
+			}
 		},
-		Alone:  func(context.Context, pgx.Tx, approvals.Approval) error { return unbuilt.Err },
-		Review: func(context.Context, pgx.Tx, approvals.Approval) (any, error) { return nil, unbuilt.Err },
 	}
 	return map[string]approvals.Kind{approvals.PriceChange: kind, approvals.FXChange: kind}
 }

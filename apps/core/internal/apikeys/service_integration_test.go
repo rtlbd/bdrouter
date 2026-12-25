@@ -851,17 +851,66 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+// A key that reads the models needs no money. All the rest holds for it too.
+func TestTheWalletMattersForInferenceOnly(t *testing.T) {
+	f := setUp(t)
+	issued := f.create(`{"name": "n", "scopes": ["inference", "models.read"]}`)
+	other := f.create(`{"name": "n", "scopes": ["inference"]}`)
+	g := f.gate(f.client, peppers)
+	nobody := netip.MustParseAddr("192.0.2.1")
+	want := Access{KeyPrefix: issued.KeyPrefix, WalletID: value[uuid.UUID](f, "SELECT id FROM wallets WHERE org_id = $1", f.orgID), Currency: "BDT"}
+	want.KeyID, want.OrgID = issued.ID, f.orgID
+	for _, c := range []struct {
+		name, change string
+		want         error // for inference; the models are read
+	}{
+		{"no balance", "UPDATE wallets SET balance_micros = 0, reserved_micros = 0", ErrNoBalance},
+		{"frozen", "UPDATE wallets SET status = 'frozen'", ErrWalletInactive},
+		{"no wallet", `WITH o AS (INSERT INTO organizations (id, name, slug) VALUES (gen_random_uuid(), 'o', 'o') RETURNING id)
+			UPDATE wallets SET org_id = o.id FROM o`, ErrWalletInactive},
+	} {
+		f.exec(c.change)
+		if c.name == "no wallet" {
+			want.WalletID, want.Currency = uuid.Nil, ""
+		}
+		f.service.invalidator.Forget(t.Context(), issued.KeyPrefix)
+		for _, source := range []string{"the database", "the cache"} {
+			if got, err := g.Check(t.Context(), issued.Key, ScopeModelsRead, nobody); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, from %s: %+v, %v", c.name, source, got, err)
+			}
+		}
+		if got, err := g.Check(t.Context(), issued.Key, ScopeInference, nobody); !errors.Is(err, c.want) || !reflect.DeepEqual(got, Access{}) {
+			t.Errorf("%s: inference: %+v, %v", c.name, got, err)
+		}
+	}
+	if _, err := g.Check(t.Context(), other.Key, ScopeModelsRead, nobody); !errors.Is(err, ErrNotPermitted) {
+		t.Errorf("without the scope: %v", err)
+	}
+	f.exec("UPDATE organizations SET status = 'suspended'")
+	f.service.invalidator.Forget(t.Context(), issued.KeyPrefix)
+	if _, err := g.Check(t.Context(), issued.Key, ScopeModelsRead, nobody); !errors.Is(err, ErrSuspended) {
+		t.Errorf("suspended: %v", err)
+	}
+}
+
 func TestAllowedModelsExist(t *testing.T) {
 	f := setUp(t)
 	for slug, status := range map[string]string{"on": "active", "old": "deprecated", "off": "disabled", "new": "draft"} {
 		f.model(slug, status)
 	}
+	f.model("private", "active")
+	f.exec("UPDATE models SET visibility = 'private' WHERE slug = 'private'")
 	key := f.create(`{"name": "n", "allowed_models": ["on", "old"]}`)
+	answers := map[string]bool{}
 	refused := func(err error) bool {
 		var refusal *problem.Error
-		return errors.As(err, &refusal) && refusal.Status == 422 && refusal.Details.Errors[0].Field == "allowed_models"
+		if !errors.As(err, &refusal) || refusal.Status != 422 || refusal.Details.Errors[0].Field != "allowed_models" {
+			return false
+		}
+		answers[fmt.Sprintf("%+v", refusal.Details)] = true
+		return true
 	}
-	for _, slug := range []string{"off", "new", "none"} {
+	for _, slug := range []string{"off", "new", "private", "none"} {
 		body := `{"name": "n", "allowed_models": ["on", "` + slug + `"]}`
 		if _, err := f.service.Create(t.Context(), f.by, proof{}, f.orgID, nil, change(t, body)); !refused(err) {
 			t.Errorf("create with %s: %v", slug, err)
@@ -869,6 +918,9 @@ func TestAllowedModelsExist(t *testing.T) {
 		if _, err := f.service.Update(t.Context(), f.by, proof{}, f.orgID, key.ID, change(t, body)); !refused(err) {
 			t.Errorf("update with %s: %v", slug, err)
 		}
+	}
+	if len(answers) != 1 {
+		t.Errorf("the answers tell the slugs apart: %v", answers)
 	}
 	f.exec("UPDATE models SET status = 'disabled'")
 	if _, err := f.service.Update(t.Context(), f.by, nil, f.orgID, key.ID, change(t, `{"allowed_models": ["old"]}`)); err != nil {

@@ -72,6 +72,7 @@ CREATE TABLE route_probes (
 );
 CREATE UNIQUE INDEX route_probes_open_key ON route_probes (route_id) WHERE status IN ('queued', 'running');
 CREATE INDEX route_probes_created_at_idx ON route_probes (created_at);
+CREATE INDEX route_probes_route_id_idx ON route_probes (route_id, created_at); -- the last probe of a route
 
 -- 3. What the worker last saw of the gateway. The Admin API cannot reach the gateway and reads this.
 CREATE TABLE gateway_observations (

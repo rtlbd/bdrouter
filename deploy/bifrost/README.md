@@ -46,7 +46,7 @@ the pinned image.
 | `drop_excess_requests` | `true` | A full queue answers 503 `request_dropped` within milliseconds and sends nothing to the provider (CT-27). Otherwise a request waits without a signal, and Core's limit goes on running. |
 | `concurrency_and_buffer_size` | 1000 parallel calls, 1000 requests in the queue, per provider | The number of parallel calls is Bifrost's default, now stated. Its default queue is 5000. The management API refuses a queue shorter than the number of parallel calls, so this is the shortest one: at most one waiting request for each call in progress. Both are working values, because no load has been measured |
 | `usage_estimation_tokenizers` | empty | Estimates use OpenAI vocabularies. Review when a model of another family is added. |
-| Request timeout, retries, backoff | 120 s, 1, at most 2 s | A request ends after at most 242 s, plus its time in the queue. The provider can be called `max_retries` + number of keys times, so a second key already breaks the limit of Core, which is 300 s. Rule 8 of the lint checks this |
+| Request timeout, retries, backoff | 120 s, 1, at most 2 s | A request ends after at most 242 s, plus its time in the queue. The provider can be called `max_retries` + number of keys times, so a second key already breaks the shortest limit that staff can give Core, which is 270 s. Rule 8 of the lint checks this |
 | Stream idle timeout | 60 s | Core's stream idle timeout must be longer |
 
 Development values, to be replaced with the hosting target: the database host, `ssl_mode: "disable"`, and the

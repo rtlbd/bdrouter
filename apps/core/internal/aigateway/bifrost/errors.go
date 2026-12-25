@@ -26,13 +26,22 @@ type failure struct {
 // keys. An error of the provider is passed on with its status. Bifrost's own errors look the
 // same, and is_bifrost_error is false for most of them; what separates the two is that
 // routing_info names a provider only when one was called.
-func classify(a answer) *aigateway.Error {
+//
+// Bifrost answers a body that it cannot read exactly as a call of a provider that it does not have: 400
+// without an error type (CT-03, CT-06). A call with a purpose has a body that Core wrote in full and that
+// Bifrost can read, so there it is the route that was refused. With the content of a customer it is not known.
+func classify(a answer, purpose aigateway.Purpose) *aigateway.Error {
 	var f failure
 	if json.Unmarshal(a.body, &f) != nil {
 		// Not an answer of Bifrost, or a part of one. The status alone says that it failed.
 		return &aigateway.Error{FaultDomain: aigateway.FaultGateway, Retryable: a.status >= 500, UpstreamStatus: a.status}
 	}
-	return f.translate(a.status)
+	e := f.translate(a.status)
+	if purpose != "" && a.status == http.StatusBadRequest && e.FaultDomain == aigateway.FaultGateway && e.Reason == "" &&
+		f.ExtraFields.ErrorType == "" && f.ExtraFields.RoutingInfo.Provider == "" {
+		e.Reason = aigateway.ReasonRouteRefused
+	}
+	return e
 }
 
 func (f failure) translate(status int) *aigateway.Error {
@@ -68,6 +77,10 @@ func (f failure) cause(status int) (domain aigateway.FaultDomain, reason aigatew
 	switch {
 	case errorType == "policy_budget_exceeded", errorType == "policy_rate_limited":
 		return aigateway.FaultPolicy, aigateway.ReasonPolicyLimit, true
+	case errorType == "policy_model_blocked", errorType == "policy_provider_blocked", errorType == "caller_model_not_available":
+		// The profile does not have the model or the provider, or no key of the provider has the
+		// model. No provider was asked (CT-03).
+		return aigateway.FaultPolicy, aigateway.ReasonRouteRefused, false
 	case strings.HasPrefix(errorType, "policy_"), strings.HasPrefix(errorType, "caller_model_"):
 		// The caller that Bifrost means is Core. A profile that cannot serve a route of the
 		// catalog is a wrong configuration, not a mistake of the customer.

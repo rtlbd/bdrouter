@@ -120,7 +120,7 @@ func TestPinnedStream(t *testing.T) {
 			{directive: `"status":401`, want: aigateway.Error{FaultDomain: provider, Reason: aigateway.ReasonCredentials, UpstreamStatus: 502}},
 			{directive: `"status":429`, want: aigateway.Error{FaultDomain: provider, Reason: aigateway.ReasonRateLimited, Retryable: true, UpstreamStatus: 429}},
 			{directive: `"status":500`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 500}},
-			{model: "mock-chat-2", want: aigateway.Error{FaultDomain: aigateway.FaultPolicy, UpstreamStatus: 403}},
+			{model: "mock-chat-2", want: aigateway.Error{FaultDomain: aigateway.FaultPolicy, Reason: aigateway.ReasonRouteRefused, UpstreamStatus: 403}},
 			// Before the first output, a broken stream is an ordinary error answer.
 			{directive: `"scenario":"midstream_error","error_mode":"event","chunks":0`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 502}},
 			{directive: `"scenario":"midstream_error","error_mode":"drop","chunks":0`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 502}},

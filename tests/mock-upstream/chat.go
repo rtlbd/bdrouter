@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -74,10 +75,6 @@ func (c *chatCall) script() (json.RawMessage, error) {
 func (c *chatCall) answer(w http.ResponseWriter, r *http.Request, d Directive, attempt int) error {
 	id := fmt.Sprintf("chatcmpl-mock-%s-%d", d.ID, attempt)
 	if c.Stream {
-		if d.ToolCall != nil {
-			return writeJSON(w, http.StatusBadRequest,
-				errorBody("mock_script_error", "", "tool_call needs a non-streaming request"))
-		}
 		return c.stream(w, r, d, id)
 	}
 	if d.FinishWithContent || d.Refusal {
@@ -86,13 +83,17 @@ func (c *chatCall) answer(w http.ResponseWriter, r *http.Request, d Directive, a
 	}
 	usage, finishReason := c.usage(d)
 	message := object{"role": "assistant", "content": content(d.chunks()), "refusal": nil}
-	if d.ToolCall != nil {
+	if calls := d.calls(); len(calls) > 0 {
 		finishReason = "tool_calls"
-		message["content"] = nil
-		message["tool_calls"] = []object{{
-			"id": "call-mock-1", "type": "function",
-			"function": object{"name": d.ToolCall.Name, "arguments": d.ToolCall.Arguments},
-		}}
+		if d.chunks() == 0 {
+			message["content"] = nil
+		}
+		var list []object
+		for i, call := range calls {
+			list = append(list, object{"id": callID(i), "type": "function",
+				"function": object{"name": call.Name, "arguments": call.Arguments}})
+		}
+		message["tool_calls"] = list
 	}
 	body := object{
 		"id": id, "object": "chat.completion", "created": created, "model": c.Model,
@@ -212,17 +213,27 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 	if d.Scenario == Hang {
 		contentChunks = *d.HangAfterChunks
 	}
+	field := "content"
+	if d.Refusal {
+		field = "refusal"
+	}
+	var deltas []object
 	for i := range contentChunks {
-		field := "content"
-		if d.Refusal {
-			field = "refusal"
+		deltas = append(deltas, object{field: word(i)})
+	}
+	if calls := d.calls(); len(calls) > 0 {
+		finish = chunk(object{"index": 0, "delta": object{}, "finish_reason": "tool_calls"})
+		deltas = append(deltas, callDeltas(calls)...)
+		if d.Scenario == MidstreamError {
+			deltas = deltas[:len(deltas)-1]
 		}
-		delta := object{field: word(i)}
+	}
+	for i, delta := range deltas {
 		if i == 0 {
 			delta["role"] = "assistant"
 		}
 		choice := object{"index": 0, "delta": delta, "finish_reason": nil}
-		if d.FinishWithContent && i == contentChunks-1 {
+		if d.FinishWithContent && i == len(deltas)-1 {
 			choice["finish_reason"] = finishReason
 		}
 		event := chunk(choice)
@@ -263,6 +274,26 @@ func (c *chatCall) stream(w http.ResponseWriter, r *http.Request, d Directive, i
 		}
 	}
 	return send("[DONE]")
+}
+
+func callID(i int) string { return fmt.Sprintf("call-mock-%d", i+1) }
+
+// pieceOfArguments is the number of characters in one streamed piece of arguments.
+const pieceOfArguments = 5
+
+// callDeltas are the deltas of a stream that calls functions: for each call one with
+// its id and its name, and then the arguments in pieces, which only the index names.
+func callDeltas(calls []ToolCall) []object {
+	var deltas []object
+	add := func(call object) { deltas = append(deltas, object{"tool_calls": []object{call}}) }
+	for i, call := range calls {
+		add(object{"index": i, "id": callID(i), "type": "function",
+			"function": object{"name": call.Name, "arguments": ""}})
+		for piece := range slices.Chunk([]rune(call.Arguments), pieceOfArguments) {
+			add(object{"index": i, "function": object{"arguments": string(piece)}})
+		}
+	}
+	return deltas
 }
 
 func word(i int) string { return fmt.Sprintf("mock-%d ", i+1) }

@@ -106,14 +106,15 @@ func repeats(values []string) bool {
 	return false
 }
 
-// knownModels refuses the slugs that no request could name.
+// knownModels refuses the slugs that no request could name. A private model is one of them: whoever tries
+// its slug learns nothing.
 func knownModels(ctx context.Context, db querier, slugs []string) error {
 	if len(slugs) == 0 {
 		return nil
 	}
 	rows, err := db.Query(ctx, `
 		SELECT slug FROM unnest($1::text[]) AS slug
-		 WHERE NOT EXISTS (SELECT FROM models m WHERE m.slug = slug.slug AND m.status IN ('active', 'deprecated')) LIMIT 1`, slugs)
+		 WHERE NOT EXISTS (SELECT FROM models m WHERE m.slug = slug.slug AND m.visibility = 'public' AND m.status IN ('active', 'deprecated')) LIMIT 1`, slugs)
 	if err != nil {
 		return fmt.Errorf("look up the models: %w", err)
 	}

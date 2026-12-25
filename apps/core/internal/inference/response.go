@@ -27,6 +27,21 @@ type answerMessage struct {
 	Role    string  `json:"role"`
 	Content *string `json:"content"`
 	Refusal *string `json:"refusal,omitempty"`
+
+	ToolCalls []answerCall `json:"tool_calls,omitempty"`
+}
+
+type answerCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function answerCallOf `json:"function"`
+}
+
+// answerCallOf is the function of a call, or of a piece of one. Clients put the arguments together, so they
+// are there also when they are empty.
+type answerCallOf struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments"`
 }
 
 type chatUsage struct {
@@ -48,7 +63,14 @@ type completionDetails struct {
 // encodeChat builds the answer from Core's own fields. Whatever else the gateway sent
 // cannot appear in it. Usage is nil when it is not known.
 func encodeChat(requestID uuid.UUID, model string, now time.Time, r aigateway.ChatResponse, usage *aigateway.Usage) chatCompletion {
-	choice := chatChoice{Message: answerMessage{Role: "assistant", Content: r.Content, Refusal: r.Refusal}}
+	choice := chatChoice{Message: answerMessage{Role: "assistant", Content: r.Content}}
+	if r.Refusal != nil && *r.Refusal != "" {
+		choice.Message.Refusal = r.Refusal
+	}
+	for _, call := range r.ToolCalls {
+		choice.Message.ToolCalls = append(choice.Message.ToolCalls,
+			answerCall{call.ID, "function", answerCallOf{call.Name, call.Arguments}})
+	}
 	if r.FinishReason != "" {
 		choice.FinishReason = &r.FinishReason
 	}
@@ -95,6 +117,16 @@ type messageDelta struct {
 	Role    string `json:"role,omitempty"`
 	Content string `json:"content,omitempty"`
 	Refusal string `json:"refusal,omitempty"`
+
+	ToolCalls []callDelta `json:"tool_calls,omitempty"`
+}
+
+// callDelta is a piece of a call. Only the first one of an index has the id, the type and the name.
+type callDelta struct {
+	Index    int          `json:"index"`
+	ID       string       `json:"id,omitempty"`
+	Type     string       `json:"type,omitempty"`
+	Function answerCallOf `json:"function"`
 }
 
 // chunks builds the events of one answer from Core's own fields, like encodeChat.
@@ -118,7 +150,15 @@ func (c *chunks) choice(delta messageDelta, finishReason *string) chatChunk {
 }
 
 func (c *chunks) delta(d aigateway.Delta) chatChunk {
-	return c.choice(messageDelta{Content: d.Content, Refusal: d.Refusal}, nil)
+	delta := messageDelta{Content: d.Content, Refusal: d.Refusal}
+	for _, piece := range d.ToolCalls {
+		call := callDelta{Index: piece.Index, ID: piece.ID, Function: answerCallOf{piece.Name, piece.Arguments}}
+		if piece.ID != "" {
+			call.Type = "function"
+		}
+		delta.ToolCalls = append(delta.ToolCalls, call)
+	}
+	return c.choice(delta, nil)
 }
 
 func (c *chunks) finish(reason string) chatChunk { return c.choice(messageDelta{}, &reason) }

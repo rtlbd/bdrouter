@@ -5,6 +5,8 @@
 // signed up through the Management API and the mail catcher.
 //
 //   - access_test.go: the sign-up, a staff login, a suspension, limits, and Valkey away
+//   - catalog_test.go: prices that change during a request, drain mode with a restart of the gateway, and a
+//     probe in the split processes
 //   - faults_test.go: parts of the platform fail in the middle of a request
 //   - relay_test.go: streaming
 //   - skeleton_test.go: requests without streaming (work package 1.10 of the roadmap)

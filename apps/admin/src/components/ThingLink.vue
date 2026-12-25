@@ -2,7 +2,7 @@
 import { linkTo } from '../lib/links';
 
 /** The id or the name of a thing, with a link where the role may open it. */
-defineProps<{ type: string; id: string | null; name?: string }>();
+defineProps<{ type: string; id: string | null; name?: string | undefined }>();
 </script>
 
 <template>

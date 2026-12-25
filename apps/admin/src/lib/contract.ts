@@ -69,3 +69,38 @@ export const requestOutcomes = all<Schemas['RequestOutcome']>({
 });
 
 export const actorTypes = all<Schemas['ActorType']>({ user: true, staff: true, system: true });
+
+export const providerKinds = all<Schemas['ProviderKind']>({ builtin: true, custom: true });
+
+export const providerStatuses = all<Schemas['ProviderStatus']>({ active: true, disabled: true });
+
+export const modalities = all<Schemas['Modality']>({ chat: true, embedding: true });
+
+export const providerModelStatuses = all<Schemas['ProviderModelStatus']>({
+  active: true,
+  deprecated: true,
+  disabled: true,
+});
+
+export const modelStatuses = all<Schemas['ModelStatus']>({
+  draft: true,
+  active: true,
+  deprecated: true,
+  disabled: true,
+});
+
+export const visibilities = all<Schemas['Visibility']>({ public: true, private: true });
+
+export const routeStatuses = all<Schemas['RouteStatus']>({ active: true, disabled: true });
+
+export const pricingModes = all<Schemas['PricingMode']>({ fixed: true, cost_plus: true });
+
+export const reasoningEfforts = all<NonNullable<Schemas['Capabilities']['reasoning_efforts']>[number]>({
+  none: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+});

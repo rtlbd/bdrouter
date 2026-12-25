@@ -88,8 +88,12 @@ type Directive struct {
 	// quote the request there.
 	ErrorMessage string `json:"error_message,omitempty"`
 	// ToolCall makes the model answer with a call of this function instead of text.
-	// It exists for non-streaming chat completions only.
+	// A stream sends the id and the name first and then the arguments in pieces. With
+	// calls, text comes before them only when Chunks asks for it. In a stream of the
+	// midstream_error scenario the last piece of the last call is not sent.
 	ToolCall *ToolCall `json:"tool_call,omitempty"`
+	// ToolCalls is ToolCall for several calls in one answer.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// HangAfterChunks makes the hang scenario stop a stream after this many
 	// content chunks; 0 sends only the response headers. When it is absent, or
 	// the request does not stream, nothing at all is answered.
@@ -297,8 +301,12 @@ func (d Directive) checkEffect() error {
 		return fmt.Errorf("error_mode has no effect in scenario %q", d.Scenario)
 	case d.ErrorMessage != "" && d.Scenario != Error && d.Scenario != RateLimit && d.Scenario != MidstreamError:
 		return fmt.Errorf("error_message has no effect in scenario %q", d.Scenario)
-	case d.ToolCall != nil && (d.Scenario == Error || d.Scenario == RateLimit || d.Scenario == Hang):
-		return fmt.Errorf("tool_call has no effect in scenario %q", d.Scenario)
+	case d.ToolCall != nil && d.ToolCalls != nil:
+		return errors.New("tool_call and tool_calls exclude each other")
+	case len(d.calls()) > 0 && (d.Scenario == Error || d.Scenario == RateLimit || d.Scenario == Hang):
+		return fmt.Errorf("a tool call has no effect in scenario %q", d.Scenario)
+	case len(d.calls()) > 0 && (d.FinishWithContent || d.Refusal):
+		return errors.New("finish_with_content and refusal do not go with a tool call")
 	case d.HangAfterChunks != nil && d.Scenario != Hang:
 		return fmt.Errorf("hang_after_chunks has no effect in scenario %q", d.Scenario)
 	case d.HangAfterFinish && d.HangAfterChunks == nil:
@@ -309,7 +317,20 @@ func (d Directive) checkEffect() error {
 	return nil
 }
 
-func (d Directive) chunks() int { return valueOr(d.Chunks, defaultChunks) }
+// chunks is the number of pieces of text.
+func (d Directive) chunks() int {
+	if len(d.calls()) > 0 {
+		return valueOr(d.Chunks, 0)
+	}
+	return valueOr(d.Chunks, defaultChunks)
+}
+
+func (d Directive) calls() []ToolCall {
+	if d.ToolCall != nil {
+		return []ToolCall{*d.ToolCall}
+	}
+	return d.ToolCalls
+}
 
 func (d Directive) firstByteDelay() time.Duration {
 	return d.delay(d.FirstByteDelayMS, slowFirstByteDelayMS)

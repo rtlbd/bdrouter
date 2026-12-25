@@ -133,6 +133,19 @@ func TestStream(t *testing.T) {
 			sse(`{"choices":[{"index":0,"delta":{"refusal":"No."}}]}`, finalChunk, "[DONE]"),
 			[]aigateway.StreamEvent{aigateway.Delta{Refusal: "No."}, finish, finalUsage}, aigateway.Error{},
 		},
+		// Only the first piece of a call has its name; the index says to which call a piece belongs.
+		"tool calls": {
+			sse(firstChunk, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"type":"function","id":"c2","function":{"name":"read","arguments":""}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"content":"Dha","tool_calls":[{"index":0,"function":{"arguments":"{\"q"}},{"index":1,"function":{"arguments":"1"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],`+routed+`}`, "[DONE]"),
+			[]aigateway.StreamEvent{delta1, aigateway.Delta{ToolCalls: []aigateway.ToolCallDelta{{Index: 1, ID: "c2", Name: "read"}}},
+				aigateway.Delta{Content: "Dha", ToolCalls: []aigateway.ToolCallDelta{{Arguments: `{"q`}, {Index: 1, Arguments: "1"}}},
+				aigateway.Finish{Reason: "tool_calls", Served: finish.Served}}, aigateway.Error{},
+		},
+		"a call of another kind": {
+			sse(firstChunk, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"custom","id":"c1","custom":{"name":"n","input":""}}]}}]}`, finalChunk, "[DONE]"),
+			[]aigateway.StreamEvent{delta1}, lost,
+		},
 		"without output": {
 			sse(`{}`, `{"choices":[]}`, `{"choices":null}`, `{"choices":[{"index":0,"delta":null}]}`, `{"error":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"`+marker+`"}}]}`,
 				`{"choices":[{"index":1,"delta":{"content":"`+marker+`"},"finish_reason":"length"}]}`, finalChunk, "[DONE]"),

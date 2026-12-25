@@ -44,10 +44,12 @@ func TestParseChat(t *testing.T) {
 					Temperature: ptr(0.0), TopP: ptr(1.0), FrequencyPenalty: ptr(-2.0), PresencePenalty: ptr(1.5),
 					Seed: ptr(int64(-7)), Stop: []string{"x", "y"},
 				},
+				needs: []need{{"temperature", canSample, ""}},
 			},
 		},
 		"null counts as absent": {
-			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null,"stream_options":null}`,
+			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null,"stream_options":null,
+			  "logit_bias":null,"modalities":null,"tools":null,"tool_choice":null,"parallel_tool_calls":null,"response_format":null,"reasoning_effort":null}`,
 			chatCall{
 				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
 				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
@@ -56,14 +58,14 @@ func TestParseChat(t *testing.T) {
 		"stream": {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`,
 			chatCall{
-				model: "m", stream: true, includeUsage: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				model: "m", stream: true, includeUsage: true, needs: []need{{"stream", canStream, ""}}, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
 				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
 		"stream with empty options": {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}`,
 			chatCall{
-				model: "m", stream: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
+				model: "m", stream: true, needs: []need{{"stream", canStream, ""}}, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
 				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
@@ -96,13 +98,14 @@ func TestParseChatRefuses(t *testing.T) {
 	for _, test := range []struct{ body, code, param string }{
 		{with(`"stream":true,"stream_options":{"include_obfuscation":true}`), unsupported, "stream_options.include_obfuscation"},
 		{with(`"n":2`), unsupported, "n"},
-		{with(`"tools":[]`), unsupported, "tools"},
-		{with(`"response_format":{"type":"json_object"}`), unsupported, "response_format"},
+		{with(`"logprobs":true`), unsupported, "logprobs"},
+		{with(`"top_logprobs":1`), unsupported, "top_logprobs"},
+		{with(`"functions":[]`), unsupported, "functions"},
 		{with(`"service_tier":"x"`), unsupported, "service_tier"},
 		{with(`"fallbacks":["other/model"]`), unsupported, "fallbacks"},
 		{with(`"Temperature":1`), unsupported, "Temperature"},
 		{message(`{"role":"user","content":"hi","name":"x"}`), unsupported, "messages[0].name"},
-		{message(`{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid"}}]}`), unsupported, "messages[1].content[0].image_url"},
+		{message(`{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid"}}]}`), unsupported, "messages[1].content[0].image_url.url"},
 		{with(`"` + strings.Repeat("x", 300) + `":1`), unsupported, ""},
 
 		{``, invalid, ""},
@@ -129,7 +132,7 @@ func TestParseChatRefuses(t *testing.T) {
 		{`{"model":"m"}`, invalid, "messages"},
 		{message(``), invalid, "messages"},
 		{message(`null`), invalid, "messages[0].role"},
-		{message(`{"role":"tool","content":"hi"}`), invalid, "messages[0].role"},
+		{message(`{"role":"tool","content":"hi"}`), invalid, "messages[0].tool_call_id"},
 		{message(`{"role":"user"}`), invalid, "messages[0].content"},
 		{message(`{"role":"user","content":null}`), invalid, "messages[0].content"},
 		{message(`{"role":"user","content":[]}`), invalid, "messages[0].content"},
@@ -296,6 +299,12 @@ func TestALargeBodyTakesLittleMemory(t *testing.T) {
 		"text parts":          fill(`"messages":[{"role":"user","content":[`, `{"type":"text","text":""}`, `]}]}`),
 		"messages with parts": fill(`"messages":[`, `{"role":"user","content":[{"type":"text","text":""},{"type":"text","text":""}]}`, `]}`),
 		"stops":               fill(`"stop":[`, `""`, `]}`),
+		"tools":               fill(`"tools":[`, `{}`, `]}`),
+		"calls":               fill(`"messages":[{"role":"assistant","tool_calls":[`, `{}`, `]}]}`),
+		"calls of messages":   fill(`"messages":[`, `{"role":"assistant","tool_calls":[{},{},{},{},{},{},{},{}]}`, `]}`),
+		"many calls":          fill(`"messages":[{"role":"assistant","tool_calls":[`, `{"id":"a","type":"function","function":{"name":"a","arguments":""}}`, `]}]}`),
+		"modalities":          fill(`"modalities":[`, `"text"`, `]}`),
+		"names of a bias":     []byte(`{"logit_bias":` + names(700_000) + `}`),
 		// The decoder remembers the names of an object to refuse a second one, whatever the field is.
 		"names of metadata":         []byte(`{"metadata":` + names(700_000) + `}`),
 		"names deep in metadata":    []byte(`{"metadata":{"a":[` + names(700_000) + `]}}`),

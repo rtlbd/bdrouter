@@ -56,9 +56,9 @@ var emptySections = []string{
 
 // The limits of Core. TestTimeoutsOfCore compares them with its source.
 const (
-	// maxRequestDuration bounds one call to the gateway: the value of the setting
-	// max_request_duration that the migrations write, which is also the largest they allow.
-	maxRequestDuration = 300 * time.Second
+	// shortestRequestDuration is the smallest value that staff can give to the setting
+	// max_request_duration, which bounds one call to the gateway. The rule has to hold for it.
+	shortestRequestDuration = 270 * time.Second
 	// streamIdle is how long a stream may be silent after its first event.
 	streamIdle = 90 * time.Second
 )
@@ -298,9 +298,9 @@ func (c *checker) timeoutHierarchy() {
 			return // rule 7 reports it
 		}
 		calls := retries + float64(len(listAt(provider, "keys")))
-		if worst := calls*timeout + (calls-1)*pause/1000; worst >= maxRequestDuration.Seconds() {
+		if worst := calls*timeout + (calls-1)*pause/1000; worst >= shortestRequestDuration.Seconds() {
 			c.fail(8, path+".network_config.default_request_timeout_in_seconds",
-				"(max_retries + number of keys) calls of this length and the pauses between them must take less than Core's limit of %s", maxRequestDuration)
+				"(max_retries + number of keys) calls of this length and the pauses between them must take less than the shortest limit of Core, %s", shortestRequestDuration)
 		}
 	})
 }

@@ -275,11 +275,13 @@ func TestA_CT03_VirtualKey(t *testing.T) {
 			key("no-providers"),
 			key("no-models", mock([]string{}, []string{"mock-upstream-key"})),
 			key("no-keys", mock([]string{"mock-chat-1"}, []string{})),
+			// The virtual key allows a model that the key of the provider does not have.
+			key("other-model", mock([]string{"mock-chat-2"}, []string{"mock-upstream-key"})),
 		},
 		Env: map[string]string{},
 	}
 	values := map[string]string{}
-	for _, name := range []string{"no-providers", "no-models", "no-keys"} {
+	for _, name := range []string{"no-providers", "no-models", "no-keys", "other-model"} {
 		values[name] = "sk-bf-dev-only-" + name
 		options.Env["VK_"+name] = values[name]
 	}
@@ -309,6 +311,28 @@ func TestA_CT03_VirtualKey(t *testing.T) {
 	refused("empty_key_list_allows_nothing", send("ct03-no-keys", harness.ChatModel, values["no-keys"]))
 	r.Equal("no_refused_request_reaches_the_provider", []int{0, 0},
 		[]int{len(s.Mock.Requests(t, "ct03-refused")), len(s.Mock.Requests(t, "ct03-no-keys"))})
+
+	// The four ways to refuse a route, as the adapter tells them apart. The last one has no name, and an
+	// unreadable body gets the same answer (CT-06).
+	refusal := func(model, virtualKey string) object {
+		req := aWithHeader(aChat("ct03-route"), map[string]string{"x-bf-vk": virtualKey})
+		req.Body.(object)["model"] = model
+		resp := s.Send(t, req)
+		provider := resp.Get("extra_fields.routing_info.provider")
+		return object{"status": resp.Status, "error_type": resp.Get("extra_fields.error_type"), "names_a_provider": provider != nil && provider != ""}
+	}
+	r.Equal("each_refusal_of_a_route_is_recognisable", object{
+		"model not on the key":            object{"status": 403, "error_type": "policy_model_blocked", "names_a_provider": false},
+		"provider not on the key":         object{"status": 403, "error_type": "policy_provider_blocked", "names_a_provider": false},
+		"no key of the provider has it":   object{"status": 400, "error_type": "caller_model_not_available", "names_a_provider": false},
+		"provider that is not configured": object{"status": 400, "error_type": nil, "names_a_provider": false},
+	}, object{
+		"model not on the key":            refusal("mock-upstream/mock-chat-2", s.VirtualKey()),
+		"provider not on the key":         refusal("mock-second/mock-chat-1", s.VirtualKey()),
+		"no key of the provider has it":   refusal("mock-upstream/mock-chat-2", values["other-model"]),
+		"provider that is not configured": refusal("not-declared/mock-chat-1", s.VirtualKey()),
+	})
+	r.Equal("no_refusal_of_a_route_reaches_the_provider", 0, len(s.Mock.Requests(t, "ct03-route")))
 
 	// The id and the name are what Core's evidence and the drift check refer to.
 	identity := func() [][]string {
@@ -752,6 +776,18 @@ func aSections(t *testing.T, r *harness.Recorder) {
 	}
 	r.Equal("feature_flags_in_the_file_cannot_be_changed", object{"warp": http.StatusConflict, "phrase-suggestions": http.StatusConflict}, flags)
 
+	// Core reads these three over HTTP in its drift check. Nothing of them is in the template.
+	stored := func() object {
+		admin := s.Admin(t)
+		folders, _ := harness.Lookup(admin.Get(t, "/api/prompt-repo/folders"), "folders").([]any)
+		return object{
+			"skills": harness.Lookup(admin.Get(t, "/api/skills?limit=1"), "total"), "prompt_folders": len(folders),
+			"hidden_request_types": harness.Lookup(admin.Get(t, "/api/config"), "client_config.hidden_request_types"),
+		}
+	}
+	r.Equal("the_template_has_no_skill_no_prompt_folder_and_hides_no_request", object{"skills": 0, "prompt_folders": 0, "hidden_request_types": nil}, stored())
+	r.Expect("the_list_of_prompt_folders_is_never_null", harness.Lookup(admin.Get(t, "/api/prompt-repo/folders"), "folders") != nil, "an empty list", nil)
+
 	// What the file has no authority over, or only in part.
 	for path, body := range map[string]object{
 		"/api/skills":              {"name": "added", "description": "added", "version": "1.0.0", "skill_md_body": "added"},
@@ -760,6 +796,16 @@ func aSections(t *testing.T, r *harness.Recorder) {
 		if resp := admin.Do(t, http.MethodPost, path, body); resp.Status >= 300 {
 			t.Fatalf("POST %s: status %d: %s", path, resp.Status, resp.Body)
 		}
+	}
+	hidden := harness.Lookup(admin.Get(t, "/api/config"), "client_config").(map[string]any)
+	hidden["hidden_request_types"] = []string{"chat_completion"}
+	if resp := admin.Do(t, http.MethodPut, "/api/config", object{"client_config": hidden}); resp.Status != http.StatusOK {
+		t.Fatalf("hide a request type: status %d: %s", resp.Status, resp.Body)
+	}
+	r.Equal("each_addition_is_seen_over_http", object{"skills": 1, "prompt_folders": 1, "hidden_request_types": []string{"chat_completion"}}, stored())
+	hidden["hidden_request_types"] = []string{}
+	if resp := admin.Do(t, http.MethodPut, "/api/config", object{"client_config": hidden}); resp.Status != http.StatusOK {
+		t.Fatalf("hide no request type: status %d: %s", resp.Status, resp.Body)
 	}
 	sources := func() object {
 		config := s.Admin(t).Get(t, "/api/config")

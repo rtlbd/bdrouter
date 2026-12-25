@@ -3,9 +3,11 @@
 package database_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database/dbtest"
 )
@@ -35,5 +37,34 @@ func TestTimesAreReadInUTC(t *testing.T) {
 		if at.Location() != time.UTC || optional.Location() != time.UTC || at.Format(time.RFC3339) != "2026-01-01T21:04:05Z" {
 			t.Errorf("%s: %v in %p, %v in %p", name, at, at.Location(), *optional, optional.Location())
 		}
+	}
+}
+
+// Whatever the address says, a process never works with the rights of another role.
+func TestNoConnectionHasAnotherRole(t *testing.T) {
+	roles := dbtest.NewWithRoles(t)
+	for _, c := range []struct {
+		db     config.Database
+		wanted string
+	}{
+		{roles.App, config.RoleStaff}, {roles.Staff, config.RoleApp}, {roles.Owner, config.RoleApp}, {roles.Owner, config.RoleStaff}, {roles.App, config.RoleOwner},
+	} {
+		has := c.db.Role
+		c.db.Role = c.wanted
+		message := `has the role "` + has + `", but this process works with the role "` + c.wanted + `" only`
+		if _, err := database.Connect(t.Context(), c.db); err == nil || !strings.Contains(err.Error(), message) {
+			t.Errorf("%s for %s: a connection: %v", has, c.wanted, err)
+		}
+		pool, err := database.OpenPool(t.Context(), c.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Ping(t.Context()); err == nil || !strings.Contains(err.Error(), message) { // readiness
+			t.Errorf("%s for %s: a pool: %v", has, c.wanted, err)
+		}
+		if _, err := pool.Exec(t.Context(), "SELECT 1"); err == nil {
+			t.Errorf("%s for %s: a statement was executed", has, c.wanted)
+		}
+		pool.Close()
 	}
 }

@@ -32,6 +32,7 @@ type fixture struct {
 	*testing.T
 	owner    *pgx.Conn
 	pool     *pgxpool.Pool // role bdrouter_app
+	staff    *pgxpool.Pool // role bdrouter_staff
 	store    FileStore
 	service  *Service
 	registry *prometheus.Registry
@@ -45,7 +46,12 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), pool: pool, registry: prometheus.NewRegistry(),
+	staff, err := database.OpenPool(t.Context(), roles.Staff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(staff.Close)
+	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), staff: staff, pool: pool, registry: prometheus.NewRegistry(),
 		store: FileStore{Path: filepath.Join(t.TempDir(), "heads.jsonl")}, logged: &bytes.Buffer{}}
 	f.service = New(pool, f.store, config.Intervals{AuditExport: time.Hour, AuditVerify: time.Hour},
 		slog.New(slog.NewTextHandler(f.logged, nil)), f.registry)
@@ -65,9 +71,16 @@ func (f *fixture) write(n int) {
 			Client: webapi.Client{IP: netip.MustParseAddr("2001:db8::1")}},
 	}
 	for i := range n {
-		if err := pgx.BeginFunc(f.Context(), f.pool, func(tx pgx.Tx) error {
-			return Write(f.Context(), tx, shapes[i%len(shapes)])
-		}); err != nil {
+		row := shapes[i%len(shapes)]
+		begin := f.staff.Begin
+		if row.Actor.kind == "user" {
+			begin = f.pool.Begin
+		}
+		tx, err := begin(f.Context())
+		if err == nil {
+			err = errors.Join(Write(f.Context(), tx, row), tx.Commit(f.Context()))
+		}
+		if err != nil {
 			f.Fatal(err)
 		}
 	}
@@ -300,7 +313,7 @@ func TestRowsThatNoHeadCoversInTimeAreStale(t *testing.T) {
 
 func TestALogOfSeveralBatches(t *testing.T) {
 	f := newFixture(t)
-	if _, err := f.pool.Exec(t.Context(), `
+	if _, err := f.owner.Exec(t.Context(), `
 		INSERT INTO audit_logs (id, actor_type, action, target_type)
 		SELECT gen_random_uuid(), 'system', 'approval_request.expired', 'approval_request' FROM generate_series(1, $1)`, 2*batchRows); err != nil {
 		t.Fatal(err)
@@ -320,7 +333,7 @@ func TestALogOfSeveralBatches(t *testing.T) {
 // the second one is neither in this batch nor in the next.
 func TestASecondRowWithTheSamePlaceIsFound(t *testing.T) {
 	f := newFixture(t)
-	if _, err := f.pool.Exec(t.Context(), `
+	if _, err := f.owner.Exec(t.Context(), `
 		INSERT INTO audit_logs (id, actor_type, action, target_type)
 		SELECT gen_random_uuid(), 'system', 'approval_request.expired', 'approval_request' FROM generate_series(1, $1)`, batchRows+1); err != nil {
 		t.Fatal(err)

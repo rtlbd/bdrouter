@@ -283,7 +283,7 @@ func TestRotateTOTPKeys(t *testing.T) {
 			userIDs[i], oldSealer.Seal([]byte("dev-only-"+userIDs[i].String()), userIDs[i].String()))
 	}
 
-	staffUsers, customerCount, err := f.operator.RotateTOTPKeys(t.Context(), next, next)
+	staffUsers, customerCount, err := f.operator.RotateTOTPKeys(t.Context(), f.other, next, next)
 	f.wantErr(err, errNotOpened, "one damaged secret")
 	f.want(staffUsers, 1, "staff")
 	f.want(customerCount, customers, "customers")
@@ -303,7 +303,7 @@ func TestRotateTOTPKeys(t *testing.T) {
 		`{"count": 1, "surface": "staff", "key_version": 2} {"count": 200, "surface": "customers", "key_version": 2} {"count": 3, "surface": "customers", "key_version": 2}`, "audit")
 
 	f.exec("UPDATE staff_users SET totp_secret_encrypted = NULL WHERE id = $1", damaged.id)
-	staffUsers, customerCount, err = f.operator.RotateTOTPKeys(t.Context(), next, next)
+	staffUsers, customerCount, err = f.operator.RotateTOTPKeys(t.Context(), f.other, next, next)
 	f.must(err)
 	f.want(staffUsers+customerCount, 0, "a second run")
 	f.want(f.one("SELECT count(*) FROM audit_logs"), "3", "audit rows after a second run")

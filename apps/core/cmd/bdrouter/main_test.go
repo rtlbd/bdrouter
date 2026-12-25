@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 )
 
 const secretMarker = "s3cr3t-marker"
@@ -51,7 +53,7 @@ func TestCommandsWithoutWork(t *testing.T) {
 		text string
 	}{
 		{[]string{"staff"}, exitFailure, "a command is missing"},
-		{[]string{"staff", "create", "-email", "a@example.invalid", "-role", "owner"}, exitFailure, "DATABASE_URL is required"},
+		{[]string{"staff", "create", "-email", "a@example.invalid", "-role", "owner"}, exitFailure, "STAFF_DATABASE_URL is required"},
 		{nil, exitUsage, "Usage:"},
 		{[]string{"unknown"}, exitUsage, `unknown command "unknown"`},
 		{[]string{"serve", "extra"}, exitUsage, "takes no arguments"},
@@ -81,8 +83,14 @@ func TestCommandsWithoutWork(t *testing.T) {
 // adapterData has the files of the gateway adapter that hold what only it may know (ADR-04).
 const adapterData = "../../internal/aigateway/bifrost/testdata/"
 
-// serveEnv returns the settings of a serving process on free local ports.
-func serveEnv(t *testing.T, databaseURL string) map[string]string {
+// closed returns the address of a database that does not answer, with a password that must not show.
+func closed(role string) string {
+	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:1/bdrouter", role, "dev-only-"+secretMarker)
+}
+
+// serveEnv returns the settings of a serving process on free local ports, with the addresses of the
+// database for customers and for staff.
+func serveEnv(t *testing.T, appURL, staffURL string) map[string]string {
 	t.Helper()
 	key, err := os.ReadFile(adapterData + "profile-key") // a valid one that contains secretMarker
 	if err != nil {
@@ -90,7 +98,8 @@ func serveEnv(t *testing.T, databaseURL string) map[string]string {
 	}
 	env := map[string]string{
 		"BDROUTER_ENVIRONMENT":                "development",
-		"DATABASE_URL":                        databaseURL,
+		"DATABASE_URL":                        appURL,
+		"STAFF_DATABASE_URL":                  staffURL,
 		"API_KEY_PEPPER":                      "dev-only-pepper-" + secretMarker,
 		"GATEWAY_BASE_URL":                    "http://127.0.0.1:1",
 		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": strings.TrimSpace(string(key)),
@@ -129,10 +138,10 @@ var (
 
 // foreign has the secrets that each process refuses (docs/SECURITY.md, section 10.3).
 var foreign = map[string][]string{
-	"edge":   slices.Concat(customerKeys, staffKeys, gatewayAdmin),
-	"api":    slices.Concat(staffKeys, gatewayAdmin, []string{"AUTH_CACHE_MAC_KEY", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
-	"admin":  slices.Concat(customerKeys, gatewayAdmin, []string{"AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
-	"worker": slices.Concat(customerKeys, staffKeys, []string{"AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "VALKEY_URL"}),
+	"edge":   slices.Concat(customerKeys, staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL"}),
+	"api":    slices.Concat(staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"admin":  slices.Concat(customerKeys, gatewayAdmin, []string{"DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"worker": slices.Concat(customerKeys, staffKeys, []string{"STAFF_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "VALKEY_URL"}),
 }
 
 // envOf turns the settings of "bdrouter serve" into those of one of its parts.
@@ -221,7 +230,7 @@ func readiness(t *testing.T, env map[string]string) (int, map[string]string) {
 // A key in a form that the gateway would silently replace stops the start, so that nobody
 // takes the deployment for a good one.
 func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
-	env := serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
 	env["GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"] = "dev-only-key-" + secretMarker
 	code, stdout, stderr := command(t.Context(), env, "serve")
 	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with") ||
@@ -232,8 +241,8 @@ func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
 
 // The placeholders of .env.example are public. Every process needs a word before it takes them.
 func TestDevelopmentSecretsNeedDevelopment(t *testing.T) {
-	env := serveEnv(t, "postgres://app:dev-only-"+secretMarker+"@127.0.0.1:1/bdrouter")
-	env["MIGRATE_DATABASE_URL"] = env["DATABASE_URL"]
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
+	env["MIGRATE_DATABASE_URL"] = closed(config.RoleOwner)
 	env["BDROUTER_ENVIRONMENT"] = "staging"
 	for _, name := range []string{"serve", "edge", "api", "admin", "worker", "migrate"} {
 		code, stdout, stderr := command(t.Context(), env, name)
@@ -263,14 +272,14 @@ func TestEachProcessIsAPart(t *testing.T) {
 		checks map[string]string
 		jobs   int
 	}{
-		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 5},
+		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "postgres_staff": "unavailable", "gateway": "unavailable"}, 5},
 		{"edge", []string{"INFERENCE"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 0},
 		{"api", []string{"MANAGEMENT"}, map[string]string{"postgres": "unavailable"}, 1},
 		{"admin", []string{"ADMIN"}, map[string]string{"postgres": "unavailable"}, 0},
 		{"worker", nil, map[string]string{"postgres": "unavailable"}, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			env := envOf(c.name, serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker)))
+			env := envOf(c.name, serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff)))
 			stop := start(t, env, c.name)
 			if code, checks := readiness(t, env); code != 503 || !maps.Equal(checks, c.checks) {
 				t.Errorf("/readyz: %d %v", code, checks)
@@ -291,7 +300,7 @@ func TestEachProcessIsAPart(t *testing.T) {
 // With the environment of "bdrouter serve" no part of it starts, and each names every secret that
 // it must not have.
 func TestAPartRefusesTheSecretsOfTheOthers(t *testing.T) {
-	env := serveEnv(t, "postgres://app@127.0.0.1:1/bdrouter")
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
 	for name, secrets := range foreign {
 		code, stdout, stderr := command(t.Context(), env, name)
 		if code != exitFailure || stdout != "" || strings.Contains(stderr, secretMarker) || strings.Count(stderr, "must not be given") != len(secrets) {
@@ -307,7 +316,7 @@ func TestAPartRefusesTheSecretsOfTheOthers(t *testing.T) {
 
 // Core starts, and says that it is alive but not ready, while its dependencies are down.
 func TestServeWithoutDependencies(t *testing.T) {
-	env := serveEnv(t, fmt.Sprintf("postgres://app:%s@127.0.0.1:1/bdrouter", secretMarker))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
 	stop := startServe(t, env)
 
 	if code, body := get(t, env["INTERNAL_LISTEN_ADDR"], "/healthz"); code != 200 {

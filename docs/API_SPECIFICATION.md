@@ -4,7 +4,7 @@
 |---|---|
 | Status | Draft for owner review |
 | Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
-| Date | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24 |
+| Date | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24; the database role of staff (P3-16) added 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -1416,9 +1416,10 @@ here.
 **Phase 3** built sections 5.4, 5.5, 5.11 to 5.14, 5.16 (without `GET /usage`) and 5.18. The other endpoint groups are
 marked "Not built". The API runs in development only.
 
-Known gap: the staff processes and the customer processes use the same database role, `bdrouter_app`. The database
-therefore does not stop a fault in a customer process from reading or changing staff tables. A role of its own for the
-staff processes is recommended before the first real staff account.
+The Admin API and the operator commands use a database role of their own, `bdrouter_staff`. The processes that serve
+customers use `bdrouter_app`, which has no right on the tables of staff and only reads what staff decide. In turn the
+Admin API can read no password hash, key hash or second factor of a customer, and it cannot change a balance or the
+ledger. What is still open between `edge`, `api` and `worker` is in [SECURITY.md](./SECURITY.md), section 9.1.
 
 ### 5.1 Listener, staff session and TOTP
 
@@ -1930,7 +1931,7 @@ Settings known in Phase 0 (the set is extended as needed; value shapes are fixed
 Settings never hold secrets. Unknown keys and values of the wrong shape are refused with 422.
 
 **Phases 2 and 3.** The table exists with six of these keys, and the database refuses any other key and any value
-out of range. No endpoint changes a setting yet, and Core's database role can only read them. Core notices a
+out of range. No endpoint changes a setting yet, and Core's database roles can only read them. Core notices a
 changed value of the first three within 30 seconds and reads the other three every time it needs them.
 
 | Key | Working default, awaiting the owner | Accepted |
@@ -2029,7 +2030,7 @@ customers; no outbound webhook is designed.
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `GET /healthz` | Liveness: the process is running and can answer | No dependency checks; used by the container runtime |
-| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. The `api`, `admin` and `worker` processes check PostgreSQL only. For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
+| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. The `api`, `admin` and `worker` processes check PostgreSQL only. A database credential with the role of another process also counts as not ready. `serve`, which exists for development, checks the role of staff on its own (`postgres_staff`). For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
 | `GET /metrics` | Operational metrics for scraping | Prometheus exposition format |
 
 Rules:

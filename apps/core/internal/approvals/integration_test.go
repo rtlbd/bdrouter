@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
@@ -31,6 +33,7 @@ type fixture struct {
 	*Service
 	owner   *pgx.Conn
 	watcher *pgx.Conn // the pool may have no connection left
+	worker  *pgxpool.Pool
 	orgID   uuid.UUID
 	refuse  error // what Check and Apply return
 }
@@ -39,12 +42,17 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
+	pool, err := database.OpenPool(t.Context(), roles.Staff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), watcher: migrationstest.Connect(t, roles.Owner), orgID: ids.New()}
+	worker, err := database.OpenPool(t.Context(), roles.App)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Close)
+	f := &fixture{T: t, worker: worker, owner: migrationstest.Connect(t, roles.Owner), watcher: migrationstest.Connect(t, roles.Owner), orgID: ids.New()}
 	f.exec("INSERT INTO organizations (id, name, slug) VALUES ($1, 'o', 'o')", f.orgID)
 	kind := Kind{
 		Request: staff.RequestOrgLimits, Approve: staff.ApproveOrgLimits,
@@ -53,7 +61,7 @@ func setup(t *testing.T) *fixture {
 			if a.Status != "approved" || a.DecidedBy == nil {
 				t.Errorf("Apply got %+v", a)
 			}
-			if _, err := tx.Exec(ctx, "UPDATE organizations SET name = name || '+' WHERE id = $1", f.orgID); err != nil {
+			if _, err := tx.Exec(ctx, "INSERT INTO org_limits AS l (org_id, rpm_limit) VALUES ($1, 1) ON CONFLICT (org_id) DO UPDATE SET rpm_limit = l.rpm_limit + 1", f.orgID); err != nil {
 				return nil, nil, err
 			}
 			return map[string]any{"rpm_limit": nil}, map[string]any{"rpm_limit": 7}, f.refuse
@@ -128,7 +136,7 @@ func (f *fixture) wantStatus(a Approval, want string) {
 
 func (f *fixture) wantApplied(times int) {
 	f.Helper()
-	f.want("o"+strings.Repeat("+", times), "changes", "SELECT name FROM organizations")
+	f.want(strconv.Itoa(times), "changes", "SELECT coalesce((SELECT rpm_limit FROM org_limits), 0)")
 }
 
 func TestARequestWaitsForASecondPerson(t *testing.T) {
@@ -423,7 +431,7 @@ func TestOneOfManyDecisionsCounts(t *testing.T) {
 		t.Errorf("%d decisions", decided)
 	}
 	f.want("2", "audit rows", "SELECT count(*) FROM audit_logs")
-	f.want("true", "applied only if approved", "SELECT (SELECT name = 'o+' FROM organizations) = (SELECT status = 'approved' FROM approval_requests)")
+	f.want("true", "applied only if approved", "SELECT (SELECT coalesce(sum(rpm_limit), 0) = 1 FROM org_limits) = (SELECT status = 'approved' FROM approval_requests)")
 }
 
 // A second person is enabled while the single operator decides: the decision sees the account.
@@ -550,7 +558,7 @@ func TestAnOldRequestIsOver(t *testing.T) {
 	f.wantErr(err, problem.ApprovalNotPending, "cancel")
 
 	for _, want := range []int64{1, 0} {
-		n, err := ExpireDue(t.Context(), f.pool, 10)
+		n, err := ExpireDue(t.Context(), f.worker, 1)
 		f.wantErr(err, nil, "expire")
 		if n != want {
 			t.Errorf("%d expired, want %d", n, want)
@@ -563,7 +571,7 @@ func TestAnOldRequestIsOver(t *testing.T) {
 		"SELECT concat_ws(' ', actor_type, action, after) FROM audit_logs WHERE target_id = $1 AND org_id = $2 ORDER BY seq DESC LIMIT 1", due.ID.String(), f.orgID)
 
 	f.exec("UPDATE system_settings SET value = '1' WHERE key = 'approval_lifetime_hours'")
-	n, err := ExpireDue(t.Context(), f.pool, 10)
+	n, err := ExpireDue(t.Context(), f.worker, 1)
 	f.wantErr(err, nil, "expire")
 	if n != 1 {
 		t.Errorf("%d expired with a shorter lifetime, want 1", n)

@@ -363,11 +363,10 @@ func TestGuessesWithALinkHaveToWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := tokenIn(t, e.mail(u.Email))
-	for range 5 {
-		if _, err := e.VerifyEmail(ctx, client(), token, wrongSecret); !errors.Is(err, problem.InvalidCredentials) {
-			t.Fatal(err)
-		}
-	}
+	guess(t, problem.InvalidCredentials, func() error {
+		_, err := e.VerifyEmail(ctx, client(), token, wrongSecret)
+		return err
+	})
 	if _, err := e.VerifyEmail(ctx, client(), token, password); !errors.Is(err, problem.Throttled(0)) {
 		t.Errorf("after five guesses: %v", err)
 	}

@@ -241,16 +241,15 @@ func (c *Claim) Release(ctx context.Context) error {
 	return nil
 }
 
-// DeleteExpired removes keys past their lifetime, at most batch, and returns their number.
-func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, batch int) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		DELETE FROM idempotency_keys WHERE (scope, key) IN (
-		    SELECT scope, key FROM idempotency_keys WHERE expires_at <= now()
-		     ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)`, batch)
-	if err != nil {
+// DeleteExpired removes the keys of customers and staff that are past their lifetime, and returns
+// their number. It calls a function of the database, which has a batch of its own, 1000 rows: the
+// worker does not see the keys of staff.
+func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, _ int) (int64, error) {
+	var deleted int64
+	if err := pool.QueryRow(ctx, "SELECT delete_expired_idempotency_keys()").Scan(&deleted); err != nil {
 		return 0, fmt.Errorf("delete expired idempotency keys: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }
 
 // Run is Begin for a handler: it executes the request with its claim, or sends the stored answer.

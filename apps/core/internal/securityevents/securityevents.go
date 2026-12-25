@@ -93,7 +93,7 @@ type Recorder struct {
 	mfaFailures *windows[uuid.UUID]
 }
 
-// NewRecorder returns a recorder. A process has one.
+// NewRecorder returns a recorder. A process has one, or one for each role that it works with (On).
 func NewRecorder(pool *pgxpool.Pool, log *slog.Logger, registry prometheus.Registerer) *Recorder {
 	r := &Recorder{db: pool, log: log, keyFailures: newWindows[netip.Prefix](burstWindow), mfaFailures: newWindows[uuid.UUID](mfaWindow), alerts: prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "bdrouter_security_alerts_total",
@@ -104,6 +104,13 @@ func NewRecorder(pool *pgxpool.Pool, log *slog.Logger, registry prometheus.Regis
 	}, []string{"kind", "actor_type"})}
 	registry.MustRegister(r.alerts, r.events)
 	return r
+}
+
+// On returns a recorder with the same metrics that stores its events with another pool: the
+// database takes the events of staff from the role of staff only.
+func (r *Recorder) On(pool *pgxpool.Pool) *Recorder {
+	return &Recorder{db: pool, log: r.log, keyFailures: newWindows[netip.Prefix](burstWindow), mfaFailures: newWindows[uuid.UUID](mfaWindow),
+		alerts: r.alerts, events: r.events}
 }
 
 // storeTimeout bounds the delay of an answer by a slow database.

@@ -49,7 +49,7 @@ type system struct {
 func setup(t *testing.T) *system {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
+	pool, err := database.OpenPool(t.Context(), roles.Staff)
 	if err != nil {
 		t.Fatal(err)
 	}

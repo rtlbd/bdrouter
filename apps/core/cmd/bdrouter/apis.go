@@ -37,7 +37,7 @@ func runAPI(ctx context.Context, env environment) error {
 		return invalidConfiguration(err)
 	}
 	defer client.Close()
-	b, err := newBase(ctx, env, cfg.LogLevel, cfg.DatabaseURL)
+	b, err := newBase(ctx, env, cfg.LogLevel, cfg.Database)
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func runAdmin(ctx context.Context, env environment) error {
 		return invalidConfiguration(err)
 	}
 	defer client.Close()
-	b, err := newBase(ctx, env, cfg.LogLevel, cfg.DatabaseURL)
+	b, err := newBase(ctx, env, cfg.LogLevel, cfg.Database)
 	if err != nil {
 		return err
 	}

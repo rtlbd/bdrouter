@@ -35,7 +35,14 @@ x-core-env: &core-env
   # Accepts the placeholders of .env.example as secrets. Never set it anywhere else.
   BDROUTER_ENVIRONMENT: development
   LOG_LEVEL: ${LOG_LEVEL:-info}
+
+# Two roles of PostgreSQL. The one for customers has no right on the tables of staff and cannot
+# change what staff decide, so no process may have the address of the other. Only `core` has both.
+x-customer-db-env: &customer-db-env
   DATABASE_URL: ${DATABASE_URL:?}
+
+x-staff-db-env: &staff-db-env
+  STAFF_DATABASE_URL: "${STAFF_DATABASE_URL:?it is new, copy its line from .env.example to .env}"
 
 x-listener-env: &listener-env
   MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-10485760}
@@ -125,7 +132,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      # The directory and not the file: Git replaces a file that it changes, and a running container
+      # would keep the old one. init.sql makes the server read it again at every start.
+      - ./postgres:/etc/postgresql:ro
     networks: [db-net, gw-db-net]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
@@ -148,6 +157,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?}
       BDROUTER_OWNER_PASSWORD: ${BDROUTER_OWNER_PASSWORD:?}
       BDROUTER_APP_PASSWORD: ${BDROUTER_APP_PASSWORD:?}
+      BDROUTER_STAFF_PASSWORD: "${BDROUTER_STAFF_PASSWORD:?it is new, copy its line from .env.example to .env}"
       BDROUTER_RO_PASSWORD: ${BDROUTER_RO_PASSWORD:?}
       BIFROST_DB_PASSWORD: ${BIFROST_DB_PASSWORD:?}
     volumes:
@@ -248,7 +258,7 @@ services:
     environment:
       BDROUTER_ENVIRONMENT: development
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      # The owner credential is given to this one-shot service only.
+      # The credential of the owner. Only this one-shot service and `seed` have it.
       MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?}
     networks: [db-net]
     depends_on:
@@ -259,7 +269,7 @@ services:
   core:
     build: *core-build
     environment:
-      <<: [*core-env, *listener-env, *pepper-env, *edge-env, *api-env, *admin-env, *worker-env]
+      <<: [*core-env, *customer-db-env, *staff-db-env, *listener-env, *pepper-env, *edge-env, *api-env, *admin-env, *worker-env]
       VALKEY_URL: valkey://core-serve:${VALKEY_SERVE_PASSWORD}@valkey:6379
       # The *_LISTEN_ADDR defaults of the image match the container ports below.
     volumes:
@@ -282,7 +292,7 @@ services:
   core-edge:
     command: ["edge"]
     environment:
-      <<: [*core-env, *listener-env, *pepper-env, *edge-env]
+      <<: [*core-env, *customer-db-env, *listener-env, *pepper-env, *edge-env]
       VALKEY_URL: valkey://core-edge:${VALKEY_EDGE_PASSWORD}@valkey:6379
     networks: [app-net, gw-net, db-net, cache-net]
     stop_grace_period: 7m45s
@@ -292,7 +302,7 @@ services:
   core-api:
     command: ["api"]
     environment:
-      <<: [*core-env, *listener-env, *pepper-env, *api-env]
+      <<: [*core-env, *customer-db-env, *listener-env, *pepper-env, *api-env]
       VALKEY_URL: valkey://core-api:${VALKEY_API_PASSWORD}@valkey:6379
     networks: [app-net, db-net, cache-net]
     stop_grace_period: 2m15s
@@ -301,7 +311,7 @@ services:
   core-admin:
     command: ["admin"]
     environment:
-      <<: [*core-env, *listener-env, *admin-env]
+      <<: [*core-env, *staff-db-env, *listener-env, *admin-env]
       VALKEY_URL: valkey://core-admin:${VALKEY_ADMIN_PASSWORD}@valkey:6379
     networks: [app-net, db-net, cache-net]
     stop_grace_period: 2m15s
@@ -311,7 +321,7 @@ services:
   core-worker:
     command: ["worker"]
     environment:
-      <<: [*core-env, *worker-env]
+      <<: [*core-env, *customer-db-env, *worker-env]
     volumes:
       - audit-heads:/var/lib/bdrouter/audit
     networks: [gw-net, db-net]
@@ -319,13 +329,15 @@ services:
     <<: *split
 
   # The operator command line. Not started by `up`: `make staff` runs one command.
-  # `rotate-totp-keys` needs the TOTP keys of both surfaces, which are given to that run only.
+  # `rotate-totp-keys` needs the TOTP keys of both surfaces and DATABASE_URL as well, which are
+  # given to that run only.
   staff:
     profiles: [staff]
     image: ${COMPOSE_PROJECT_NAME:-bdrouter-dev}-core
     pull_policy: never
     entrypoint: ["/usr/local/bin/bdrouter", "staff"]
-    environment: *core-env
+    environment:
+      <<: [*core-env, *staff-db-env]
     networks: [db-net]
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -341,7 +353,8 @@ services:
     command: ["-dev"]
     environment:
       BDROUTER_ENVIRONMENT: development
-      DATABASE_URL: ${DATABASE_URL:?}
+      # The fixtures are of customers and of staff. No role of a running process may write both.
+      MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?}
       API_KEY_PEPPER: ${API_KEY_PEPPER:?}
     networks: [db-net]
     depends_on:

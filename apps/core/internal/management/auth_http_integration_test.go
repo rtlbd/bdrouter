@@ -59,7 +59,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	t.Helper()
 	t.Parallel()
 	roles := migrationstest.New(t)
-	open := func(address config.Secret) *pgxpool.Pool {
+	open := func(address config.Database) *pgxpool.Pool {
 		pool, err := database.OpenPool(t.Context(), address)
 		if err != nil {
 			t.Fatal(err)

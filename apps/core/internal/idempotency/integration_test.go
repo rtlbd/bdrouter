@@ -31,7 +31,8 @@ import (
 
 type fixture struct {
 	*testing.T
-	store *idempotency.Store
+	store *idempotency.Store // of the Management API
+	staff *idempotency.Store // of the Admin API
 	pool  *pgxpool.Pool
 	owner *pgx.Conn
 }
@@ -44,13 +45,17 @@ var (
 func setUp(t *testing.T) fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
 	hasher := crypto.NewHasher(config.NewSecret("dev-only-idempotency-key"), crypto.ForIdempotency)
-	return fixture{t, idempotency.New(pool, hasher), pool, migrationstest.Connect(t, roles.Owner)}
+	pool := open(roles.App)
+	return fixture{t, idempotency.New(pool, hasher), idempotency.New(open(roles.Staff), hasher), pool, migrationstest.Connect(t, roles.Owner)}
 }
 
 func (f fixture) move(change string) {
@@ -141,7 +146,7 @@ func TestAKeyBelongsToItsScope(t *testing.T) {
 	f := setUp(t)
 	f.begin()
 	for name, change := range map[string]func(*idempotency.Scope){
-		"principal":    func(s *idempotency.Scope) { s.Principal = "staff:1" },
+		"principal":    func(s *idempotency.Scope) { s.Principal = "user:2" },
 		"organization": func(s *idempotency.Scope) { s.OrgID = ids.New() },
 		"none":         func(s *idempotency.Scope) { s.OrgID = uuid.Nil },
 		"operation":    func(s *idempotency.Scope) { s.Operation = "POST /others" },
@@ -343,14 +348,57 @@ func TestDeleteExpired(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.move("expires_at = now() - interval '1 second' WHERE key <> 'd'")
-	for _, want := range []int64{2, 1, 0} {
-		if n, err := idempotency.DeleteExpired(t.Context(), f.pool, 2); n != want || err != nil {
+	staff := idempotency.Scope{Principal: "staff:1", Operation: "POST /things"}
+	for _, key := range []string{"e", "f"} {
+		if _, _, err := f.staff.Begin(t.Context(), staff, key, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.move("expires_at = now() - interval '1 second' WHERE key NOT IN ('d', 'f')")
+	if _, err := f.owner.Exec(t.Context(), `INSERT INTO idempotency_keys (scope, key, request_hash, state, locked_until, expires_at)
+		SELECT 'user:2', n, '', 'in_progress', now(), now() - interval '1 day' FROM generate_series(1, 1000) n`); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int64{1000, 4, 0} { // the batch of the function
+		if n, err := idempotency.DeleteExpired(t.Context(), f.pool, 1); n != want || err != nil {
 			t.Errorf("deleted %d, %v, want %d", n, err, want)
 		}
 	}
-	if n := f.rows(); n != 1 {
+	if n := f.rows(); n != 2 {
 		t.Errorf("%d rows are left", n)
+	}
+}
+
+// The keys of customers and of staff are in one table, and neither API can see, end or make one of the
+// other: a stored answer is sent again as it stands.
+func TestEachAPIHasItsOwnKeys(t *testing.T) {
+	f := setUp(t)
+	staff := idempotency.Scope{Principal: "staff:1", Operation: "POST /things"}
+	if _, _, err := f.staff.Begin(t.Context(), staff, "k", body); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.store.Begin(t.Context(), scope, "k", body); err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"customers with a key of staff": func() error { _, _, err := f.store.Begin(t.Context(), staff, "new", body); return err }(),
+		"staff with a key of customers": func() error { _, _, err := f.staff.Begin(t.Context(), scope, "new", body); return err }(),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "row-level security") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, sql := range []string{"DELETE FROM idempotency_keys WHERE scope LIKE 'staff:%'", "UPDATE idempotency_keys SET locked_until = now() WHERE scope LIKE 'staff:%'"} {
+		if tag, err := f.pool.Exec(t.Context(), sql); err != nil || tag.RowsAffected() != 0 {
+			t.Errorf("%s: %v, %v", sql, tag, err)
+		}
+	}
+	var seen string
+	if err := f.pool.QueryRow(t.Context(), "SELECT string_agg(scope, ' ') FROM idempotency_keys").Scan(&seen); err != nil || !strings.HasPrefix(seen, "user:1:") || strings.Contains(seen, "staff") {
+		t.Errorf("customers see the keys of %q, %v", seen, err)
+	}
+	if n := f.rows(); n != 2 {
+		t.Errorf("%d rows, want 2", n)
 	}
 }
 

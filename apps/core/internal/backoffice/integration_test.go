@@ -38,14 +38,14 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
+	pool, err := database.OpenPool(t.Context(), roles.Staff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
 	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner)}
 	f.Service = New(pool, approvals.New(pool, Kinds()))
-	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.App), config.NewSecret("dev-only-pepper")); err != nil {
+	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret("dev-only-pepper")); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.owner.QueryRow(t.Context(), `

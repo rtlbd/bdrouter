@@ -457,8 +457,11 @@ func TestTooManyWrongKeysFromAnAddress(t *testing.T) {
 	if r := e.postFrom(honest, "Bearer "+fresh.Reveal(), validBody); r.status != 200 {
 		t.Errorf("another address: %d %s", r.status, r.body)
 	}
-	e.expect("1 198.51.100.66/32 20 10", `SELECT concat_ws(' ', count(*), min(ip::text), min(detail ->> 'failures'), min(detail ->> 'prefixes'))
-		FROM security_events WHERE kind = 'key_auth_failed_burst'`)
+	var event string // the role of the edge writes events and reads none
+	if err := e.owner.QueryRow(t.Context(), `SELECT concat_ws(' ', count(*), min(ip::text), min(detail ->> 'failures'), min(detail ->> 'prefixes'))
+		FROM security_events WHERE kind = 'key_auth_failed_burst'`).Scan(&event); err != nil || event != "1 198.51.100.66/32 20 10" {
+		t.Errorf("event %q, %v", event, err)
+	}
 	if n := e.metric("bdrouter_ratelimit_refused_total"); n != 3 {
 		t.Errorf("%v refusals are counted, want 3", n)
 	}

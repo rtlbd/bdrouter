@@ -34,7 +34,7 @@ func TestSeed(t *testing.T) {
 	errs := make([]error, runs)
 	var wg sync.WaitGroup
 	for i := range runs {
-		conn := migrationstest.Connect(t, roles.App)
+		conn := migrationstest.Connect(t, roles.Owner)
 		wg.Go(func() { keys[i], errs[i] = devseed.Run(t.Context(), conn, pepper) })
 	}
 	wg.Wait()
@@ -98,7 +98,7 @@ func TestSeed(t *testing.T) {
 	}
 
 	// The credit of an organization that signed up is the same posting; one without a wallet has none.
-	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.App), value[uuid.UUID](t, db, "SELECT id FROM organizations")); err != nil {
+	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.Owner), value[uuid.UUID](t, db, "SELECT id FROM organizations")); err != nil {
 		t.Fatal(err)
 	}
 	if !value[bool](t, db, `
@@ -107,7 +107,7 @@ func TestSeed(t *testing.T) {
 		       AND balance_micros = (SELECT max(wallet_balance_after_micros) FROM ledger_entries) FROM wallets`) {
 		t.Error("the second credit is wrong")
 	}
-	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.App), uuid.New()); err == nil {
+	if err := devseed.Credit(t.Context(), migrationstest.Connect(t, roles.Owner), uuid.New()); err == nil {
 		t.Error("an unknown organization got credit")
 	}
 	if !value[bool](t, db, "SELECT count(*) = 1 AND bool_and(status = 'disabled') FROM staff_users") {

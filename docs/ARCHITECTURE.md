@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Draft for owner review |
 | **Phase** | 0 (architecture planning). Phase 1, the money core of Phase 2 and Phase 3 are built; the staging milestone of Phase 2 is not |
-| **Date** | 2026-12-20; notes of Phases 1 to 3 added 2026-12-24 |
+| **Date** | 2026-12-20; notes of Phases 1 to 3 added 2026-12-24, of the database role for staff 2026-12-25 |
 | **Related** | [PRD](./PRD.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Billing design](./BILLING_DESIGN.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -433,7 +433,8 @@ RETURNING *;
 - **Decision.** One PostgreSQL server hosts two databases: `bdrouter`, owned and migrated by Core, and `bifrost`, owned and migrated by Bifrost. There are no cross grants. Core never reads or writes Bifrost tables; evidence is fetched through Bifrost's HTTP logs API. PostgreSQL 16 or newer is required. The database clock (`now()`) is the authority for every expiry and effective-date decision.
 - **Rationale.** Bifrost runs its own migrations into un-prefixed tables with no schema option, so it needs a database of its own, and it enforces PostgreSQL 16 or newer for its log store (BF-54 [store configuration shape and environment references Verified (tag); remainder Verified (main)]). A single clock avoids expiry decisions that depend on which host made them.
 - **Consequences.** One server to operate in v1. A Bifrost upgrade can change its schema without touching Core. Evidence access is slower than SQL but stays inside the HTTP contract (ADR-03).
-- **Known gap.** All processes of Core share the role `bdrouter_app`, those for customers and those for staff. The separation of the two (ADR-31) is one of code, keys, cookies and networks, not of database rights: SQL injection in the customer surface, or its stolen database credential, could write the staff tables. **Recommended:** a separate role for the staff surface before the first real staff account exists. It is not built.
+- **Customers and staff have separate roles** since migration `0017`: `bdrouter_app` for `edge`, `api` and `worker`, `bdrouter_staff` for `admin` and the operator commands. The separation of ADR-31 is therefore one of database rights too. SQL injection in the customer surface, or its stolen database credential, can no longer make or change a staff user, approve a request, raise a limit, change a price or credit a wallet through the ledger. `TestPrivileges` in `apps/core/migrations` holds the complete list of rights, and `TestTheRoleOfCustomersIsNoWayToTheRightsOfStaff` tries what must fail.
+- **Remaining gap.** `edge`, `api` and `worker` still share `bdrouter_app`. A break-in at `edge` or `api` can change a wallet balance without a ledger entry and hide it from reconciliation, because the checkpoints, runs and findings of reconciliation are written with the same role. **Planned:** a role of its own for the worker, as the first step of Phase 4. It is not built.
 
 ### ADR-20 — Bifrost runs as a single replica in v1
 
@@ -516,7 +517,7 @@ RETURNING *;
 - **Decision.** Staff accounts live in separate tables (`staff_users`, `staff_sessions`), use a separate listener, require TOTP, and have one role from a fixed list: `owner`, `finance`, `support`, `catalog`, `readonly`. The first staff user is created from the command line. There is no customer impersonation in v1. Financially sensitive staff actions go through `approval_requests`, a maker-checker control in which one person requests and a different person approves. The one staff action outside this control is the review of a customer-filed top-up claim, where the customer is the maker and one staff user with the finance capability is the checker; it is recorded on the payment intent and in the audit log.
 - **Rationale.** A staff account can move money and change prices. Sharing tables, sessions or a login page with customers would make a customer-side flaw a staff-side breach.
 - **Consequences.** Two authentication implementations. Maker-checker needs at least two staff members; a capped, reviewed single-operator mode is a temporary exception, and staffing for it is owner decision OD-17. The single-operator exception never covers a price or exchange-rate change beyond the configured percentage (a `system_settings` value); such a change needs a second, different staff user. The guard-rail percentage and `single_operator_daily_cap_micros` are themselves system settings, so in single-operator mode the one operator could change them and then approve their own request. In v1 every change of these two settings is audited, shown in the daily review list and raises an alert; a stronger control (putting such changes under approval themselves) is an open design question tied to OD-17 ([Security](./SECURITY.md), section 5.5). Controls are detailed in [Security](./SECURITY.md).
-- **Built in Phase 3.** The two surfaces share no table, session, key, cookie or Valkey right, but they share the database role (ADR-19, known gap). Approvals offer one kind of change, `org_limit_change`: the limits of an organization. Kinds with an amount come with the phase that builds their effect, and `single_operator_daily_cap_micros` is 0. No API writes `system_settings`; only the owner role of the database can, so the audit row and the alert for such a change are still design. **Working defaults, awaiting the owner:** an account that was made, enabled or given another role in the Admin API takes no part in an approval between two people for 7 days, and for 7 days after somebody was disabled there nobody approves alone. An account that its maker keeps for longer counts as a second person; `created_by`, the audit row and the alert `access_changed` show it to a review. The details are in [Security](./SECURITY.md), section 5.5.
+- **Built in Phase 3.** The two surfaces share no session, key, cookie or Valkey right, and since the step after Phase 3 no database role (ADR-19). Both write `idempotency_keys`, `audit_logs` and `security_events`: row-level security keeps the idempotency keys of the two apart, and a trigger lets each role write only for its own kind of actor. Approvals offer one kind of change, `org_limit_change`: the limits of an organization. Kinds with an amount come with the phase that builds their effect, and `single_operator_daily_cap_micros` is 0. No API writes `system_settings`; only the owner role of the database can, so the audit row and the alert for such a change are still design. **Working defaults, awaiting the owner:** an account that was made, enabled or given another role in the Admin API takes no part in an approval between two people for 7 days, and for 7 days after somebody was disabled there nobody approves alone. An account that its maker keeps for longer counts as a second person; `created_by`, the audit row and the alert `access_changed` show it to a review. The details are in [Security](./SECURITY.md), section 5.5.
 
 ### ADR-32 — Email is behind a port
 
@@ -539,7 +540,7 @@ Core is a modular monolith (ADR-21): one Go module that builds one binary, `bdro
 | `bdrouter api` | Customer management API under `/api/v1`. It also sends the emails. Later: the public catalog endpoints and payment webhooks | Public, behind the reverse proxy | `core-api` |
 | `bdrouter admin` | Staff admin API under `/admin/v1` | Separate listener, not publicly routed by default | `core-admin` |
 | `bdrouter worker` | Background jobs. Built: deferred settlement, recovery of holds whose lease has lapsed, late capture, the reservation sweeper, the outbox consumer, reconciliation R1 and R2, verification of the audit chain and export of its head, clean-up of what has expired. Later: usage rollups, R3 to R6, partition maintenance, route probes (including those queued by the Admin API), gateway drift checks | None for customers | `core-worker` |
-| `bdrouter migrate` | Applies forward-only SQL migrations to database `bdrouter`, then exits | None | Runs as a one-shot job |
+| `bdrouter migrate` | Applies forward-only SQL migrations to database `bdrouter`, then exits. The script that creates the database roles has to run before it | None | Runs as a one-shot job |
 | `bdrouter staff` | Operator command line: `create` (also the first staff user), `reset-password`, `reset-totp` and `rotate-totp-keys`. A generated password goes to standard output alone, once | None | Run by an operator |
 | `bdrouter serve` | All listeners and all jobs in one process. It starts in development only | All of the above | `core` in the development Compose file |
 | `bdrouter healthcheck` | Helper for container health checks, added in Phase 1: requests `GET /readyz` of the process in the same container, on the port of `INTERNAL_LISTEN_ADDR`, and exits non-zero unless the answer is 200. The runtime image has no shell and no HTTP client, so the binary brings its own. | None | Run inside the container of a serving process |
@@ -550,7 +551,9 @@ The five long-running processes differ as follows. "Refused" means that the proc
 |---|---|---|---|---|---|
 | Listeners | Inference and internal | Management and internal | Admin and internal | Internal only | All four |
 | Background jobs | None | Sending of email | None | Settlement, reconciliation, audit, clean-up | All |
-| Ready when | PostgreSQL answers and the gateway passes its canary | PostgreSQL answers | PostgreSQL answers | PostgreSQL answers. A gateway that is away is an alert (`evidence_unavailable`), not a reason to be unready | As `edge` |
+| Ready when | PostgreSQL answers and the gateway passes its canary | PostgreSQL answers | PostgreSQL answers | PostgreSQL answers. A gateway that is away is an alert (`evidence_unavailable`), not a reason to be unready | As `edge`, and PostgreSQL answers with the role of staff too (`postgres_staff`) |
+| `DATABASE_URL`, role `bdrouter_app` | Required | Required | Refused | Required | Required |
+| `STAFF_DATABASE_URL`, role `bdrouter_staff` | Refused | Refused | Required | Refused | Required |
 | Profile key of the gateway | Required | Refused | Refused | Refused; probes will need it | Required |
 | Administrative credential of the gateway | Refused | Refused | Refused | Required | Required |
 | Address of Valkey with a user | Required | Required | Required | Not read | Required |
@@ -561,15 +564,16 @@ The five long-running processes differ as follows. "Refused" means that the proc
 
 Valkey is no readiness check: each process works without it. Readiness does not look at the version of the schema either, so a deployment must run `migrate` before it starts the processes, as the development file does.
 
-**What a process refuses at its start.** Only `migrate` accepts `MIGRATE_DATABASE_URL`, the credential that owns the schema. Outside development, that is unless `BDROUTER_ENVIRONMENT` is `development`, Core also refuses
+**What a process refuses at its start.** Only `migrate` accepts `MIGRATE_DATABASE_URL`, the credential that owns the schema; the development seed, a separate program, uses it too. Every address of the database must name the role that belongs to it, or the process does not start. Each new connection asks the server for its role as well. If that is another one, a running process stays unready, a command fails, and the message names both roles. The operator commands take `STAFF_DATABASE_URL` and refuse `DATABASE_URL`, except `rotate-totp-keys`, which needs both. Outside development, that is unless `BDROUTER_ENVIRONMENT` is `development`, Core also refuses
 
 - a secret that contains `dev-only-`, also inside a URL or percent-encoded. The check covers the secrets that Core itself reads, not those of PostgreSQL, Valkey and Bifrost;
 - `bdrouter serve`. It is the default command of the image, so a container without a command does not start there;
 - a `CONSOLE_BASE_URL` or `ADMIN_BASE_URL` without `https://`;
 - a `VALKEY_URL` without a user and a password;
-- a missing `TRUSTED_PROXIES`.
+- a missing `TRUSTED_PROXIES`;
+- an address of the database with the parameter `options`, `role`, `session_authorization` or `user`, which could make the login of a superuser look like the right role.
 
-Only the development Compose file sets the variable. An error names the variable and the rule, never the value. The tests are `TestAPartRefusesTheSecretsOfTheOthers` in `cmd/bdrouter`, and `TestDevelopmentSecretsAreRefusedOutsideDevelopment` and `TestSettingsForDevelopmentOnly` in `internal/platform/config`.
+Only the development Compose file sets the variable. An error names the variable and the rule, never the value. The tests are `TestAPartRefusesTheSecretsOfTheOthers` and `TestNoProcessWorksWithTheRoleOfAnotherOne` in `cmd/bdrouter`, and `TestEachAddressHasItsRole`, `TestDevelopmentSecretsAreRefusedOutsideDevelopment` and `TestSettingsForDevelopmentOnly` in `internal/platform/config`.
 
 **The jobs** run at fixed intervals between 100 ms and 1 h:
 
@@ -589,7 +593,9 @@ Several workers may run side by side. A job that ends early ends the process wit
 
 | Variables | Read by | Default |
 |---|---|---|
-| `DATABASE_URL`, `INTERNAL_LISTEN_ADDR`, `LOG_LEVEL` | Every long-running process | Required; `127.0.0.1:9090`; `info` |
+| `DATABASE_URL` | `edge`, `api`, `worker`, and the operator command `staff rotate-totp-keys` | Required |
+| `STAFF_DATABASE_URL` | `admin`, and the operator commands `staff` | Required |
+| `INTERNAL_LISTEN_ADDR`, `LOG_LEVEL` | Every long-running process | `127.0.0.1:9090`; `info` |
 | `INFERENCE_LISTEN_ADDR`, `MANAGEMENT_LISTEN_ADDR`, `ADMIN_LISTEN_ADDR` | `edge`; `api`; `admin` | Ports 8080, 8081 and 8082 of `127.0.0.1`; the image listens on every address |
 | `VALKEY_URL`, `TRUSTED_PROXIES`, `MAX_REQUEST_BODY_BYTES` | `edge`, `api`, `admin` | Required; see above; 10 MiB. The Management and the Admin API take at most 64 KiB, a constant of the code |
 | `DEFAULT_ORG_REQUESTS_PER_MINUTE`, `DEFAULT_ORG_TOKENS_PER_MINUTE`, `DEFAULT_ORG_CONCURRENT_REQUESTS` | `edge` | 300; 1,000,000; 20. The limits of an organization in `org_limits` replace them |
@@ -701,7 +707,7 @@ These names are used identically in all seven documents.
 | Containers | `core-edge`, `core-api`, `core-admin`, `core-worker`, `web`, `admin`, `bifrost`, `postgres`, `valkey`, `mock-upstream`, `mailpit` (development only) |
 | Applications | `apps/core`, `apps/web`, `apps/admin` |
 | Databases | `bdrouter`, `bifrost` |
-| Database roles | `bdrouter_owner`, `bdrouter_app`, `bdrouter_ro`, `bifrost` |
+| Database roles | `bdrouter_owner`, `bdrouter_app`, `bdrouter_staff`, `bdrouter_ro`, `bifrost` |
 | Gateway profile | `managed-default`; later `byok`, on a second instance named `bifrost-byok` |
 | `request_id` | The customer-visible id of a request, returned in the `x-request-id` response header |
 | `attempt_id` | The id of one upstream call, sent to the gateway and never shown as the customer's id |
@@ -1264,18 +1270,19 @@ The data model is specified in [Database schema](./DATABASE_SCHEMA.md). This sec
 | Database `bifrost` | Owned and migrated by Bifrost itself: its configuration store and log store. Core never connects to it. |
 | Clock | The database clock (`now()`) decides every expiry and every effective date |
 | Money | 64-bit integer micro-units with a currency code; prices as exact decimals (ADR-10) |
-| Immutability | Ledger and audit tables are append-only: the runtime role has no `UPDATE` or `DELETE` on them, and triggers block both as well. The database chains the audit rows by hash as they are inserted. A worker job computes the chain again, compares it with the heads that it exported before, and exports the new head outside the database, every 5 minutes by default. Today the outside is a file: whoever runs Core can rewrite it, and where a real copy goes is open (OD-11). Rows that were not exported yet have no witness. |
+| Immutability | Ledger and audit tables are append-only: the runtime roles have no `UPDATE` or `DELETE` on them, and triggers block both as well. The database chains the audit rows by hash as they are inserted. A worker job computes the chain again, compares it with the heads that it exported before, and exports the new head outside the database, every 5 minutes by default. Today the outside is a file: whoever runs Core can rewrite it, and where a real copy goes is open (OD-11). Rows that were not exported yet have no witness. |
 | Partitioning | `inference_requests` and `usage_records` are range-partitioned by month on their UUID version 7 key. The migrations created the partitions up to December 2027; a `DEFAULT` partition exists as a safety net. A worker job that creates partitions ahead of time, and an alert when a row lands in the default one, are not built yet. Reservations, ledger and audit tables are not partitioned in v1. |
 | Backups | Required and encrypted; the mechanism depends on the hosting target (OD-11) |
 
 | Role | Used by | Privileges |
 |---|---|---|
-| `bdrouter_owner` | `bdrouter migrate` | Owns all objects in database `bdrouter`; runs migrations |
-| `bdrouter_app` | `edge`, `api`, `admin`, `worker` at run time, and the command `staff` | Reads and writes data; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; on `wallet_reservations` and `inference_requests` it may update only the columns that change, and delete nothing |
+| `bdrouter_owner` | `bdrouter migrate`, and the seed in development | Owns all objects in database `bdrouter`; runs migrations |
+| `bdrouter_app` | `edge`, `api`, `worker`, and the command `staff rotate-totp-keys` for the secrets of customers | Reads and writes the data of customers, requests and wallets; posts only `usage_capture` to the ledger and credits no wallet; reads limits, catalog and prices; no right on the staff tables; no schema changes; no `UPDATE` or `DELETE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; on `wallet_reservations` and `inference_requests` it may update only the columns that change, and delete nothing |
+| `bdrouter_staff` | `admin`, and the command `staff` | Reads and writes the staff tables, approval requests and limits; changes the status of users and organizations; reads wallets, ledger, requests and the audit log; sees no secret of a customer and moves no money; no schema changes |
 | `bdrouter_ro` | Reporting and support | Read-only |
 | `bifrost` | The Bifrost container | Owns database `bifrost` only |
 
-There are no grants across the two databases. The processes for customers and those for staff share `bdrouter_app`; ADR-19 describes this known gap and the recommendation.
+There are no grants across the two databases. The exact rights are in [Database schema](./DATABASE_SCHEMA.md), sections 2.2 and 4. `edge`, `api` and `worker` share `bdrouter_app`; ADR-19 describes the gap that remains.
 
 ### 9.2 Valkey
 
@@ -1341,7 +1348,7 @@ The eviction policy is `volatile-lru` and every key has a time to live. When mem
 
 ### 11.1 Proposed layout
 
-Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not. Phase 2 added the packages `settlement`, `reconciliation` and `platform/settings`, the migrations `0008` to `0011` and tests; it added no new part to the tree. Phase 3 added the packages listed below, the migrations `0012` to `0016`, the staff console and `deploy/compose/valkey/`.
+Phase 0 created only `docs/`. The Phase 1 foundation (commit `de56e7e`) created the rest of this tree, except `LICENSE`, `tests/contract/`, `tests/e2e/` and `tests/load/`, which did not exist at that commit. The contract suite, the end-to-end test and `tests/adapter/`, which compares the adapter with the pinned image, exist since commit `044a693`; `LICENSE` and `tests/load/` do not. Phase 2 added the packages `settlement`, `reconciliation` and `platform/settings`, the migrations `0008` to `0011` and tests; it added no new part to the tree. Phase 3 added the packages listed below, the migrations `0012` to `0016`, the staff console and `deploy/compose/valkey/`. The step after it added the migration `0017`.
 
 ```text
 bdrouter/
@@ -1428,7 +1435,7 @@ The development environment runs everything on one machine and needs nothing fro
 | Service | Image or build | Starts after | Health check | Volumes | Networks | Published (development only) |
 |---|---|---|---|---|---|---|
 | `postgres` | PostgreSQL 16 or newer, pinned | — | `pg_isready` | `pgdata` | `db-net`, `gw-db-net` | None; `docker compose exec` reaches it |
-| `postgres-init` | One-shot script that creates the databases `bdrouter` and `bifrost` and the four roles | `postgres` | Exits 0 | — | `db-net` | — |
+| `postgres-init` | One-shot script that creates the databases `bdrouter` and `bifrost` and the five roles. It runs at every start, so a new role or password reaches an existing volume | `postgres` | Exits 0 | — | `db-net` | — |
 | `valkey` | Valkey, pinned; `start.sh` makes the users of `users.acl` | — | `PING` as the user `monitor` | `valkey-data` | `cache-net` | — |
 | `migrate` | Core image running `bdrouter migrate` | `postgres-init` | Exits 0 | — | `db-net` | — |
 | `mock-upstream` | Built from `tests/mock-upstream` | — | HTTP | — | `gw-net` | — |
@@ -1436,9 +1443,9 @@ The development environment runs everything on one machine and needs nothing fro
 | `mailpit` | Mailpit, pinned. Core sends every email to its port 1025 | — | HTTP | — | `app-net` | Its web interface port |
 | `core` | Core image running `bdrouter serve` | `migrate`, `bifrost`, `valkey` | `/readyz`, through `bdrouter healthcheck` | `audit-heads`, for the exported heads of the audit chain | `app-net`, `gw-net`, `db-net`, `cache-net` | Inference, management API and admin ports |
 | `core-edge`, `core-api`, `core-admin`, `core-worker` | The same image, one process each; only with the Compose profile `split` | — | As `core` | `core-worker`: `audit-heads` | [Section 12.2](#122-networks) | **None** |
-| `staff` | One-shot, only through `make staff`: one command of `bdrouter staff`. It has no TOTP keys, which `rotate-totp-keys` needs in addition | `migrate` | — | — | `db-net` | — |
+| `staff` | One-shot, only through `make staff`: one command of `bdrouter staff`. It has no `DATABASE_URL` and no TOTP keys, which `rotate-totp-keys` needs in addition | `migrate` | — | — | `db-net` | — |
 | `web` and `admin` | Vite development servers | `core` started, not necessarily ready | HTTP | Source mounts, read-only | `app-net` | Development ports |
-| `seed` | One-shot, only through `make seed`, which creates a development organization and prints its API key, or `make credit`, which gives fake credit to an organization that signed up | `migrate` | — | — | `db-net` | — |
+| `seed` | One-shot, only through `make seed`, which creates a development organization and prints its API key, or `make credit`, which gives fake credit to an organization that signed up. It connects as `bdrouter_owner` | `migrate` | — | — | `db-net` | — |
 
 The file is `deploy/compose/docker-compose.dev.yml`. Every published port is bound to `127.0.0.1`. `make dev-check` starts a throwaway copy of the environment and tests the statements of this section and the next one about networks, ports and database roles. It also checks that a negative token count leaves the gateway running and that Docker starts it again after a crash, that each process of Core starts apart with its own secrets and refuses those of the others, which container holds which secret, and that a new audit row has its head exported.
 
@@ -1481,7 +1488,7 @@ When the processes are separated, each receives only the secrets it needs. The c
 | `core-api` | No | No | No |
 | `core-admin` | No | No | No: it will queue probe requests for the worker |
 
-`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. The other secrets are split in the same way ([section 6.1](#61-one-binary-several-processes)). One is not: all four use the same database role (ADR-19, known gap). In development `bdrouter serve` holds both credentials in one process with the public API. Separating them is the reason to run the processes apart wherever customers can reach Core, and `serve` refuses to start outside development.
+`core-api` and `core-admin` hold no gateway credential and have no route to the gateway network; the admin credential lives only in `core-worker`. The other secrets are split in the same way ([section 6.1](#61-one-binary-several-processes)). So are the database roles, with one exception: `core-edge`, `core-api` and `core-worker` share `bdrouter_app` (ADR-19, remaining gap). In development `bdrouter serve` holds both gateway credentials and both database credentials in one process with the public API. Separating them is the reason to run the processes apart wherever customers can reach Core, and `serve` refuses to start outside development.
 
 ### 12.4 Production topology
 
@@ -1725,7 +1732,7 @@ Financial risks and security risks have their own registers in [Billing design](
 | 24 | Bifrost changes parameters without a report: a cap below 16, and the sampling parameters of OpenAI reasoning models (BF-63) | A hold could be too small; a customer's setting would be ignored silently | Minimum cap of 16 in Core (working default, awaiting the owner); proposed: the catalog marks such models and Core refuses these parameters with 400 `unsupported_parameter` |
 | 25 | More than one key per provider breaks the timeout hierarchy (section 8.4) | Core's backstop would fire before Bifrost has finished | One key per provider in the template (working default, awaiting the owner); rule 8 of the lint refuses a file that breaks the formula |
 | 26 | The limits of Phase 2 (90 s idle, 30 s and 4 MiB for a slow customer, 1,000 requests and 1,000 waiting per provider) and those of Phase 3 (step 3 of section 8.2, section 6.1) are working values | Under real load they can refuse, disconnect or queue too early or too late | Load test (CT-15) at the target scale (OD-15); the limits of one organization can be changed through an approval |
-| 27 | Customer and staff processes share the database role `bdrouter_app` | A flaw in the customer surface that gives access to SQL reaches the staff tables | Known gap (ADR-19). Recommended: a separate role before the first real staff account |
+| 27 | `edge`, `api` and `worker` share the database role `bdrouter_app` | A flaw in the customer surface that gives access to SQL can change a balance without a ledger entry and hide it from reconciliation | The staff tables are out of reach since migration `0017`. The rest is a known gap (ADR-19): a role for the worker is planned as the first step of Phase 4 |
 | 28 | The exported heads of the audit chain are a file next to Core | Whoever runs Core and owns the database can rewrite both | Development only; the place of a real copy is part of OD-11 |
 | 29 | One slow command to Valkey (more than 100 ms) makes a process count for itself for about a second, with half of each limit | Short refusals of a customer near the limit | Gauge and alert; the numbers are working defaults |
 
@@ -1772,7 +1779,7 @@ These are design points this document leaves open. They are settled by the detai
 12. **Settings of Bifrost that the contract tests raised.** The template switches the telemetry plugin off (BF-77) and `drop_excess_requests` on, with 1,000 concurrent and 1,000 waiting requests per provider (BF-74). Both are working defaults, awaiting the owner, and each is reversed in `config.json` and in the lint. The numbers need a load test.
 13. **A customer cap below 16.** Raise it to 16, as Core does (working default, awaiting the owner), or refuse it with HTTP 400 (ADR-08).
 14. **How a profile key is changed.** In both processes together under drain mode, or with a second variable and an overlap (section 7.4). For the owner to decide.
-15. **A database role for the staff surface.** All processes share `bdrouter_app` (ADR-19). Recommended before the first real staff account; for the owner to decide when.
+15. **Database roles.** The role of the staff surface is built (migration `0017`) and awaits the owner's review. Open is a role for the worker, which still shares `bdrouter_app` with `edge` and `api` (ADR-19). It is planned as the first step of Phase 4.
 16. **The numbers of Phase 3.** Limits, lifetimes, waits and the 7 days of ADR-31 are working defaults, awaiting the owner. None comes from a load test, because the target scale is open (OD-15).
 
 ---

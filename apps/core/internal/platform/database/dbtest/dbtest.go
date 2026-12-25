@@ -19,9 +19,10 @@ import (
 
 // Roles is bound to one database and connects to it with the privileges of each role.
 type Roles struct {
-	Owner    config.Secret // bdrouter_owner
-	App      config.Secret // bdrouter_app
-	ReadOnly config.Secret // bdrouter_ro
+	Owner    config.Database // bdrouter_owner
+	App      config.Database // bdrouter_app
+	Staff    config.Database // bdrouter_staff
+	ReadOnly config.Database // bdrouter_ro
 }
 
 // createRoles creates the roles that the migrations refer to, as the bootstrap step of a
@@ -32,7 +33,7 @@ SELECT pg_advisory_xact_lock(hashtext('bdrouter test roles'));
 DO $$
 DECLARE name text;
 BEGIN
-	FOREACH name IN ARRAY ARRAY['bdrouter_owner', 'bdrouter_app', 'bdrouter_ro'] LOOP
+	FOREACH name IN ARRAY ARRAY['bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro'] LOOP
 		IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name) THEN
 			EXECUTE format('CREATE ROLE %I', name);
 		END IF;
@@ -41,24 +42,25 @@ END $$;`
 
 // New creates a database on the server named by TEST_DATABASE_URL, whose role must
 // be a superuser, and drops it when the test ends. The URL connects as that role.
-func New(t *testing.T) config.Secret {
+func New(t *testing.T) config.Database {
 	t.Helper()
-	return config.NewSecret(create(t, "").String())
+	u := create(t, "")
+	return config.Database{Secret: config.NewSecret(u.String()), Role: u.User.Username()}
 }
 
 // NewWithRoles is New for a database that belongs to bdrouter_owner.
 func NewWithRoles(t *testing.T) Roles {
 	t.Helper()
 	database := create(t, " OWNER bdrouter_owner")
-	as := func(role string) config.Secret {
+	as := func(role string) config.Database {
 		u := *database
 		q := u.Query()
 		// The session starts as if it had executed SET ROLE, so no role needs a password.
 		q.Set("role", role)
 		u.RawQuery = q.Encode()
-		return config.NewSecret(u.String())
+		return config.Database{Secret: config.NewSecret(u.String()), Role: role}
 	}
-	return Roles{Owner: as("bdrouter_owner"), App: as("bdrouter_app"), ReadOnly: as("bdrouter_ro")}
+	return Roles{Owner: as(config.RoleOwner), App: as(config.RoleApp), Staff: as(config.RoleStaff), ReadOnly: as("bdrouter_ro")}
 }
 
 func create(t *testing.T, options string) *url.URL {

@@ -20,7 +20,7 @@ import (
 func TestCurrentVersions(t *testing.T) {
 	roles := migrationstest.New(t)
 	owner := migrationstest.Connect(t, roles.Owner)
-	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.App), config.NewSecret(strings.Repeat("dev-only-pepper-", 4))); err != nil {
+	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret(strings.Repeat("dev-only-pepper-", 4))); err != nil {
 		t.Fatal(err)
 	}
 	pool, err := database.OpenPool(t.Context(), roles.App)

@@ -18,11 +18,16 @@ import (
 )
 
 func TestWrite(t *testing.T) {
-	app := migrationstest.Connect(t, migrationstest.New(t).App)
+	roles := migrationstest.New(t)
+	app, admin := migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.Staff)
 	user, staff, org := ids.New(), ids.New(), ids.New()
 	client := webapi.Client{IP: netip.MustParseAddr("192.0.2.1"), UserAgent: "a browser"}
 	write := func(e audit.Entry, end error) error {
-		return pgx.BeginFunc(t.Context(), app, func(tx pgx.Tx) error {
+		conn := admin
+		if strings.HasPrefix(string(e.Action), "api_key.") {
+			conn = app
+		}
+		return pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
 			if err := audit.Write(t.Context(), tx, e); err != nil {
 				return err
 			}
@@ -41,11 +46,11 @@ func TestWrite(t *testing.T) {
 		}
 	}
 	rolledBack := errors.New("the change failed")
-	if err := write(audit.Entry{Actor: audit.System, Action: audit.KeyCreated, TargetType: "api_key"}, rolledBack); !errors.Is(err, rolledBack) {
+	if err := write(audit.Entry{Actor: audit.User(user), Action: audit.KeyCreated, TargetType: "api_key"}, rolledBack); !errors.Is(err, rolledBack) {
 		t.Fatal(err)
 	}
 
-	rows, _ := app.Query(t.Context(), `
+	rows, _ := admin.Query(t.Context(), `
 		SELECT concat_ws(' ', seq, actor_type, actor_id, org_id, action, target_type, host(ip), user_agent, before, after)
 		  FROM audit_logs ORDER BY seq`)
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -75,7 +80,7 @@ func TestWrite(t *testing.T) {
 
 func TestAWriterDoesNotWaitForAStuckOneForever(t *testing.T) {
 	roles := migrationstest.New(t)
-	stuck, app := migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.App)
+	stuck, admin := migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.Staff)
 	entry := audit.Entry{Actor: audit.System, Action: audit.ApprovalExpired, TargetType: "approval_request"}
 	tx, err := stuck.Begin(t.Context())
 	if err != nil {
@@ -85,7 +90,7 @@ func TestAWriterDoesNotWaitForAStuckOneForever(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func() error {
-		return pgx.BeginFunc(t.Context(), app, func(tx pgx.Tx) error { return audit.Write(t.Context(), tx, entry) })
+		return pgx.BeginFunc(t.Context(), admin, func(tx pgx.Tx) error { return audit.Write(t.Context(), tx, entry) })
 	}
 	if err := write(); !errors.Is(err, problem.Unavailable(0)) {
 		t.Errorf("while the log is locked: %v", err)

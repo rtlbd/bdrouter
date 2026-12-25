@@ -80,9 +80,10 @@ func (c Catalog) ChatRoute(ctx context.Context, slug string) (ChatRoute, error) 
 }
 
 // DisableRoute takes a route out of service. Its model is unavailable until staff enable
-// the route again.
+// the route again. A function of the database does it: the catalog is not for the role of the edge,
+// which can disable a route in this way and do nothing else to it.
 func (c Catalog) DisableRoute(ctx context.Context, routeID uuid.UUID) error {
-	_, err := c.Pool.Exec(ctx, "UPDATE model_routes SET status = 'disabled', updated_at = now() WHERE id = $1", routeID)
+	_, err := c.Pool.Exec(ctx, "SELECT disable_model_route($1)", routeID)
 	if err != nil {
 		return fmt.Errorf("disable the route: %w", err)
 	}

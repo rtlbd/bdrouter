@@ -179,18 +179,14 @@ func (s *Service) write(ctx context.Context, tx pgx.Tx, c webapi.Client, id uuid
 	})
 }
 
-// retention is how long an ended session is kept: a working default (OD-14).
-const retention = 30 * 24 * time.Hour
-
-// DeleteExpired removes sessions that are past their retention, at most batch. The recovery codes
-// go when the user makes new ones or loses the factor.
-func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, batch int) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		DELETE FROM staff_sessions WHERE id IN (
-			SELECT id FROM staff_sessions WHERE least(revoked_at, expires_at) < now() - $1::interval
-			 LIMIT $2 FOR UPDATE SKIP LOCKED)`, retention, batch)
-	if err != nil {
+// DeleteExpired removes the sessions of staff that ended more than 30 days ago (a working default,
+// OD-14). It calls a function of the database, because the worker has no right on the tables of staff;
+// the function has the period and a batch of its own, 1000 rows. The recovery codes go when the user
+// makes new ones or loses the factor.
+func DeleteExpired(ctx context.Context, pool *pgxpool.Pool, _ int) (int64, error) {
+	var deleted int64
+	if err := pool.QueryRow(ctx, "SELECT delete_expired_staff_sessions()").Scan(&deleted); err != nil {
 		return 0, fmt.Errorf("delete old staff sessions: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }

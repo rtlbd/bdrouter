@@ -130,7 +130,8 @@ func (e *keysEnv) user() keysUser {
 	u.remote = fmt.Sprintf("[2001:db8:%x:%x::1]:1", u.id[14:15], u.id[15:]) // the throttle counts by network
 	err := pgx.BeginFunc(e.Context(), e.pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		batch.Queue("INSERT INTO users (id, email, password_hash, email_verified_at) VALUES ($1, $2, $3, now())", u.id, u.email, e.hash)
+		batch.Queue("INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3)", u.id, u.email, e.hash)
+		batch.Queue("UPDATE users SET email_verified_at = now() WHERE id = $1", u.id)
 		batch.Queue("INSERT INTO organizations (id, name, slug) VALUES ($1, 'o', $2)", u.orgID, "p-"+u.orgID.String())
 		batch.Queue("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner')", u.orgID, u.id)
 		if err := tx.SendBatch(e.Context(), batch).Close(); err != nil {

@@ -144,18 +144,19 @@ const rotationBatch = 200
 // RotateTOTPKeys seals every stored TOTP secret of staff and customers again that is not under the
 // current key, and returns how many. It can be repeated after an interruption. Processes that still
 // have the old key as the current one can store more of them, so run it after their restart. A
-// secret that does not open is left alone and reported at the end.
-func (o *Operator) RotateTOTPKeys(ctx context.Context, staffKeys, customerKeys config.Keys) (staff, customers int, _ error) {
-	staff, staffErr := o.rotate(ctx, staffKeys, "staff",
+// secret that does not open is left alone and reported at the end. The secrets of customers are not
+// for the role of staff, so their half has a pool with the role of the Management API.
+func (o *Operator) RotateTOTPKeys(ctx context.Context, customerPool *pgxpool.Pool, staffKeys, customerKeys config.Keys) (staff, customers int, _ error) {
+	staff, staffErr := rotate(ctx, o.pool, staffKeys, "staff",
 		"SELECT id, totp_secret_encrypted FROM staff_users WHERE id > $1 AND totp_secret_encrypted IS NOT NULL ORDER BY id LIMIT $2 FOR UPDATE",
 		"UPDATE staff_users SET totp_secret_encrypted = $2 WHERE id = $1")
-	customers, customersErr := o.rotate(ctx, customerKeys, "customers",
+	customers, customersErr := rotate(ctx, customerPool, customerKeys, "customers",
 		"SELECT user_id, secret_encrypted FROM user_mfa_factors WHERE type = 'totp' AND user_id > $1 ORDER BY user_id LIMIT $2 FOR UPDATE",
 		"UPDATE user_mfa_factors SET secret_encrypted = $2 WHERE user_id = $1 AND type = 'totp'")
 	return staff, customers, errors.Join(staffErr, customersErr)
 }
 
-func (o *Operator) rotate(ctx context.Context, keys config.Keys, surface, read, update string) (sealed int, _ error) {
+func rotate(ctx context.Context, pool *pgxpool.Pool, keys config.Keys, surface, read, update string) (sealed int, _ error) {
 	sealer := crypto.NewSealer(keys, crypto.ForTOTPSecrets)
 	type row struct {
 		Owner  uuid.UUID
@@ -165,7 +166,7 @@ func (o *Operator) rotate(ctx context.Context, keys config.Keys, surface, read, 
 	after := uuid.Nil
 	for {
 		done, last := 0, false
-		err := pgx.BeginFunc(ctx, o.pool, func(tx pgx.Tx) error {
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			rows, _ := tx.Query(ctx, read, after, rotationBatch)
 			batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
 			if err != nil {

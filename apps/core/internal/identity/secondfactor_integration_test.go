@@ -324,12 +324,11 @@ func TestTheSecondFactorIsThrottled(t *testing.T) {
 	u := e.user(true)
 	phone := e.factor(u.ID)
 	_, pending := e.login(u)
-	for range 5 {
-		if _, _, err := e.CompleteLogin(ctx, client(), pending, SecondFactor{Code: phone.wrong()}); !errors.Is(err, problem.InvalidCredentials) {
-			t.Fatal(err)
-		}
-	}
 	_, another := e.login(u) // a new login does not begin the count anew
+	guess(t, problem.InvalidCredentials, func() error {
+		_, _, err := e.CompleteLogin(ctx, client(), pending, SecondFactor{Code: phone.wrong()})
+		return err
+	})
 	if _, _, err := e.CompleteLogin(ctx, client(), another, SecondFactor{Code: phone.code()}); !errors.Is(err, problem.Throttled(0)) {
 		t.Errorf("the sixth: %v", err)
 	}

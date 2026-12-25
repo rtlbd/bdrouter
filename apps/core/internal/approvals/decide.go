@@ -220,40 +220,13 @@ func settle(ctx context.Context, tx pgx.Tx, a Approval, status string, by *uuid.
 	return decided, nil
 }
 
-// ExpireDue ends pending requests that are older than their lifetime, at most batch, each with its
-// audit row, and returns their number.
-func ExpireDue(ctx context.Context, pool *pgxpool.Pool, batch int) (int64, error) {
-	policy, err := settings.ReadPolicy(ctx, pool)
-	if err != nil {
-		return 0, err
-	}
-	rows, _ := pool.Query(ctx, `
-		SELECT id FROM approval_requests WHERE status = 'pending' AND created_at <= now() - $1::interval
-		 ORDER BY created_at LIMIT $2`, policy.ApprovalLifetime, batch)
-	due, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil {
-		return 0, fmt.Errorf("find the approval requests that are due: %w", err)
-	}
+// ExpireDue ends pending requests that are older than their lifetime, each with its audit row, and
+// returns their number. It calls a function of the database, which has a batch of its own, 1000 rows:
+// the worker may not change a request in any other way.
+func ExpireDue(ctx context.Context, pool *pgxpool.Pool, _ int) (int64, error) {
 	var expired int64
-	var failed []error
-	for _, id := range due {
-		if ctx.Err() != nil {
-			break // the next round goes on
-		}
-		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			a, err := settle(ctx, tx, Approval{ID: id}, "expired", nil, false)
-			if err != nil {
-				return err
-			}
-			return write(ctx, tx, audit.System, webapi.Client{}, a, orgOf(a), audit.ApprovalExpired, nil, map[string]any{"kind": a.Kind})
-		})
-		switch {
-		case err == nil:
-			expired++
-		case errors.Is(err, problem.ApprovalNotPending): // somebody decided it first
-		default:
-			failed = append(failed, fmt.Errorf("expire approval request %s: %w", id, err))
-		}
+	if err := pool.QueryRow(ctx, "SELECT expire_approval_requests()").Scan(&expired); err != nil {
+		return 0, fmt.Errorf("expire the approval requests that are due: %w", err)
 	}
-	return expired, errors.Join(failed...)
+	return expired, nil
 }

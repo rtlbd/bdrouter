@@ -30,7 +30,20 @@ make dev-up           # creates .env from .env.example, builds, starts, waits un
 make seed             # creates a development organization and prints its API key once
 ```
 
-A `.env` from Phase 1 or 2 lacks new variables. Copy them from `.env.example`, or delete the file if you changed nothing in it.
+### Update an existing environment
+
+`make dev-up` does not change a `.env` that exists. After you pull a newer version, compare the two files:
+
+```sh
+diff .env.example .env
+```
+
+Copy the lines that are new in `.env.example` to `.env`, or delete `.env` if you changed nothing in it. Then run
+`make dev-up` again. It keeps the data and also works while the environment is running. Compose names a required variable
+that is missing. The latest new ones are `BDROUTER_STAFF_PASSWORD` and `STAFF_DATABASE_URL`, for the database role of the
+staff processes.
+
+### Use it
 
 No account and no credential is needed. Every secret in `.env.example` is a placeholder marked
 `dev-only-`. All ports are published on `127.0.0.1` only:

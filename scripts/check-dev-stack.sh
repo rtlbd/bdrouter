@@ -85,6 +85,7 @@ sql() {
   case $role in
     bdrouter_owner) password=$BDROUTER_OWNER_PASSWORD ;;
     bdrouter_app) password=$BDROUTER_APP_PASSWORD ;;
+    bdrouter_staff) password=$BDROUTER_STAFF_PASSWORD ;;
     bdrouter_ro) password=$BDROUTER_RO_PASSWORD ;;
     bifrost) password=$BIFROST_DB_PASSWORD ;;
   esac
@@ -112,6 +113,17 @@ check_images() {
     "$(grep -v "^$project-" <<<"$images" | grep -v '@sha256:[0-9a-f]\{64\}$' || true)" ''
   check 'the gateway image is the one of deploy/bifrost/VERSION' \
     grep -qxF "$BIFROST_IMAGE_REPOSITORY:$BIFROST_VERSION@$BIFROST_IMAGE_DIGEST" <<<"$images"
+}
+
+# An .env file from before a change of .env.example. An empty value counts as a missing one, and the
+# environment wins over the file.
+check_old_settings() {
+  section 'An older .env file'
+  local name
+  for name in BDROUTER_STAFF_PASSWORD STAFF_DATABASE_URL; do
+    refused "without $name Compose says what to do" "$name is missing a value: .*copy its line from .env.example" \
+      env "$name=" docker compose --env-file .env.example config --quiet
+  done
 }
 
 check_health() {
@@ -227,22 +239,27 @@ check_roles() {
   local role database
   equal 'no role has an attribute or a membership that widens its rights' "$(admin_sql postgres "
     SELECT rolname FROM pg_roles
-    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_ro', 'bifrost')
+    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro', 'bifrost')
       AND NOT (rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
                AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid))")" ''
+  # With a mount of the one file, or without a reload, an update of a stack that runs would leave the
+  # old rules in force, and a role that is new could not connect.
+  check 'PostgreSQL sees a new version of pg_hba.conf' in_service postgres mountpoint -q /etc/postgresql
+  equal 'and postgres-init makes it read the file' \
+    "$(admin_sql postgres 'SELECT pg_conf_load_time() > pg_postmaster_start_time()')" t
   # The privileges are checked apart from the connections, which pg_hba.conf refuses as well.
   equal 'CONNECT is granted to the roles of each database only' "$(admin_sql postgres "
     SELECT string_agg(datname || '/' || rolname, ' ' ORDER BY datname, rolname)
     FROM pg_roles, pg_database
-    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_ro', 'bifrost')
+    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro', 'bifrost')
       AND datallowconn AND has_database_privilege(rolname, datname, 'CONNECT')")" \
-    'bdrouter/bdrouter_app bdrouter/bdrouter_owner bdrouter/bdrouter_ro bifrost/bifrost'
+    'bdrouter/bdrouter_app bdrouter/bdrouter_owner bdrouter/bdrouter_ro bdrouter/bdrouter_staff bifrost/bifrost'
 
-  for role in bdrouter_owner bdrouter_app bdrouter_ro; do
+  for role in bdrouter_owner bdrouter_app bdrouter_staff bdrouter_ro; do
     check "$role connects to bdrouter" sql "$role" bdrouter 'SELECT 1'
   done
   check 'bifrost connects to bifrost' sql bifrost bifrost 'SELECT 1'
-  for role in bdrouter_owner bdrouter_app bdrouter_ro; do
+  for role in bdrouter_owner bdrouter_app bdrouter_staff bdrouter_ro; do
     refused "$role cannot connect to bifrost" 'no pg_hba.conf entry' sql "$role" bifrost 'SELECT 1'
   done
   for database in bdrouter postgres template1; do
@@ -255,11 +272,13 @@ check_roles() {
      CREATE FUNCTION check_probe_function() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$'
   check 'bdrouter_owner can create the extensions of the schema' sql bdrouter_owner bdrouter \
     'BEGIN; CREATE EXTENSION IF NOT EXISTS citext; CREATE EXTENSION IF NOT EXISTS btree_gist; ROLLBACK'
-  check 'bdrouter_app reads and inserts by default' sql bdrouter_app bdrouter \
-    "INSERT INTO check_probe (note) VALUES ('x'); SELECT note FROM check_probe"
   check 'bdrouter_ro reads by default' sql bdrouter_ro bdrouter 'SELECT note FROM check_probe'
 
+  # A migration grants each of the two roles of the running processes what it needs.
   local -a denied=(
+    'SELECT note FROM check_probe'
+    "INSERT INTO check_probe (note) VALUES ('x')"
+    "SELECT nextval('check_probe_id_seq')"
     "UPDATE check_probe SET note = 'y'"
     'DELETE FROM check_probe'
     'TRUNCATE check_probe'
@@ -273,12 +292,16 @@ check_roles() {
     'ALTER TABLE check_probe DISABLE TRIGGER ALL'
     'DROP TABLE check_probe'
     'SELECT check_probe_function()'
+    'SET ROLE bdrouter_owner'
   )
   local statement
-  for statement in "${denied[@]}"; do
-    refused "bdrouter_app cannot: $statement" 'permission denied|must be owner' \
-      sql bdrouter_app bdrouter "$statement"
+  for role in bdrouter_app bdrouter_staff; do
+    for statement in "${denied[@]}"; do
+      refused "$role cannot: $statement" 'permission denied|must be owner' sql "$role" bdrouter "$statement"
+    done
   done
+  refused 'bdrouter_app cannot become bdrouter_staff' 'permission denied' sql bdrouter_app bdrouter 'SET ROLE bdrouter_staff'
+  refused 'bdrouter_staff cannot become bdrouter_app' 'permission denied' sql bdrouter_staff bdrouter 'SET ROLE bdrouter_app'
   refused 'bdrouter_ro cannot write' 'permission denied' \
     sql bdrouter_ro bdrouter "INSERT INTO check_probe (note) VALUES ('x')"
   check 'bdrouter_owner removes the probe' sql bdrouter_owner bdrouter \
@@ -289,14 +312,15 @@ check_migrated_schema() {
   section 'Privileges on the migrated tables'
   # The service has run already when core was started; a second run must change nothing.
   check 'bdrouter migrate succeeds as bdrouter_owner' compose run --rm migrate
-  equal 'bdrouter_app owns nothing' "$(admin_sql bdrouter "
+  equal 'the roles of the running processes own nothing' "$(admin_sql bdrouter "
     SELECT count(*) FROM pg_shdepend d JOIN pg_roles r ON r.oid = d.refobjid
-    WHERE r.rolname IN ('bdrouter_app', 'bdrouter_ro') AND d.deptype = 'o'")" 0
+    WHERE r.rolname IN ('bdrouter_app', 'bdrouter_staff', 'bdrouter_ro') AND d.deptype = 'o'")" 0
   equal 'the ledger is append-only for bdrouter_app' "$(admin_sql bdrouter "
     SELECT string_agg(t || ':' || p, ' ' ORDER BY t, p)
     FROM unnest(ARRAY['ledger_entries', 'ledger_transactions']) AS t,
          unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']) AS p
-    WHERE has_table_privilege('bdrouter_app', t, p)")" \
+    WHERE CASE WHEN p IN ('SELECT', 'INSERT', 'UPDATE') THEN has_any_column_privilege('bdrouter_app', t, p)
+               ELSE has_table_privilege('bdrouter_app', t, p) END")" \
     'ledger_entries:INSERT ledger_entries:SELECT ledger_transactions:INSERT ledger_transactions:SELECT'
   equal 'bdrouter_ro sees no secret-bearing column' "$(admin_sql bdrouter "
     SELECT string_agg(table_name || '.' || column_name, ' ') FROM information_schema.columns
@@ -304,8 +328,24 @@ check_migrated_schema() {
       AND column_name IN ('password_hash', 'secret_hash', 'token_hash', 'code_hash',
                           'secret_encrypted', 'totp_secret_encrypted')
       AND has_column_privilege('bdrouter_ro', format('%I.%I', table_schema, table_name), column_name, 'SELECT')")" ''
-  equal 'bdrouter_app has no access to the migration history' \
-    "$(admin_sql bdrouter "SELECT has_schema_privilege('bdrouter_app', 'migration', 'USAGE')")" f
+  equal 'the roles of the running processes have no access to the migration history' \
+    "$(admin_sql bdrouter "SELECT has_schema_privilege('bdrouter_app', 'migration', 'USAGE') OR has_schema_privilege('bdrouter_staff', 'migration', 'USAGE')")" f
+
+  # TestPrivileges in apps/core/migrations has the whole list. These show, with the passwords of the
+  # stack, that the two roles are apart.
+  local statement
+  check 'control: bdrouter_staff reads the staff' sql bdrouter_staff bdrouter 'SELECT password_hash FROM staff_users'
+  check 'control: bdrouter_app reads the customers' sql bdrouter_app bdrouter 'SELECT password_hash FROM users'
+  for statement in 'SELECT password_hash FROM staff_users' "UPDATE staff_users SET password_hash = 'x'" \
+    'SELECT token_hash FROM staff_sessions' "UPDATE approval_requests SET status = 'approved'" \
+    'UPDATE org_limits SET rpm_limit = 1' 'UPDATE model_price_versions SET effective_to = now()' \
+    "INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type) VALUES (gen_random_uuid(), 'staff', gen_random_uuid(), 'a', 'b')"; do
+    refused "bdrouter_app cannot: $statement" 'permission denied|may not write' sql bdrouter_app bdrouter "$statement"
+  done
+  for statement in 'SELECT password_hash FROM users' 'SELECT secret_hash FROM api_keys' 'UPDATE wallets SET balance_micros = 1' \
+    "INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type) VALUES (gen_random_uuid(), 'user', gen_random_uuid(), 'a', 'b')"; do
+    refused "bdrouter_staff cannot: $statement" 'permission denied|may not write' sql bdrouter_staff bdrouter "$statement"
+  done
 }
 
 # valkey USER PASSWORD COMMAND...: the client of the container as this user. -e makes a refusal fail.
@@ -354,7 +394,8 @@ expected_holders() {
   case $1 in
     POSTGRES_PASSWORD) echo 'postgres postgres-init' ;;
     BDROUTER_OWNER_PASSWORD) echo 'migrate postgres-init' ;;
-    BDROUTER_APP_PASSWORD) echo 'core core-admin core-api core-edge core-worker postgres-init' ;;
+    BDROUTER_APP_PASSWORD) echo 'core core-api core-edge core-worker postgres-init' ;;
+    BDROUTER_STAFF_PASSWORD) echo 'core core-admin postgres-init' ;;
     BDROUTER_RO_PASSWORD) echo 'postgres-init' ;;
     BIFROST_DB_PASSWORD) echo 'bifrost postgres-init' ;;
     VALKEY_SERVE_PASSWORD) echo 'core valkey' ;;
@@ -383,6 +424,13 @@ check_parts() {
     refused "$part does not start with the secrets of the others" "must not be given to \"bdrouter $part\"" \
       compose --progress quiet run --rm --no-deps core "$part"
   done
+  # A credential of the wrong role under the right name, as after a mistake in a file of settings.
+  refused 'admin does not start with the role of customers' 'must have the credential of the role bdrouter_staff' \
+    compose --progress quiet run --rm --no-deps -e STAFF_DATABASE_URL="$DATABASE_URL" core-admin
+  refused 'edge does not start with the role of staff' 'must have the credential of the role bdrouter_app' \
+    compose --progress quiet run --rm --no-deps -e DATABASE_URL="$STAFF_DATABASE_URL" core-edge
+  refused 'an operator command does not start with the role of customers' 'must have the credential of the role bdrouter_staff' \
+    compose --progress quiet run --rm --no-deps -e STAFF_DATABASE_URL="$DATABASE_URL" staff create -email a@example.invalid -role owner
   check 'each starts with its own' compose --profile split up --detach --no-deps --wait --wait-timeout 90 "${parts[@]}"
   check_membership "${parts[@]}"
   for part in "${parts[@]}"; do
@@ -578,7 +626,10 @@ check_restart() {
   fi
   check 'write a marker' sql bdrouter_owner bdrouter 'CREATE TABLE check_marker (id int)'
   check 'down' compose down
-  check 'up' start
+  # As after an edit of .env: postgres-init gives the role the new password, and core has it as well.
+  export BDROUTER_STAFF_PASSWORD='dev-only-changed-staff'
+  check 'up, with a new password for bdrouter_staff' start
+  check 'the new password works' sql bdrouter_staff bdrouter 'SELECT 1'
   equal 'PostgreSQL kept its cluster' "$(admin_sql postgres "$identifier")" "$before"
   check 'the marker is still there' sql bdrouter_owner bdrouter 'TABLE check_marker'
   if [[ -n "$heads" ]]; then
@@ -600,6 +651,7 @@ check_reset() {
 }
 
 check_images
+check_old_settings
 section 'First start on empty volumes'
 check 'up' start
 ((failures == 0)) || exit 1

@@ -41,9 +41,9 @@ func Migrate(t *testing.T, roles dbtest.Roles) int {
 }
 
 // Connect opens a connection that is closed when the test ends.
-func Connect(t *testing.T, url config.Secret) *pgx.Conn {
+func Connect(t *testing.T, db config.Database) *pgx.Conn {
 	t.Helper()
-	conn, err := database.Connect(t.Context(), url)
+	conn, err := database.Connect(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}

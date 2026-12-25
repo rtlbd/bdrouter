@@ -6,6 +6,7 @@
 | Phase | 3 (identity and access) |
 | Date | 2026-12-24 |
 | Code | Commit `2d7b302`, on top of `e376b92` |
+| Later change | 2026-12-25: P3-16 is done. Staff processes have a database role of their own, see [section 5.2 of the roadmap](./DEVELOPMENT_ROADMAP.md#52-phase-3-identity-and-access) |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) · [PHASE2_REPORT](./PHASE2_REPORT.md) |
 
 ## Summary

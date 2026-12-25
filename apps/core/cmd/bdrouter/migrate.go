@@ -22,7 +22,7 @@ func runMigrations(ctx context.Context, env environment) error {
 	if err != nil {
 		return err
 	}
-	conn, err := database.Connect(ctx, cfg.DatabaseURL)
+	conn, err := database.Connect(ctx, cfg.Database)
 	if err != nil {
 		return err
 	}

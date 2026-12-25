@@ -4,6 +4,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,20 +20,25 @@ const connectTimeout = 5 * time.Second
 var errInvalidURL = errors.New("the database URL is not valid")
 
 // OpenPool returns a connection pool. It does not wait for the server: a process
-// starts while PostgreSQL is down and reports itself as not ready.
-func OpenPool(ctx context.Context, url config.Secret) (*pgxpool.Pool, error) {
-	c, err := pgxpool.ParseConfig(url.Reveal())
+// starts while PostgreSQL is down and reports itself as not ready. No connection has another
+// role than that of db: with a wrong credential every use of the pool fails, readiness included.
+func OpenPool(ctx context.Context, db config.Database) (*pgxpool.Pool, error) {
+	c, err := pgxpool.ParseConfig(db.Reveal())
 	if err != nil {
 		return nil, errInvalidURL
 	}
 	prepare(c.ConnConfig)
-	c.AfterConnect = func(_ context.Context, conn *pgx.Conn) error { inUTC(conn); return nil }
+	c.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		inUTC(conn)
+		return checkRole(ctx, conn, db.Role)
+	}
 	return pgxpool.NewWithConfig(ctx, c)
 }
 
-// Connect opens a single connection and fails when the server cannot be reached.
-func Connect(ctx context.Context, url config.Secret) (*pgx.Conn, error) {
-	c, err := pgx.ParseConfig(url.Reveal())
+// Connect opens a single connection and fails when the server cannot be reached, or when the
+// credential has another role than that of db.
+func Connect(ctx context.Context, db config.Database) (*pgx.Conn, error) {
+	c, err := pgx.ParseConfig(db.Reveal())
 	if err != nil {
 		return nil, errInvalidURL
 	}
@@ -42,7 +48,24 @@ func Connect(ctx context.Context, url config.Secret) (*pgx.Conn, error) {
 		return nil, err
 	}
 	inUTC(conn)
+	if err := checkRole(ctx, conn, db.Role); err != nil {
+		_ = conn.Close(ctx)
+		return nil, err
+	}
 	return conn, nil
+}
+
+// checkRole asks the server, because an address can name a role in more than one way.
+func checkRole(ctx context.Context, conn *pgx.Conn, want string) error {
+	// Below pgx, whose tracer counts the statements of a request and not this one.
+	results, err := conn.PgConn().Exec(ctx, "SELECT current_user").ReadAll()
+	if err != nil {
+		return fmt.Errorf("ask for the role of the database credential: %w", err)
+	}
+	if got := string(results[0].Rows[0][0]); got != want {
+		return fmt.Errorf("the database credential has the role %q, but this process works with the role %q only", got, want)
+	}
+	return nil
 }
 
 // inUTC makes every time that is read one of UTC, as the APIs show it. Without it a time has the

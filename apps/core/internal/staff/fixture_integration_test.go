@@ -16,12 +16,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/problem"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
 	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
@@ -53,7 +55,8 @@ type fixture struct {
 	*Service
 	operator *Operator
 	registry *prometheus.Registry
-	owner    *pgx.Conn // moves the time and sees everything
+	owner    *pgx.Conn     // moves the time and sees everything
+	other    *pgxpool.Pool // with the role of the other processes
 	logs     *syncBuffer
 	client   webapi.Client
 }
@@ -61,12 +64,17 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
+	pool, err := database.OpenPool(t.Context(), roles.Staff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), logs: &syncBuffer{},
+	other, err := database.OpenPool(t.Context(), roles.App)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.Close)
+	f := &fixture{T: t, other: other, owner: migrationstest.Connect(t, roles.Owner), logs: &syncBuffer{},
 		client: webapi.Client{IP: netip.MustParseAddr("192.0.2.7"), UserAgent: "test"}}
 	log := slog.New(slog.NewTextHandler(f.logs, nil))
 	registry := prometheus.NewRegistry()
@@ -278,4 +286,26 @@ func (f *fixture) mustNotLeak(secrets ...string) {
 			f.Errorf("%q was stored or logged", secret)
 		}
 	}
+}
+
+// guess makes wrong attempts until the next one has to wait for longer than a second, and returns how many
+// were compared. The first wait is one second, which a slow machine outlasts before the test has looked.
+func guess(t *testing.T, wrong error, try func() error) (compared int) {
+	t.Helper()
+	for compared < 9 {
+		err := try()
+		refusal := (*problem.Error)(nil)
+		switch {
+		case errors.Is(err, wrong):
+			compared++
+		case !errors.Is(err, problem.Throttled(0)) || !errors.As(err, &refusal) || compared < 5:
+			t.Fatalf("after %d wrong attempts: %v", compared, err)
+		case refusal.RetryAfter > 1500*time.Millisecond:
+			return compared
+		default:
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	t.Fatalf("%d wrong attempts without a longer wait", compared)
+	return compared
 }

@@ -18,9 +18,9 @@ func TestStaffCommandLine(t *testing.T) {
 		{"staff reset-password", "-email is required"},
 		{"staff reset-totp -role owner", "flag provided but not defined"},
 		{"staff rotate-totp-keys now", "takes no arguments"},
-		{"staff create -email a@example.invalid -role owner", "DATABASE_URL is required"},
-		{"staff reset-password -email a@example.invalid", "DATABASE_URL is required"},
-		{"staff reset-totp -email a@example.invalid", "DATABASE_URL is required"},
+		{"staff create -email a@example.invalid -role owner", "STAFF_DATABASE_URL is required"},
+		{"staff reset-password -email a@example.invalid", "STAFF_DATABASE_URL is required"},
+		{"staff reset-totp -email a@example.invalid", "STAFF_DATABASE_URL is required"},
 		{"staff rotate-totp-keys", "STAFF_TOTP_KEY is required"},
 	} {
 		code, stdout, stderr := command(t.Context(), nil, strings.Fields(c.args)...)

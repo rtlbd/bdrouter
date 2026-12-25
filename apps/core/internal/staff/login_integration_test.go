@@ -50,25 +50,18 @@ func TestLoginIsThrottledForUnknownAddressesToo(t *testing.T) {
 	f := setup(t)
 	p := f.person(Support, true)
 	for _, email := range []string{p.email, "dev-only-nobody@example.invalid"} {
-		var got []string
-		for i := range 8 {
-			// The spelling of the address makes no difference.
-			if i%2 == 1 {
-				email = strings.ToUpper(email)
-			}
-			_, _, err := f.Login(t.Context(), f.client, Credentials{Email: " " + email, Password: "dev-only-wrong-password"})
-			got = append(got, fmt.Sprint(err))
+		spelling, other := email, strings.ToUpper(email) // the spelling of the address makes no difference
+		guess(t, problem.InvalidCredentials, func() error {
+			spelling, other = other, spelling
+			_, _, err := f.Login(t.Context(), f.client, Credentials{Email: " " + spelling, Password: "dev-only-wrong-password"})
+			return err
+		})
+		// The right password does not help while the wait lasts, and tells nothing.
+		_, _, err := f.Login(t.Context(), f.client, Credentials{Email: email, Password: password})
+		refusal := (*problem.Error)(nil)
+		if !errors.As(err, &refusal) || refusal.Code != "rate_limited" || refusal.RetryAfter < time.Second {
+			t.Errorf("got %v", err)
 		}
-		want := "invalid_credentials invalid_credentials invalid_credentials invalid_credentials invalid_credentials"
-		if text := strings.Join(got, " "); !strings.HasPrefix(text, want) || !strings.Contains(text, "rate_limited") {
-			t.Errorf("got %s", text)
-		}
-	}
-	// The right password does not help while the wait lasts, and tells nothing.
-	_, _, err := f.Login(t.Context(), f.client, Credentials{Email: p.email, Password: password})
-	refusal := (*problem.Error)(nil)
-	if !errors.As(err, &refusal) || refusal.Code != "rate_limited" || refusal.RetryAfter < time.Second {
-		t.Errorf("got %v", err)
 	}
 }
 
@@ -381,15 +374,12 @@ func TestTheSecondFactorIsThrottled(t *testing.T) {
 	f := setup(t)
 	p := f.person(Owner, true)
 	_, session := f.pending(p)
-	var last error
-	for range 7 {
-		_, _, last = f.CompleteLogin(t.Context(), f.client, session, SecondFactor{Code: wrongCode(p)})
-	}
-	if refusal := (*problem.Error)(nil); !errors.As(last, &refusal) || refusal.Code != "rate_limited" {
-		t.Errorf("got %v", last)
-	}
-	if n := f.one("SELECT failed_codes FROM staff_users"); n != "5" && n != "6" {
-		t.Errorf("%s codes were compared", n)
+	compared := guess(t, problem.InvalidCredentials, func() error {
+		_, _, err := f.CompleteLogin(t.Context(), f.client, session, SecondFactor{Code: wrongCode(p)})
+		return err
+	})
+	if n := f.one("SELECT failed_codes FROM staff_users"); n != fmt.Sprint(compared) {
+		t.Errorf("%s codes were counted, %d compared", n, compared)
 	}
 }
 
@@ -585,8 +575,9 @@ func TestDeleteExpired(t *testing.T) {
 		(gen_random_uuid(), $1, 'd', now() + interval '1 hour', now() - interval '31 days'),
 		(gen_random_uuid(), $1, 'e', now() + interval '1 hour', now()),
 		(gen_random_uuid(), $1, 'f', now() + interval '1 hour', NULL)`, p.id)
-	for _, want := range []int64{2, 1, 0} {
-		n, err := DeleteExpired(t.Context(), f.Pool, 2)
+	f.exec("INSERT INTO staff_sessions (id, staff_user_id, token_hash, expires_at) SELECT gen_random_uuid(), $1, ('old' || n)::bytea, now() - interval '40 days' FROM generate_series(1, 1000) n", p.id)
+	for _, want := range []int64{1000, 3, 0} { // the batch of the function
+		n, err := DeleteExpired(t.Context(), f.other, 1)
 		f.must(err)
 		f.want(n, want, "deleted")
 	}

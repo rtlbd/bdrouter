@@ -32,8 +32,8 @@ type base struct {
 	jobGrace time.Duration
 }
 
-func newBase(ctx context.Context, env environment, level slog.Level, databaseURL config.Secret) (base, error) {
-	pool, err := database.OpenPool(ctx, databaseURL)
+func newBase(ctx context.Context, env environment, level slog.Level, db config.Database) (base, error) {
+	pool, err := database.OpenPool(ctx, db)
 	if err != nil {
 		return base{}, err
 	}

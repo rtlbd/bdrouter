@@ -782,3 +782,48 @@ test('a condition that was lost before the start is shown after the refusal', as
   expect(page()).toContain('Open: a check passed within the last hour');
   expect(button('Start the route').disabled).toBe(true);
 });
+
+test('a model can be taken back to private while the reading after the change is slow', async () => {
+  let now = model({ visibility: 'private' });
+  signedIn();
+  serve({
+    [`GET ${modelPath}`]: () => ok(now),
+    [`PATCH ${modelPath}`]: ({ body }) => {
+      now = { ...now, ...(body as object) };
+      return ok(now);
+    },
+  });
+  await open(`#/models/${id('13')}`);
+  const slow = later();
+  serve({ [`GET ${modelPath}`]: () => slow.reply });
+  await enter({ Visibility: 'public' });
+  await submit('Save the changes');
+  expect(page()).toContain('The model is changed.');
+  await enter({ Visibility: 'private' });
+  await submit('Save the changes');
+  expect(callsOf(`PATCH ${modelPath}`).map((call) => call.body)).toEqual([{ visibility: 'public' }, { visibility: 'private' }]);
+  expect(page()).not.toContain('There is nothing to change.');
+});
+
+test('the question about disabling does not come back when somebody else disabled the provider', async () => {
+  let now = provider();
+  signedIn();
+  serve({
+    [`GET ${providerPath}`]: () => ok(now),
+    'GET /admin/v1/routes': () => list([modelRoute()]),
+    [`PATCH ${providerPath}`]: ({ body }) => {
+      now = { ...now, ...(body as object) };
+      return ok({ ...now, stopped_routes: [] });
+    },
+  });
+  await open(`#/providers/${id('10')}`);
+  await submit('Disable the provider');
+  expect(document.querySelector('[role=alertdialog]')).not.toBeNull();
+  now = { ...now, status: 'disabled' };
+  await enter({ Name: 'Another name' });
+  await submit('Save the name');
+  expect(page()).toContain('Status disabled');
+  await submit('Enable the provider');
+  expect(page()).toContain('Status active');
+  expect(document.querySelector('[role=alertdialog]')).toBeNull();
+});

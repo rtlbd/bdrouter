@@ -2996,8 +2996,8 @@ owner can change them. Their state was read on 2026-12-24.
 
 **Phase 1 status.** Both workflows pin every action by commit SHA, declare a read-only token, do not keep the
 checkout credential and use no secret. On 2026-12-24 the secret scan and `ci.yml` passed on GitHub
-for the first pull request. On `main`, `ci.yml` passed on 2026-12-25 for the state after Phase 3 (run 51767722659). It has
-not run for Phase 4 yet.
+for the first pull request. On `main`, `ci.yml` passed on 2026-12-25 for the state after Phase 3 (run 51767722659). The
+pull request of Phase 4 shows its result for this phase.
 
 ### 15.4 Dependencies and images
 

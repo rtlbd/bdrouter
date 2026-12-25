@@ -65,9 +65,10 @@ func (s *Service) checkRoutes(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("store the check of a route: %w", err)
 		}
 		switch {
+		case !stored: // the route has a newer result, or stopped meanwhile
 		case failure == "":
 			s.alerts.clear(routeFailed, r.id.String())
-		case stored && !disprovesCap(failure): // those are reported by store
+		case !disprovesCap(failure): // those are reported by store
 			s.raise(ctx, routeFailed, r.id.String(), "route_id", r.id.String(), "model", r.model, "failure", failure, "attempt_id", attempt.String())
 		}
 	}

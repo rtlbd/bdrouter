@@ -5,7 +5,7 @@
 | Status | For owner review. Nothing marked "working default" in this report is approved |
 | Phase | 4 (catalog and pricing) |
 | Date | 2026-12-25 |
-| Code | Commits `ebef56a`, `e9b3a22` and `6fa54bc`, on top of `72880dd`, plus the repairs of the second review, which are committed together with this report |
+| Code | Commits `ebef56a`, `e9b3a22`, `6fa54bc` and `0331945`, on top of `72880dd`, plus three small repairs of a third look, which are committed together with this report |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) · [PHASE3_REPORT](./PHASE3_REPORT.md) |
 
 ## Summary
@@ -122,35 +122,40 @@ and 9 low. All 10 were confirmed and are repaired.** The proofs failed before th
 | 9 | Old values were called "the values of now" when reading the new ones had failed | Low | The same |
 | 10 | A reading that hangs blocked the next question, for example how to end drain mode | Low | `catalog.test.ts`, `operations.test.ts` |
 
-**No third review has read these last repairs.** They have tests of their own.
+**A third look read only these last repairs.** It compared the rules about loss with an independent calculation: 750 random catalogs
+and 484 withdrawals, without a difference. It found two low defects in the console, both caused by the repairs: a page compared a change
+with old values, and the question about disabling a provider came back by itself. Both are repaired, with tests in
+`catalog.test.ts`. So is a repeated alert about a route: `TestAnOldCheckDoesNotEndTheAlertOfARoute`. **Nobody but the tests has
+checked these three.**
 
 **Found and left as it is:** when a loss is planned, a stopped route may have to wait until the plan begins, or until two people
 approve the price again. That is the safe side.
 
 ## 5. Test results
 
-The final run on the code of this report, on a developer machine.
+The final run, on commit `0331945` and on a developer machine. After it came the three small repairs named at the end of section 4;
+`make lint`, `make web-check` and the integration tests of `gatewaywatch` passed again with them, and the other commands were not repeated.
 
 | Command | Result |
 |---|---|
-| `make lint` | RESULT_PENDING |
-| `make test` | RESULT_PENDING |
-| `make arch-check` | RESULT_PENDING |
-| `make bifrost-lint` | RESULT_PENDING |
-| `make vuln-check` | RESULT_PENDING |
-| `make web-check` | RESULT_PENDING |
-| `make api-client-check` | RESULT_PENDING |
-| `make test-integration` | RESULT_PENDING |
-| `make test-contract` | RESULT_PENDING |
-| `make test-adapter` | RESULT_PENDING |
-| `make test-e2e` | RESULT_PENDING |
-| `make dev-check` | RESULT_PENDING |
+| `make lint` | Pass, 0 issues |
+| `make test` | Pass |
+| `make arch-check` | Pass |
+| `make bifrost-lint` | Pass |
+| `make vuln-check` | Pass, no known vulnerability |
+| `make web-check` | Pass |
+| `make api-client-check` | Pass |
+| `make test-integration` | Pass, all packages with tests, 563 s |
+| `make test-contract` | Succeeds, 356 s: 16 tests pass, 11 fail with a recorded consequence (section 6) |
+| `make test-adapter` | Pass, 150 s |
+| `make test-e2e` | Pass, 682 s |
+| `make dev-check` | Pass, 302 s |
 
 **Earlier runs.** All twelve commands succeeded on 2026-12-25 on the code before the first review. After each round of repairs only
 the parts that had changed were run again, until the final run above. `make test-contract` succeeds when every deviation is a
 recorded one; it does not mean that every test passes (section 6).
 
-**The pipeline has not run for Phase 4.** `ci.yml` runs on pull requests and on `main`. Its last run on `main`
+**The pipeline had not run for Phase 4 when this was written.** `ci.yml` runs on pull requests and on `main`; the pull request shows its result. Its last run on `main`
 ([51767722659](https://github.com/rtlbd/bdrouter/actions/runs/51767722659), 2026-12-25) passed, for the state before this phase. The
 secret scan runs on every push and passed for `6fa54bc`.
 
@@ -168,7 +173,7 @@ suite. The other three wait: CT-15 (load), CT-16 (customers' own keys), **CT-17 
 
 **16 pass, 11 fail with a recorded consequence.** The 11 contain 28 deviations: 4 consequences were in the design before the test, **24 are
 proposals that await your approval**. The outcome of the 25 older tests is that of Phase 2. New are CT-30, which passes, and
-CT-29, which fails. These counts are from the full run before the first review, and from CT-29 again after its repairs.
+CT-29, which fails. The final run confirms these counts.
 
 | Failing test | What the gateway does | Consequence (`tests/contract/dispositions.json`) | Question |
 |---|---|---|---|
@@ -304,7 +309,7 @@ Nothing from outside is needed to build it.
 
 The order I recommend:
 
-1. **Open a pull request and let the pipeline finish.** It has not seen this code yet.
+1. **Let the pipeline of the pull request finish.** It has not seen this code before.
 2. **Review** this report, and answer sections 7 and 8.1. OD-01 comes first: Phase 5 puts money into wallets, and their currency
    is hard to change afterwards.
 3. **Apply the answers that change code.** P2-05 and P2-06 are the oldest.

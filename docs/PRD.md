@@ -980,7 +980,7 @@ Phases 1 to 4 were built without it.
 
 Phase 1 took one entry off this list: the first application code with its configuration, `.gitignore` and README. It is not
 a usable service, also after Phase 4. The continuous-integration workflows exist too and have passed on GitHub on
-`main` for the state after Phase 3 (run 51767722659 of `ci.yml`); `ci.yml` has not run for Phase 4 yet.
+`main` for the state after Phase 3 (run 51767722659 of `ci.yml`); the pull request of Phase 4 shows its result for this phase.
 
 ### 10.2 Fixed constraints
 

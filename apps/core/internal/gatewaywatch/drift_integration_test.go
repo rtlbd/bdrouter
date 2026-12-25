@@ -155,6 +155,30 @@ func TestAnOldCheckDoesNotReplaceANewerProbe(t *testing.T) {
 	f.wantAlerts()
 }
 
+// The other way round: the old check passes and the newer probe fails. The condition still lasts, so
+// nobody is told a second time.
+func TestAnOldCheckDoesNotEndTheAlertOfARoute(t *testing.T) {
+	f := newFixture(t)
+	m := f.model("a")
+	broken := map[string]error{m.Upstream(): refused}
+	f.gateway.failures = broken
+	f.run(f.service.checkDrift)
+	f.wantAlerts("route_failed")
+
+	f.gateway.failures = nil
+	f.gateway.during = func(context.Context, aigateway.Route) {
+		f.gateway.mu.Lock()
+		f.gateway.during, f.gateway.failures = nil, broken
+		f.gateway.mu.Unlock()
+		f.request(m)
+		f.run(f.service.probe)
+	}
+	f.run(f.service.checkDrift)
+	f.expect("active failed route_refused", routeState, m.RouteID)
+	f.run(f.service.checkDrift)
+	f.wantAlerts()
+}
+
 func TestTheConfigurationOfTheGateway(t *testing.T) {
 	f := newFixture(t)
 	f.gateway.differences = []string{"allow_direct_keys", "pricing_url"}

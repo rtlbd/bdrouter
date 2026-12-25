@@ -18,7 +18,7 @@ import { api, may, send } from '../lib/session';
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
 
-const { value: model, action: loading, renew } = useItem(() => send(api.GET('/admin/v1/models/{id}', { params })));
+const { value: model, action: loading, set, renew } = useItem(() => send(api.GET('/admin/v1/models/{id}', { params })));
 const routes = computed(() => fixedList(model.value?.routes ?? []));
 const activeRoute = computed(() => model.value?.routes.find((route) => route.status === 'active'));
 
@@ -28,10 +28,16 @@ watch(model, (loaded) => {
   form.value = enteredPublic(loaded);
 });
 
-/** The answer has neither the routes nor the conditions, which the change can concern: read it all again. */
+/**
+ * The answer has neither the routes nor the conditions, which the change can concern: read it all again.
+ * Until then the page has what the answer says, or a next change would be compared with the old values.
+ */
 async function change(body: Schemas['UpdateModelRequest']) {
   outcome.value = '';
-  await send(api.PATCH('/admin/v1/models/{id}', { params, body }));
+  const changed = await send(api.PATCH('/admin/v1/models/{id}', { params, body }));
+  if (model.value) {
+    set({ ...model.value, ...changed });
+  }
   outcome.value = 'The model is changed.';
   void renew();
 }

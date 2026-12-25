@@ -62,6 +62,9 @@ const disable = useAction(async () => {
 watch(concerned, () => {
   disable.refusal = undefined; // it is about the question before
 });
+watch(() => provider.value?.status, () => {
+  concerned.value = undefined; // somebody else may have disabled the provider, and the routes are old then
+});
 function goBack() {
   concerned.value = undefined;
   void focusOn(heading);

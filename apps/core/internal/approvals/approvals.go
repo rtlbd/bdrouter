@@ -1,8 +1,9 @@
 // Package approvals makes sensitive changes wait for a second person (docs/SECURITY.md, section
 // 5.5). A request holds the exact change; approving it applies the change in the same transaction.
 //
-// Phase 3 has one kind of change, the limits of an organization. The other kinds that the table
-// knows get their Kind here together with the code that applies them.
+// The packages that own what a request changes give their kinds to New: backoffice the limits of an
+// organization, pricebook the prices and the exchange rate, control the settings. The other kinds that
+// the table knows come with the code that applies them.
 package approvals
 
 import (
@@ -27,8 +28,13 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
 )
 
-// OrgLimitChange is the kind of a change of the limits of an organization.
-const OrgLimitChange = "org_limit_change"
+// The kinds that can be requested.
+const (
+	OrgLimitChange = "org_limit_change" // the limits of an organization
+	PriceChange    = "price_change"     // of a provider or of a model
+	FXChange       = "fx_change"        // the exchange rate
+	SettingChange  = "setting_change"   // a higher limit of what one person may do alone
+)
 
 // Kind describes one kind of change.
 type Kind struct {
@@ -42,6 +48,19 @@ type Kind struct {
 	// audit row of the decision. It returns problem.ApprovalNotApplied when the change is no longer
 	// possible; the request then stays pending.
 	Apply func(ctx context.Context, tx pgx.Tx, a Approval) (before, after map[string]any, err error)
+
+	// The rest may be nil.
+
+	// Alone refuses, with problem.GuardRail, a change that its requester may not approve alone. It is
+	// asked after the rules that hold for every kind, and only then.
+	Alone func(ctx context.Context, tx pgx.Tx, a Approval) error
+
+	// Review returns what an approver has to know about a pending request, for Get. The transaction is
+	// read only and has no locks.
+	Review func(ctx context.Context, tx pgx.Tx, a Approval) (any, error)
+
+	// Applied is told of a change after its commit, with the values that Apply returned.
+	Applied func(a Approval, after map[string]any)
 }
 
 // Approval is a request as the Admin API shows it.
@@ -60,6 +79,8 @@ type Approval struct {
 	DecidedAt      *time.Time      `json:"decided_at"`
 	SingleOperator bool            `json:"single_operator"`
 	CreatedAt      time.Time       `json:"created_at"`
+
+	Review any `json:"review,omitempty" db:"-"` // only from Get, see Kind.Review
 }
 
 // SettlingPeriod is how long an account that somebody made, enabled, disabled or gave a role in the
@@ -83,7 +104,7 @@ func New(pool *pgxpool.Pool, kinds map[string]Kind) *Service {
 type Proposal struct {
 	Kind         string
 	SubjectType  string
-	SubjectID    uuid.UUID
+	SubjectID    *uuid.UUID // nil when the kind has no id
 	OrgID        *uuid.UUID // for the audit row
 	Payload      any
 	AmountMicros *int64
@@ -91,10 +112,11 @@ type Proposal struct {
 	Reason       string
 }
 
-// everybody and money are the rows of x-bdrouter-approval-visibility in api/openapi/admin.yaml.
+// everybody, money and guards are the rows of x-bdrouter-approval-visibility in api/openapi/admin.yaml.
 var (
 	everybody = []staff.Role{staff.Owner, staff.Finance, staff.Support, staff.Catalog, staff.Readonly}
 	money     = []staff.Role{staff.Owner, staff.Finance, staff.Support}
+	guards    = []staff.Role{staff.Owner, staff.Finance, staff.Readonly}
 )
 
 // visibility says which roles see the requests of a kind. A test compares it with the contract.
@@ -103,9 +125,10 @@ var visibility = map[string][]staff.Role{
 	"wallet_adjustment": money,
 	"goodwill_credit":   money,
 	"refund":            money,
-	"price_change":      everybody,
-	"fx_change":         everybody,
+	PriceChange:         everybody,
+	FXChange:            everybody,
 	OrgLimitChange:      everybody,
+	SettingChange:       guards,
 }
 
 // visible returns the kinds that a role sees.
@@ -245,8 +268,24 @@ func (s *Service) List(ctx context.Context, session staff.Session, f Filter, pag
 	return webapi.ListOf(found, page, func(a Approval) uuid.UUID { return a.ID }), nil
 }
 
-// Get returns one request; problem.NotFound when the role may not see its kind.
+// Get returns one request; problem.NotFound when the role may not see its kind. A pending one has a
+// review when its kind gives one.
 func (s *Service) Get(ctx context.Context, session staff.Session, id uuid.UUID) (Approval, error) {
+	found, err := s.find(ctx, session, id)
+	if err != nil || found.Status != "pending" || s.kinds[found.Kind].Review == nil {
+		return found, err
+	}
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+		found.Review, err = s.kinds[found.Kind].Review(ctx, tx, found)
+		return err
+	})
+	if err != nil {
+		return Approval{}, fmt.Errorf("review an approval request: %w", err)
+	}
+	return found, nil
+}
+
+func (s *Service) find(ctx context.Context, session staff.Session, id uuid.UUID) (Approval, error) {
 	rows, _ := s.pool.Query(ctx, "SELECT "+columns+" FROM approval_requests WHERE id = $1 AND kind = ANY($2)", id, visible(session.User.Role))
 	found, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[Approval])
 	if errors.Is(err, pgx.ErrNoRows) {

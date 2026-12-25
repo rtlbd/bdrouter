@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BDRouter Management API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     The API behind the customer console, under the path prefix `/api/v1`.
 
@@ -20,6 +20,8 @@ info:
       validation error.
     - Ids are UUID version 7. An id in a path that is not a UUID answers like an unknown one.
       Timestamps are RFC 3339 strings in UTC.
+    - The public catalog, under `/api/v1/catalog`, needs no session and reads no cookie. Its successful
+      answers may be cached and carry an `etag`; every other answer of this API is `no-store`.
     - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
     - Errors are problem details (RFC 9457). Clients branch on the HTTP status and on `code`.
     - A user who makes too many changes in a minute gets 429 `rate_limited`. A `DELETE` is never refused
@@ -1302,6 +1304,157 @@ paths:
           description: |
             `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
           $ref: "#/components/responses/Problem"
+  /api/v1/catalog/models:
+    get:
+      operationId: listCatalogModels
+      summary: List the models that BDRouter offers
+      description: |
+        Public: it needs no session and reads none. The active models that BDRouter serves, with their list
+        prices. A model leaves the list when it is deprecated, although requests for it still work.
+
+        Changes show after a short time, because the answer is cached.
+      x-bdrouter-session: none
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: modality
+          in: query
+          schema:
+            $ref: "#/components/schemas/Modality"
+        - name: provider
+          in: query
+          description: The slug of the provider.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: family
+          in: query
+          description: The whole name of the family.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: One page of models.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogModelList"
+        "304":
+          description: The answer that the caller has is still right.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/catalog/models/{slug}:
+    get:
+      operationId: getCatalogModel
+      summary: Read one model of the public catalog
+      description: |
+        Public, as the list. A model that is not in the list is not found here either.
+      x-bdrouter-session: none
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          description: |
+            The slug of the model, the rest of the path. Its slash can be written as it is or as `%2F`.
+          schema:
+            type: string
+            minLength: 1
+          examples:
+            slug:
+              value: example/chat
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The model.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogModel"
+        "304":
+          description: The answer that the caller has is still right.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+        "404":
+          description: "`not_found`: no such model in the public catalog."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /api/v1/catalog/providers:
+    get:
+      operationId: listCatalogProviders
+      summary: List the providers of the public catalog
+      description: |
+        Public, as the list of models. The providers that have at least one model there, ordered by slug.
+      x-bdrouter-session: none
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Every provider.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogProviderList"
+        "304":
+          description: The answer that the caller has is still right.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            etag:
+              $ref: "#/components/headers/ETag"
+            cache-control:
+              $ref: "#/components/headers/CacheControl"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -1366,6 +1519,12 @@ components:
       schema:
         type: string
         format: uuid
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: The `etag` of the answer that the caller has.
+      schema:
+        type: string
   headers:
     XRequestId:
       description: The id that BDRouter gave to the request.
@@ -1390,6 +1549,17 @@ components:
       schema:
         type: integer
         minimum: 1
+    ETag:
+      description: Names this answer. It changes when the answer does.
+      required: true
+      schema:
+        type: string
+    CacheControl:
+      description: How long the answer may be used without asking again.
+      required: true
+      schema:
+        type: string
+        examples: ["public, max-age=60"]
   schemas:
     Problem:
       type: object
@@ -1979,6 +2149,161 @@ components:
           type: [string, "null"]
           format: date-time
           description: A time in the future. `null` means that the key does not expire.
+    Modality:
+      type: string
+      enum: [chat, embedding]
+    CatalogProvider:
+      type: object
+      required: [slug, display_name]
+      properties:
+        slug:
+          type: string
+        display_name:
+          type: string
+    CatalogProviderList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogProvider"
+        next_cursor:
+          type: "null"
+          description: The list has one page.
+    CatalogCapabilities:
+      type: object
+      description: |
+        What a request can use now. A name that is absent means no; a request that uses it anyway gets
+        400 `unsupported_parameter`.
+      properties:
+        streaming:
+          type: boolean
+        sampling:
+          type: boolean
+          description: The parameters `temperature` and `top_p`.
+        tools:
+          type: boolean
+        forced_tool_choice:
+          type: boolean
+          description: A `tool_choice` that demands a call.
+        json_object:
+          type: boolean
+          description: A `response_format` of the type `json_object`.
+        json_schema:
+          type: boolean
+          description: A `response_format` of the type `json_schema`.
+        vision:
+          type: boolean
+          description: Images in the messages of the user.
+        reasoning_efforts:
+          type: array
+          description: The accepted values of `reasoning_effort`.
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max]
+        prompt_caching:
+          type: boolean
+          description: Whether the provider caches parts of prompts by itself. No parameter controls it.
+    CatalogPricing:
+      type: object
+      description: |
+        The list price in USD, as exact decimal numbers. The wallet is charged in its own currency, at the
+        price and the exchange rate in force when the request begins.
+      required:
+        - input_usd_per_mtok
+        - output_usd_per_mtok
+        - cached_read_usd_per_mtok
+        - cached_write_usd_per_mtok
+        - per_request_usd
+        - effective_from
+      properties:
+        input_usd_per_mtok:
+          type: string
+          description: For 1,000,000 input tokens.
+          examples: ["0.15"]
+        output_usd_per_mtok:
+          type: string
+          description: For 1,000,000 output tokens, reasoning included.
+          examples: ["0.60"]
+        cached_read_usd_per_mtok:
+          type: [string, "null"]
+          description: |
+            For 1,000,000 input tokens that came from the prompt cache of the provider. `null` means that
+            they cost what other input tokens cost.
+        cached_write_usd_per_mtok:
+          type: [string, "null"]
+          description: |
+            For 1,000,000 input tokens that went into the prompt cache of the provider. `null` means that
+            they cost what other input tokens cost.
+        per_request_usd:
+          type: [string, "null"]
+          description: For each request, on top of the tokens. `null` for none.
+        effective_from:
+          type: string
+          format: date-time
+          description: Since when this price applies.
+    CatalogModel:
+      type: object
+      required:
+        - slug
+        - display_name
+        - description
+        - family
+        - modality
+        - status
+        - provider
+        - capabilities
+        - context_window
+        - max_output_tokens
+        - default_output_cap
+        - pricing
+      properties:
+        slug:
+          type: string
+          description: The name of the model in a request.
+        display_name:
+          type: string
+        description:
+          type: [string, "null"]
+        family:
+          type: [string, "null"]
+        modality:
+          $ref: "#/components/schemas/Modality"
+        status:
+          type: string
+          enum: [active]
+        provider:
+          $ref: "#/components/schemas/CatalogProvider"
+        capabilities:
+          $ref: "#/components/schemas/CatalogCapabilities"
+        context_window:
+          type: [integer, "null"]
+          description: The size of the context window in tokens, or `null` when it is not known.
+        max_output_tokens:
+          type: integer
+          description: |
+            The largest output cap of a request: the smaller one of the maximum of the model and that of
+            the platform. A larger `max_completion_tokens` is lowered to it.
+        default_output_cap:
+          type: integer
+          description: The output cap of a request that sets none, never above `max_output_tokens`.
+        pricing:
+          description: |
+            `null` when no price is in force. Requests are then refused with 503 `pricing_unavailable`.
+          oneOf:
+            - $ref: "#/components/schemas/CatalogPricing"
+            - type: "null"
+    CatalogModelList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogModel"
+        next_cursor:
+          type: [string, "null"]
   responses:
     Problem:
       description: The request failed.

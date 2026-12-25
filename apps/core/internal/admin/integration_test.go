@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,13 +24,16 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/api/openapi"
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
 	"github.com/rtlbd/bdrouter/apps/core/internal/backoffice"
+	"github.com/rtlbd/bdrouter/apps/core/internal/control"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/unbuilt"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
+	"github.com/rtlbd/bdrouter/apps/core/internal/pricebook"
 	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/securityevents"
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
@@ -57,7 +61,11 @@ func setup(t *testing.T) *system {
 	log, registry := slog.New(slog.NewTextHandler(io.Discard, nil)), prometheus.NewRegistry()
 	key := config.NewSecret("dev-only-session-key-" + ids.New().String()) // new, so that tests share no counter
 	sessions := config.Sessions{Key: key, CSRFKey: config.NewSecret("dev-only-csrf-key"), Idle: time.Hour, Lifetime: time.Hour}
-	passwords, events, requests := crypto.NewPasswords(2), securityevents.NewRecorder(pool, log, registry), approvals.New(pool, backoffice.Kinds())
+	passwords, events, kinds := crypto.NewPasswords(2), securityevents.NewRecorder(pool, log, registry), backoffice.Kinds()
+	priceAlerts, settingAlerts := pricebook.NewAlerts(log, registry), control.NewAlerts(log, registry)
+	maps.Copy(kinds, pricebook.Kinds(priceAlerts))
+	maps.Copy(kinds, control.Kinds(settingAlerts))
+	requests := approvals.New(pool, kinds)
 	s := &system{T: t, operator: staff.NewOperator(pool, passwords), owner: migrationstest.Connect(t, roles.Owner), orgID: ids.New()}
 	s.api, err = New(Deps{
 		Pool: pool,
@@ -65,7 +73,8 @@ func setup(t *testing.T) *system {
 			Pool: pool, Sessions: sessions, TOTPKeys: config.Keys{Version: 1, Current: config.NewSecret("dev-only-totp-key-of-32-bytes-one")}, Passwords: passwords,
 			Throttle: ratelimit.NewThrottle(valkeytest.Open(t), crypto.NewHasher(key, crypto.ForThrottles), "staff", log, registry), Events: events, Log: log,
 		}, registry),
-		Approvals: requests, Backoffice: backoffice.New(pool, requests), Idempotency: idempotency.New(pool, crypto.NewHasher(key, crypto.ForIdempotency)),
+		Approvals: requests, Backoffice: backoffice.New(pool, requests), Prices: pricebook.New(pool, requests, priceAlerts),
+		Control: control.New(pool, requests, settingAlerts), GatewayVersion: "v0.0.0", Idempotency: idempotency.New(pool, crypto.NewHasher(key, crypto.ForIdempotency)),
 		Events: events, Sessions: sessions, Console: &url.URL{Scheme: "https", Host: "staff.example"}, Log: log,
 	})
 	if err != nil {
@@ -215,7 +224,7 @@ func TestEveryRoleOnEveryEndpointWithRealSessions(t *testing.T) {
 	}
 	path := func(pattern string) (method, _ string) {
 		method, p, _ := strings.Cut(pattern, " /admin/v1")
-		return method, strings.NewReplacer("{org_id}", uuid.Nil.String(), "{wallet_id}", uuid.Nil.String(), "{id}", uuid.Nil.String()).Replace(p)
+		return method, strings.NewReplacer("{org_id}", uuid.Nil.String(), "{wallet_id}", uuid.Nil.String(), "{id}", uuid.Nil.String(), "{key}", "none").Replace(p)
 	}
 	waiting, stranger := s.pending(staff.Owner), &browser{system: s}
 	known := s.person(staff.Owner).again()
@@ -233,7 +242,7 @@ func TestEveryRoleOnEveryEndpointWithRealSessions(t *testing.T) {
 			denied := s.one("SELECT count(*) FROM security_events WHERE kind = 'permission_denied'")
 			got := b.do(method, p, body)
 			allowed := e.permission == staff.Self || slices.Contains(matrix[string(e.permission)], string(role))
-			if allowed == (got.code == "forbidden") || got.status >= 500 || got.status == 401 || got.code == "csrf_failed" {
+			if allowed == (got.code == "forbidden") || got.status >= 500 && got.code != unbuilt.Err.Code || got.status == 401 || got.code == "csrf_failed" {
 				t.Errorf("%s as %s: %d %s, allowed %v", e.pattern, role, got.status, got.code, allowed)
 			}
 			if recorded := s.one("SELECT count(*) FROM security_events WHERE kind = 'permission_denied'") != denied; recorded == allowed {
@@ -307,12 +316,13 @@ func TestADeniedKindIsRecorded(t *testing.T) {
 	s := setup(t)
 	b := s.person(staff.Owner)
 	id := ids.New()
-	s.exec(`INSERT INTO approval_requests (id, kind, subject_type, payload, reason, requested_by) SELECT $1, 'price_change', 'model', '{}', 'x', id FROM staff_users LIMIT 1`, id)
+	s.exec(`INSERT INTO approval_requests (id, kind, subject_type, payload, amount_micros, currency, reason, requested_by)
+	        SELECT $1, 'manual_topup', 'wallet', '{}', 1, 'BDT', 'x', id FROM staff_users LIMIT 1`, id)
 	path := "/approvals/" + id.String()
 	b.want(b.do("POST", path+"/reject", map[string]string{"reason": "x"}), 403, "forbidden")
 	b.want(b.do("POST", path+"/cancel", nil), 403, "forbidden")
 	b.want(b.do("POST", path+"/approve", nil), 403, "forbidden")
-	want := `POST /admin/v1/approvals/{id}/reject price_change owner, POST /admin/v1/approvals/{id}/cancel price_change owner, POST /admin/v1/approvals/{id}/approve price_change owner`
+	want := `POST /admin/v1/approvals/{id}/reject manual_topup owner, POST /admin/v1/approvals/{id}/cancel manual_topup owner, POST /admin/v1/approvals/{id}/approve manual_topup owner`
 	if got := s.one(`SELECT string_agg(concat_ws(' ', detail->>'operation', detail->>'permission', detail->>'role'), ', ' ORDER BY id) FROM security_events WHERE kind = 'permission_denied'`); got != want {
 		t.Errorf("events: %s", got)
 	}

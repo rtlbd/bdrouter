@@ -74,6 +74,7 @@ type ProblemDetails struct {
 	Errors       []FieldError `json:"errors,omitempty"`
 	ResourceType string       `json:"resource_type,omitempty"`
 	ResourceID   *uuid.UUID   `json:"resource_id,omitempty"`
+	Unmet        []string     `json:"unmet,omitempty"` // conditions, as words of the contract
 }
 
 // FieldError says what is wrong with one field, query parameter or header.

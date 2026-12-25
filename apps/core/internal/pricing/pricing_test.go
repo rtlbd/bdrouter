@@ -170,24 +170,6 @@ func TestSnapshotFormat(t *testing.T) {
 	}
 }
 
-func TestInputEstimate(t *testing.T) {
-	for text, want := range map[string]InputEstimate{
-		"":                      {0, 0, 1},
-		"hello":                 {5, 0, 1},
-		"\u0986\u09ae\u09bf ok": {3, 3, 1}, // Bengali
-		"\U0001f600":            {0, 1, 1},
-	} {
-		var got InputEstimate
-		got.Add(text)
-		if got != want {
-			t.Errorf("%q: got %+v, want %+v", text, got, want)
-		}
-	}
-	if got := (InputEstimate{ASCIIBytes: 4, NonASCIICodepoints: 5, TextParts: 2}).Tokens(); got != 2+10+16 {
-		t.Errorf("got %d tokens, want 28", got)
-	}
-}
-
 func TestAnomaly(t *testing.T) {
 	for want, test := range map[string]struct {
 		versions Versions

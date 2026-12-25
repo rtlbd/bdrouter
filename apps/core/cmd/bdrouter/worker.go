@@ -7,6 +7,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
 	"github.com/rtlbd/bdrouter/apps/core/internal/audit"
+	"github.com/rtlbd/bdrouter/apps/core/internal/gatewaywatch"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/identity"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -23,7 +24,7 @@ func worker(ctx context.Context, env environment) error {
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	records, err := newEvidence(cfg.Evidence)
+	gateway, err := newPlatformGateway(cfg.Gateway, cfg.Evidence)
 	if err != nil {
 		return invalidConfiguration(err)
 	}
@@ -36,16 +37,17 @@ func worker(ctx context.Context, env environment) error {
 		// is an alert of settlement and not a reason to call the worker unfit.
 		checks:       []health.Check{b.databaseCheck()},
 		internalAddr: cfg.InternalAddr, grace: time.Second,
-		jobs: b.jobs(records, cfg),
+		jobs: b.jobs(gateway, cfg),
 	})
 }
 
 // jobs returns the background jobs (docs/ARCHITECTURE.md section 6.1).
-func (b base) jobs(records evidence, cfg config.Worker) []job {
+func (b base) jobs(gateway platformGateway, cfg config.Worker) []job {
 	heads := audit.FileStore{Path: cfg.AuditHeadFile}
 	return []job{
-		{"settlement", settlement.New(b.pool, records, cfg.Intervals, b.log, b.registry).Run},
-		{"reconciliation", reconciliation.New(b.pool, records, cfg.Intervals, b.log, b.registry).Run},
+		{"settlement", settlement.New(b.pool, gateway, cfg.Intervals, b.log, b.registry).Run},
+		{"reconciliation", reconciliation.New(b.pool, gateway, cfg.Intervals, b.log, b.registry).Run},
+		{"gateway", gatewaywatch.New(b.pool, gateway, cfg.Intervals, b.log, b.registry).Run},
 		{"audit", audit.New(b.pool, heads, cfg.Intervals, b.log, b.registry).Run},
 		{"clean-up", retention.New(b.pool, cleanUpSteps(), cfg.Intervals, b.log, b.registry).Run},
 	}

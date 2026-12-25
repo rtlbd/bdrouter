@@ -85,6 +85,7 @@ sql() {
   case $role in
     bdrouter_owner) password=$BDROUTER_OWNER_PASSWORD ;;
     bdrouter_app) password=$BDROUTER_APP_PASSWORD ;;
+    bdrouter_worker) password=$BDROUTER_WORKER_PASSWORD ;;
     bdrouter_staff) password=$BDROUTER_STAFF_PASSWORD ;;
     bdrouter_ro) password=$BDROUTER_RO_PASSWORD ;;
     bifrost) password=$BIFROST_DB_PASSWORD ;;
@@ -120,7 +121,7 @@ check_images() {
 check_old_settings() {
   section 'An older .env file'
   local name
-  for name in BDROUTER_STAFF_PASSWORD STAFF_DATABASE_URL; do
+  for name in BDROUTER_STAFF_PASSWORD STAFF_DATABASE_URL BDROUTER_WORKER_PASSWORD WORKER_DATABASE_URL; do
     refused "without $name Compose says what to do" "$name is missing a value: .*copy its line from .env.example" \
       env "$name=" docker compose --env-file .env.example config --quiet
   done
@@ -237,11 +238,19 @@ check_networks() {
 check_roles() {
   section 'Database roles'
   local role database
-  equal 'no role has an attribute or a membership that widens its rights' "$(admin_sql postgres "
-    SELECT rolname FROM pg_roles
-    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro', 'bifrost')
-      AND NOT (rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
-               AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid))")" ''
+  local -r all="'bdrouter_owner', 'bdrouter_app', 'bdrouter_worker', 'bdrouter_staff', 'bdrouter_ro', 'bifrost'"
+  equal 'no role has an attribute that widens its rights' "$(admin_sql postgres "
+    SELECT count(*), string_agg(rolname, ' ')
+             FILTER (WHERE NOT rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
+    FROM pg_roles WHERE rolname IN ($all)")" '6|'
+  equal 'the one membership gives the worker the rights of the role of customers, and no way to become it' "$(admin_sql postgres "
+    SELECT string_agg(concat_ws(' ', member::regrole, 'in', roleid::regrole, inherit_option::text, set_option::text, admin_option::text), ', ')
+    FROM pg_auth_members WHERE member::regrole::text IN ($all) OR roleid::regrole::text IN ($all)")" \
+    'bdrouter_worker in bdrouter_app true false false'
+  equal 'the roles together leave room for the administrator' "$(admin_sql postgres "
+    SELECT count(*) FILTER (WHERE rolconnlimit > 0), sum(rolconnlimit) <= current_setting('max_connections')::int
+           - current_setting('superuser_reserved_connections')::int - current_setting('reserved_connections')::int
+    FROM pg_roles WHERE rolname IN ($all)")" '6|t'
   # With a mount of the one file, or without a reload, an update of a stack that runs would leave the
   # old rules in force, and a role that is new could not connect.
   check 'PostgreSQL sees a new version of pg_hba.conf' in_service postgres mountpoint -q /etc/postgresql
@@ -251,15 +260,15 @@ check_roles() {
   equal 'CONNECT is granted to the roles of each database only' "$(admin_sql postgres "
     SELECT string_agg(datname || '/' || rolname, ' ' ORDER BY datname, rolname)
     FROM pg_roles, pg_database
-    WHERE rolname IN ('bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro', 'bifrost')
+    WHERE rolname IN ($all)
       AND datallowconn AND has_database_privilege(rolname, datname, 'CONNECT')")" \
-    'bdrouter/bdrouter_app bdrouter/bdrouter_owner bdrouter/bdrouter_ro bdrouter/bdrouter_staff bifrost/bifrost'
+    'bdrouter/bdrouter_app bdrouter/bdrouter_owner bdrouter/bdrouter_ro bdrouter/bdrouter_staff bdrouter/bdrouter_worker bifrost/bifrost'
 
-  for role in bdrouter_owner bdrouter_app bdrouter_staff bdrouter_ro; do
+  for role in bdrouter_owner bdrouter_app bdrouter_worker bdrouter_staff bdrouter_ro; do
     check "$role connects to bdrouter" sql "$role" bdrouter 'SELECT 1'
   done
   check 'bifrost connects to bifrost' sql bifrost bifrost 'SELECT 1'
-  for role in bdrouter_owner bdrouter_app bdrouter_staff bdrouter_ro; do
+  for role in bdrouter_owner bdrouter_app bdrouter_worker bdrouter_staff bdrouter_ro; do
     refused "$role cannot connect to bifrost" 'no pg_hba.conf entry' sql "$role" bifrost 'SELECT 1'
   done
   for database in bdrouter postgres template1; do
@@ -274,7 +283,7 @@ check_roles() {
     'BEGIN; CREATE EXTENSION IF NOT EXISTS citext; CREATE EXTENSION IF NOT EXISTS btree_gist; ROLLBACK'
   check 'bdrouter_ro reads by default' sql bdrouter_ro bdrouter 'SELECT note FROM check_probe'
 
-  # A migration grants each of the two roles of the running processes what it needs.
+  # A migration grants each role of the running processes what it needs.
   local -a denied=(
     'SELECT note FROM check_probe'
     "INSERT INTO check_probe (note) VALUES ('x')"
@@ -295,13 +304,18 @@ check_roles() {
     'SET ROLE bdrouter_owner'
   )
   local statement
-  for role in bdrouter_app bdrouter_staff; do
+  for role in bdrouter_app bdrouter_worker bdrouter_staff; do
     for statement in "${denied[@]}"; do
       refused "$role cannot: $statement" 'permission denied|must be owner' sql "$role" bdrouter "$statement"
     done
   done
-  refused 'bdrouter_app cannot become bdrouter_staff' 'permission denied' sql bdrouter_app bdrouter 'SET ROLE bdrouter_staff'
-  refused 'bdrouter_staff cannot become bdrouter_app' 'permission denied' sql bdrouter_staff bdrouter 'SET ROLE bdrouter_app'
+  local other
+  for role in bdrouter_app bdrouter_worker bdrouter_staff; do
+    for other in bdrouter_app bdrouter_worker bdrouter_staff; do
+      [[ "$role" != "$other" ]] || continue
+      refused "$role cannot become $other" 'permission denied to set role' sql "$role" bdrouter "SET ROLE $other"
+    done
+  done
   refused 'bdrouter_ro cannot write' 'permission denied' \
     sql bdrouter_ro bdrouter "INSERT INTO check_probe (note) VALUES ('x')"
   check 'bdrouter_owner removes the probe' sql bdrouter_owner bdrouter \
@@ -314,14 +328,17 @@ check_migrated_schema() {
   check 'bdrouter migrate succeeds as bdrouter_owner' compose run --rm migrate
   equal 'the roles of the running processes own nothing' "$(admin_sql bdrouter "
     SELECT count(*) FROM pg_shdepend d JOIN pg_roles r ON r.oid = d.refobjid
-    WHERE r.rolname IN ('bdrouter_app', 'bdrouter_staff', 'bdrouter_ro') AND d.deptype = 'o'")" 0
-  equal 'the ledger is append-only for bdrouter_app' "$(admin_sql bdrouter "
-    SELECT string_agg(t || ':' || p, ' ' ORDER BY t, p)
-    FROM unnest(ARRAY['ledger_entries', 'ledger_transactions']) AS t,
-         unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']) AS p
-    WHERE CASE WHEN p IN ('SELECT', 'INSERT', 'UPDATE') THEN has_any_column_privilege('bdrouter_app', t, p)
-               ELSE has_table_privilege('bdrouter_app', t, p) END")" \
-    'ledger_entries:INSERT ledger_entries:SELECT ledger_transactions:INSERT ledger_transactions:SELECT'
+    WHERE r.rolname IN ('bdrouter_app', 'bdrouter_worker', 'bdrouter_staff', 'bdrouter_ro') AND d.deptype = 'o'")" 0
+  local role
+  for role in bdrouter_app bdrouter_worker; do
+    equal "the ledger is append-only for $role" "$(admin_sql bdrouter "
+      SELECT string_agg(t || ':' || p, ' ' ORDER BY t, p)
+      FROM unnest(ARRAY['ledger_entries', 'ledger_transactions']) AS t,
+           unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']) AS p
+      WHERE CASE WHEN p IN ('SELECT', 'INSERT', 'UPDATE') THEN has_any_column_privilege('$role', t, p)
+                 ELSE has_table_privilege('$role', t, p) END")" \
+      'ledger_entries:INSERT ledger_entries:SELECT ledger_transactions:INSERT ledger_transactions:SELECT'
+  done
   equal 'bdrouter_ro sees no secret-bearing column' "$(admin_sql bdrouter "
     SELECT string_agg(table_name || '.' || column_name, ' ') FROM information_schema.columns
     WHERE table_schema = 'public'
@@ -329,10 +346,11 @@ check_migrated_schema() {
                           'secret_encrypted', 'totp_secret_encrypted')
       AND has_column_privilege('bdrouter_ro', format('%I.%I', table_schema, table_name), column_name, 'SELECT')")" ''
   equal 'the roles of the running processes have no access to the migration history' \
-    "$(admin_sql bdrouter "SELECT has_schema_privilege('bdrouter_app', 'migration', 'USAGE') OR has_schema_privilege('bdrouter_staff', 'migration', 'USAGE')")" f
+    "$(admin_sql bdrouter "SELECT bool_or(has_schema_privilege(role, 'migration', 'USAGE'))
+                             FROM unnest(ARRAY['bdrouter_app', 'bdrouter_worker', 'bdrouter_staff']) AS role")" f
 
   # TestPrivileges in apps/core/migrations has the whole list. These show, with the passwords of the
-  # stack, that the two roles are apart.
+  # stack, that the roles are apart.
   local statement
   check 'control: bdrouter_staff reads the staff' sql bdrouter_staff bdrouter 'SELECT password_hash FROM staff_users'
   check 'control: bdrouter_app reads the customers' sql bdrouter_app bdrouter 'SELECT password_hash FROM users'
@@ -341,7 +359,23 @@ check_migrated_schema() {
     'UPDATE org_limits SET rpm_limit = 1' 'UPDATE model_price_versions SET effective_to = now()' \
     "INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type) VALUES (gen_random_uuid(), 'staff', gen_random_uuid(), 'a', 'b')"; do
     refused "bdrouter_app cannot: $statement" 'permission denied|may not write' sql bdrouter_app bdrouter "$statement"
+    refused "bdrouter_worker cannot: $statement" 'permission denied|may not write' sql bdrouter_worker bdrouter "$statement"
   done
+  # What the jobs find, and whoever has taken over a process of customers must not see or say.
+  check 'control: bdrouter_worker reads the audit log' sql bdrouter_worker bdrouter 'SELECT action FROM audit_logs'
+  check 'control: bdrouter_worker reads the findings' sql bdrouter_worker bdrouter 'SELECT code FROM reconciliation_items'
+  for statement in 'SELECT action FROM audit_logs' 'SELECT code FROM reconciliation_items' \
+    "UPDATE reconciliation_runs SET status = 'succeeded'" 'DELETE FROM outbox_events' \
+    'SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), NULL)' 'SELECT record_route_check(gen_random_uuid(), NULL)' \
+    "UPDATE model_routes SET last_probe_status = 'passed'" "UPDATE route_probes SET status = 'passed'" \
+    "UPDATE gateway_observations SET status = 'ok'"; do
+    refused "bdrouter_app cannot: $statement" 'permission denied' sql bdrouter_app bdrouter "$statement"
+  done
+  if running core; then
+    # Some connections of the jobs are always open, because they look for work every second or so.
+    refused 'bdrouter_app cannot end a connection of the jobs' 'permission denied to terminate process' sql bdrouter_app bdrouter \
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'bdrouter_worker'"
+  fi
   for statement in 'SELECT password_hash FROM users' 'SELECT secret_hash FROM api_keys' 'UPDATE wallets SET balance_micros = 1' \
     "INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type) VALUES (gen_random_uuid(), 'user', gen_random_uuid(), 'a', 'b')"; do
     refused "bdrouter_staff cannot: $statement" 'permission denied|may not write' sql bdrouter_staff bdrouter "$statement"
@@ -394,7 +428,8 @@ expected_holders() {
   case $1 in
     POSTGRES_PASSWORD) echo 'postgres postgres-init' ;;
     BDROUTER_OWNER_PASSWORD) echo 'migrate postgres-init' ;;
-    BDROUTER_APP_PASSWORD) echo 'core core-api core-edge core-worker postgres-init' ;;
+    BDROUTER_APP_PASSWORD) echo 'core core-api core-edge postgres-init' ;;
+    BDROUTER_WORKER_PASSWORD) echo 'core core-worker postgres-init' ;;
     BDROUTER_STAFF_PASSWORD) echo 'core core-admin postgres-init' ;;
     BDROUTER_RO_PASSWORD) echo 'postgres-init' ;;
     BIFROST_DB_PASSWORD) echo 'bifrost postgres-init' ;;
@@ -407,7 +442,7 @@ expected_holders() {
     AUTH_CACHE_MAC_KEY) echo 'core core-edge' ;;
     CUSTOMER_*) echo 'core core-api' ;;
     STAFF_*) echo 'core core-admin' ;;
-    BIFROST_VK_MANAGED_DEFAULT) echo 'bifrost core core-edge' ;;
+    BIFROST_VK_MANAGED_DEFAULT) echo 'bifrost core core-edge core-worker' ;;
     BIFROST_ADMIN_*) echo 'bifrost core core-worker' ;;
     BIFROST_ENCRYPTION_KEY | BIFROST_SETUP_TOKEN | MOCK_UPSTREAM_API_KEY) echo 'bifrost' ;;
     *) echo 'nobody: the secret is not in this list' ;;
@@ -429,6 +464,10 @@ check_parts() {
     compose --progress quiet run --rm --no-deps -e STAFF_DATABASE_URL="$DATABASE_URL" core-admin
   refused 'edge does not start with the role of staff' 'must have the credential of the role bdrouter_app' \
     compose --progress quiet run --rm --no-deps -e DATABASE_URL="$STAFF_DATABASE_URL" core-edge
+  refused 'edge does not start with the role of the jobs' 'must have the credential of the role bdrouter_app' \
+    compose --progress quiet run --rm --no-deps -e DATABASE_URL="$WORKER_DATABASE_URL" core-edge
+  refused 'worker does not start with the role of customers' 'must have the credential of the role bdrouter_worker' \
+    compose --progress quiet run --rm --no-deps -e WORKER_DATABASE_URL="$DATABASE_URL" core-worker
   refused 'an operator command does not start with the role of customers' 'must have the credential of the role bdrouter_staff' \
     compose --progress quiet run --rm --no-deps -e STAFF_DATABASE_URL="$DATABASE_URL" staff create -email a@example.invalid -role owner
   check 'each starts with its own' compose --profile split up --detach --no-deps --wait --wait-timeout 90 "${parts[@]}"
@@ -624,11 +663,15 @@ check_restart() {
     heads=$(exported_heads)
     check 'control: heads were exported before' test -n "$heads"
   fi
+  # A setting of a role is stronger than the defaults of the server, and nothing in the repository shows it.
+  admin_sql bdrouter 'ALTER ROLE bdrouter_app SET session_replication_role = replica;
+    ALTER ROLE bdrouter_worker IN DATABASE bdrouter SET default_transaction_read_only = on'
   check 'write a marker' sql bdrouter_owner bdrouter 'CREATE TABLE check_marker (id int)'
   check 'down' compose down
   # As after an edit of .env: postgres-init gives the role the new password, and core has it as well.
   export BDROUTER_STAFF_PASSWORD='dev-only-changed-staff'
   check 'up, with a new password for bdrouter_staff' start
+  equal 'no role has a setting of its own' "$(admin_sql postgres 'SELECT count(*) FROM pg_db_role_setting WHERE setrole <> 0')" 0
   check 'the new password works' sql bdrouter_staff bdrouter 'SELECT 1'
   equal 'PostgreSQL kept its cluster' "$(admin_sql postgres "$identifier")" "$before"
   check 'the marker is still there' sql bdrouter_owner bdrouter 'TABLE check_marker'

@@ -370,8 +370,8 @@ func TestSkeleton(t *testing.T) {
 	})
 
 	t.Run("unknown field never reaches the gateway", func(t *testing.T) {
-		requests := func() int64 { // canaries aside
-			return one[int64](t, env.gateway, "SELECT count(*) FROM logs WHERE coalesce(metadata, '') NOT LIKE '%canary%'")
+		requests := func() int64 { // without the calls of BDRouter itself: canaries and the checks of the routes
+			return one[int64](t, env.gateway, `SELECT count(*) FROM logs WHERE coalesce(metadata, '') NOT LIKE '%"purpose"%'`)
 		}
 		// The gateway writes its log late. A request that does reach it shows when it is done.
 		served := func() int64 {

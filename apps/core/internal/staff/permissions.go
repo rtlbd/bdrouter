@@ -33,6 +33,21 @@ const (
 	ViewApprovals        Permission = "approvals.view"
 	ViewInferenceRequest Permission = "requests.view"
 	ViewAuditLog         Permission = "audit.view"
+	ViewCatalog          Permission = "catalog.view"
+	EditCatalog          Permission = "catalog.edit"
+	ProbeRoutes          Permission = "routes.probe"
+	ViewPrices           Permission = "prices.view" // and exchange rates, as the next two
+	RequestPrices        Permission = "prices.request"
+	ApprovePrices        Permission = "prices.approve"
+	ViewSettings         Permission = "settings.view"
+	EditSettings         Permission = "settings.edit"
+	ApproveSettings      Permission = "settings.approve"
+	ViewGateway          Permission = "gateway.view"
+
+	// For the routes that decide an approval request of any kind. The kind needs its own permission as
+	// well, for example ApprovePrices; see approvals.Kind.
+	DecideApprovals   Permission = "approvals.decide"
+	WithdrawApprovals Permission = "approvals.withdraw"
 )
 
 var everyRole = []Role{Owner, Finance, Support, Catalog, Readonly}
@@ -52,6 +67,18 @@ var matrix = map[Permission][]Role{
 	ViewApprovals:        everyRole,
 	ViewInferenceRequest: everyRole,
 	ViewAuditLog:         {Owner, Finance, Readonly},
+	ViewCatalog:          everyRole,
+	EditCatalog:          {Owner, Catalog},
+	ProbeRoutes:          {Owner, Catalog},
+	ViewPrices:           everyRole,
+	RequestPrices:        {Owner, Finance, Catalog},
+	ApprovePrices:        {Owner, Finance},
+	ViewSettings:         {Owner, Readonly},
+	EditSettings:         {Owner},
+	ApproveSettings:      {Owner, Finance},
+	ViewGateway:          everyRole,
+	DecideApprovals:      {Owner, Finance, Support},
+	WithdrawApprovals:    {Owner, Finance, Support, Catalog},
 }
 
 // May reports whether a role has a permission. An unknown role or permission has none.

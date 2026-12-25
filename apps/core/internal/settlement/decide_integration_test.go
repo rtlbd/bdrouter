@@ -256,6 +256,38 @@ func TestHoldsOfPhase1(t *testing.T) {
 	}
 }
 
+// More output than the cap: the next hold would be no upper bound, so the worker stops the routes. It is
+// news once. When that fails, the request is decided all the same, and the next finding tries again.
+func TestOutputAboveTheCapStopsTheRoute(t *testing.T) {
+	f := newFixture(t)
+	const (
+		catalog = `SELECT concat_ws(' ', r.status, r.last_probe_error, pm.cap_verified::text) FROM model_routes r JOIN provider_models pm ON pm.id = r.provider_model_id`
+		log     = "SELECT coalesce(string_agg(concat_ws(' ', actor_type, action, after ->> 'finding', after ->> 'found_by'), ','), '-') FROM audit_logs WHERE action LIKE 'provider_model.%'"
+		stopped = "disabled output_above_cap false"
+	)
+	settle := func(stops, failures float64, want string) {
+		t.Helper()
+		r := f.dispatched()
+		f.gateway.record(r.attempt, aboveTheCap)
+		f.leaseOver(r.id)
+		f.service.settle(t.Context())
+		f.expect("settling manual_review usage_above_cap", `SELECT concat_ws(' ', status, settle_rule, (SELECT string_agg(code, ' ') FROM reconciliation_items WHERE subject_id = r.id::text))
+		                                                      FROM inference_requests r WHERE id = $1`, r.id)
+		f.expect(want, catalog)
+		if s, n := f.alerts("route_stopped"), f.alerts("route_not_disabled"); s != stops || n != failures {
+			t.Errorf("%v times stopped and %v times not, want %v and %v", s, n, stops, failures)
+		}
+	}
+	f.exec("ALTER FUNCTION withdraw_output_cap(uuid, text) RENAME TO withdraw_output_cap_away")
+	settle(0, 1, "active true")
+	f.exec("ALTER FUNCTION withdraw_output_cap_away(uuid, text) RENAME TO withdraw_output_cap")
+	f.expect("-", log)
+	settle(1, 1, stopped)
+	settle(1, 1, stopped)
+	f.expect("system provider_model.cap_withdrawn output_above_cap bdrouter_worker", log)
+	f.invariants()
+}
+
 // Test T13: the prices of the admission count, for the worker and for a late capture as well.
 func TestPriceChangeDuringTheRequest(t *testing.T) {
 	f := newFixture(t)
@@ -263,16 +295,21 @@ func TestPriceChangeDuringTheRequest(t *testing.T) {
 	if err := f.billing.Defer(t.Context(), parked.id, usageUnknown); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`DO $$ DECLARE t timestamptz := clock_timestamp(); BEGIN
+	f.exec(`DO $$ DECLARE
+	  t timestamptz := clock_timestamp(); cost uuid := gen_random_uuid(); list uuid := gen_random_uuid(); fx uuid := gen_random_uuid();
+	BEGIN
+	  -- each version needs an approval of its own
+	  INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status, requested_by, decided_by, decided_at, single_operator)
+	  SELECT a.id, a.kind, 'test', '{}', 'test', 'approved', s.id, s.id, now(), true FROM staff_users s, (VALUES (cost, 'price_change'), (list, 'price_change'), (fx, 'fx_change')) a (id, kind);
 	  UPDATE provider_price_versions SET effective_to = t;
 	  UPDATE model_price_versions SET effective_to = t;
 	  UPDATE fx_rates SET effective_to = t;
 	  INSERT INTO provider_price_versions (id, provider_model_id, input_usd_per_mtok, output_usd_per_mtok, effective_from, source, approval_request_id, created_by)
-	  SELECT gen_random_uuid(), provider_model_id, 20, 80, t, source, approval_request_id, created_by FROM provider_price_versions;
+	  SELECT gen_random_uuid(), provider_model_id, 20, 80, t, source, cost, created_by FROM provider_price_versions;
 	  INSERT INTO model_price_versions (id, model_id, pricing_mode, markup_bps, effective_from, approval_request_id, created_by)
-	  SELECT gen_random_uuid(), model_id, 'cost_plus', 5000, t, approval_request_id, created_by FROM model_price_versions;
+	  SELECT gen_random_uuid(), model_id, 'cost_plus', 5000, t, list, created_by FROM model_price_versions;
 	  INSERT INTO fx_rates (id, base_currency, quote_currency, mid_rate, spread_bps, rate, effective_from, source, approval_request_id, created_by)
-	  SELECT gen_random_uuid(), base_currency, quote_currency, 250, 0, 250, t, source, approval_request_id, created_by FROM fx_rates;
+	  SELECT gen_random_uuid(), base_currency, quote_currency, 250, 0, 250, t, source, fx, created_by FROM fx_rates;
 	END $$`)
 	f.holdOver(late.id)
 	f.service.sweep(t.Context())

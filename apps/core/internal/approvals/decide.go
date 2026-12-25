@@ -24,8 +24,9 @@ var (
 
 // Approve decides a request and applies its change. The requester may do it only as the single
 // operator: while exactly one staff user is active, not before SettlingPeriod has passed since another
-// one was disabled in the Admin API, and below the daily cap. A decision between two people needs two
-// accounts that are older than SettlingPeriod, or were made on the command line.
+// one was disabled in the Admin API, below the daily cap, and when the kind lets one person do it. A
+// decision between two people needs two accounts that are older than SettlingPeriod, or were made on
+// the command line.
 func (s *Service) Approve(ctx context.Context, c webapi.Client, session staff.Session, id uuid.UUID, note string) (Approval, error) {
 	note, err := checkText("note", note, 0)
 	if err != nil {
@@ -35,7 +36,8 @@ func (s *Service) Approve(ctx context.Context, c webapi.Client, session staff.Se
 	if err != nil {
 		return Approval{}, err
 	}
-	return s.decide(ctx, session, id, func(tx pgx.Tx, a Approval, p people, policy settings.Policy) (Approval, error) {
+	var applied map[string]any
+	approved, err := s.decide(ctx, session, id, func(tx pgx.Tx, a Approval, p people, policy settings.Policy) (Approval, error) {
 		single := a.RequestedBy == session.User.ID
 		switch {
 		case single && p.active != 1:
@@ -50,12 +52,17 @@ func (s *Service) Approve(ctx context.Context, c webapi.Client, session staff.Se
 				return Approval{}, err
 			}
 		}
+		if single && kind.Alone != nil {
+			if err := kind.Alone(ctx, tx, a); err != nil {
+				return Approval{}, err
+			}
+		}
 		decided, err := settle(ctx, tx, a, "approved", &session.User.ID, single)
 		if err != nil {
 			return Approval{}, err
 		}
-		before, applied, err := kind.Apply(ctx, tx, decided)
-		if err != nil {
+		var before map[string]any
+		if before, applied, err = kind.Apply(ctx, tx, decided); err != nil {
 			return Approval{}, err
 		}
 		// The change under its own names, next to what was decided.
@@ -69,6 +76,13 @@ func (s *Service) Approve(ctx context.Context, c webapi.Client, session staff.Se
 		}
 		return decided, write(ctx, tx, audit.Staff(session.User.ID), c, a, orgOf(a), audit.ApprovalApproved, before, after)
 	})
+	if err != nil {
+		return Approval{}, err
+	}
+	if kind.Applied != nil {
+		kind.Applied(approved, applied)
+	}
+	return approved, nil
 }
 
 // Reject decides a request without applying it. The requester cancels instead. A new account may
@@ -114,7 +128,7 @@ func (s *Service) Cancel(ctx context.Context, c webapi.Client, session staff.Ses
 // decidable returns the kind of a request that the role sees and has the permission for. A kind
 // never changes, so this needs no lock.
 func (s *Service) decidable(ctx context.Context, session staff.Session, id uuid.UUID, need func(Kind) staff.Permission) (Kind, error) {
-	a, err := s.Get(ctx, session, id)
+	a, err := s.find(ctx, session, id)
 	if err != nil {
 		return Kind{}, err
 	}

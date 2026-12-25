@@ -20,7 +20,12 @@ type Values struct {
 	ReservationSafetyBps int64         // safety margin on top of every hold
 	PlatformOutputCap    int64         // upper bound of every output cap, in tokens
 	MaxRequestDuration   time.Duration // longest call to the gateway
+	FXMaxAge             time.Duration // of the exchange rate, counted from when it began
 }
+
+// ShortestRequestDuration is the smallest value that staff can give to MaxRequestDuration, a working
+// default. It is above what the gateway needs to give up first (rule 8 of tests/bifrostlint).
+const ShortestRequestDuration = 270 * time.Second
 
 // Settings is a reader with a short memory. It may be used by several goroutines.
 type Settings struct {
@@ -29,6 +34,9 @@ type Settings struct {
 	mu     sync.Mutex
 	known  Values
 	readAt time.Time
+
+	draining     bool // false until it was read once
+	drainAskedAt time.Time
 }
 
 // New returns a reader that has read nothing yet.
@@ -38,7 +46,8 @@ func New(pool *pgxpool.Pool) *Settings { return &Settings{pool: pool} }
 const query = `
 SELECT max(value::bigint) FILTER (WHERE key = 'reservation_safety_bps'),
        max(value::bigint) FILTER (WHERE key = 'platform_output_cap'),
-       max(value::bigint) FILTER (WHERE key = 'max_request_duration')
+       max(value::bigint) FILTER (WHERE key = 'max_request_duration'),
+       max(value::bigint) FILTER (WHERE key = 'fx_max_age')
   FROM system_settings`
 
 // Current returns the settings, at most maxAge old. An error means that they are not known:
@@ -53,11 +62,11 @@ func (s *Settings) Current(ctx context.Context) (Values, error) {
 	}
 
 	var v Values
-	var seconds int64
-	if err := s.pool.QueryRow(ctx, query).Scan(&v.ReservationSafetyBps, &v.PlatformOutputCap, &seconds); err != nil {
+	var seconds, hours int64
+	if err := s.pool.QueryRow(ctx, query).Scan(&v.ReservationSafetyBps, &v.PlatformOutputCap, &seconds, &hours); err != nil {
 		return Values{}, fmt.Errorf("read the settings: %w", err)
 	}
-	v.MaxRequestDuration = time.Duration(seconds) * time.Second
+	v.MaxRequestDuration, v.FXMaxAge = time.Duration(seconds)*time.Second, time.Duration(hours)*time.Hour
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

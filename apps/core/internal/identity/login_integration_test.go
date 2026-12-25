@@ -437,7 +437,7 @@ func TestDeleteExpired(t *testing.T) {
 		        VALUES (gen_random_uuid(), $1, 'verify_email', sha256(gen_random_uuid()::text::bytea), now() - $2::text::interval)`, u.ID, expired)
 	}
 	for i, want := range []int64{4, 1, 0} { // two of each, then what is left
-		if n, err := DeleteExpired(ctx, e.Pool, 2); err != nil || n != want {
+		if n, err := DeleteExpired(ctx, e.jobs, 2); err != nil || n != want {
 			t.Errorf("round %d: deleted %d, %v", i, n, err)
 		}
 	}

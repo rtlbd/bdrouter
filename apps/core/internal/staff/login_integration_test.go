@@ -115,7 +115,7 @@ func TestTheFirstLoginSetsUpTheSecondFactor(t *testing.T) {
 	}
 	complete := f.find(newToken, true)
 	f.want(complete.ID, session.ID, "session")
-	f.want(complete.Me().Permissions[0], ViewApprovals, "first permission")
+	f.want(complete.Me().Permissions[0], DecideApprovals, "first permission")
 	f.want(f.audited(p.id), "staff totp_enrolled", "audit")
 	f.want(f.one("SELECT string_agg(kind, ' ' ORDER BY id) FROM security_events"), "mfa_failed staff_login", "events")
 	f.want(f.one("SELECT failed_codes FROM staff_users"), "0", "wrong codes")
@@ -577,7 +577,7 @@ func TestDeleteExpired(t *testing.T) {
 		(gen_random_uuid(), $1, 'f', now() + interval '1 hour', NULL)`, p.id)
 	f.exec("INSERT INTO staff_sessions (id, staff_user_id, token_hash, expires_at) SELECT gen_random_uuid(), $1, ('old' || n)::bytea, now() - interval '40 days' FROM generate_series(1, 1000) n", p.id)
 	for _, want := range []int64{1000, 3, 0} { // the batch of the function
-		n, err := DeleteExpired(t.Context(), f.other, 1)
+		n, err := DeleteExpired(t.Context(), f.jobs, 1)
 		f.must(err)
 		f.want(n, want, "deleted")
 	}

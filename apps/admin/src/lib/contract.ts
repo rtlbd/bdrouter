@@ -46,6 +46,7 @@ export const approvalKinds = all<Schemas['ApprovalKind']>({
   refund: true,
   price_change: true,
   fx_change: true,
+  setting_change: true,
 });
 
 export const requestStatuses = all<Schemas['RequestStatus']>({

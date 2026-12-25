@@ -39,7 +39,7 @@ func TestTheRoutesAreThoseOfTheContract(t *testing.T) {
 		want = append(want, line(o.String(), o.Session, o.OrgScoped))
 	}
 	for _, e := range (&API{}).endpoints() {
-		got = append(got, line(e.pattern, string(e.need), e.orgScoped))
+		got = append(got, line(strings.ReplaceAll(e.pattern, "...}", "}"), string(e.need), e.orgScoped))
 	}
 	slices.Sort(want)
 	slices.Sort(got)
@@ -68,7 +68,7 @@ func muxOf(api *API) *http.ServeMux {
 
 func request(e endpoint) (method, path string) {
 	method, path, _ = strings.Cut(e.pattern, " ")
-	for _, name := range []string{"{org_id}", "{key_id}", "{id}"} {
+	for _, name := range []string{"{org_id}", "{key_id}", "{id}", "{slug...}"} {
 		path = strings.ReplaceAll(path, name, ids.New().String())
 	}
 	return method, path

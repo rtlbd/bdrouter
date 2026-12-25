@@ -150,7 +150,7 @@ func (s *stream) decode(e event) {
 			continue // Core asks for one choice
 		}
 		if choice.Delta.Content != "" || choice.Delta.Refusal != "" {
-			s.ready = append(s.ready, aigateway.Delta(choice.Delta))
+			s.ready = append(s.ready, aigateway.Delta{Content: choice.Delta.Content, Refusal: choice.Delta.Refusal})
 		}
 		if choice.FinishReason != "" {
 			s.finished, s.reason = true, choice.FinishReason

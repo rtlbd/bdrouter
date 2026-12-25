@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
+	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
 )
 
 // Requests that nobody can close must not keep the jobs from the others. The database refuses
@@ -74,7 +75,7 @@ func TestUnreadableRecordsBlockNoOthers(t *testing.T) {
 
 	late := f.dispatched()
 	f.holdOver(late.id)
-	if err := f.billing.Expire(t.Context(), late.id, lateEvidence); err != nil {
+	if err := billing.New(f.worker).Expire(t.Context(), late.id, lateEvidence); err != nil {
 		t.Fatal(err)
 	}
 	f.gateway.record(late.attempt, reported)

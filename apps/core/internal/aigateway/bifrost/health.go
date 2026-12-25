@@ -87,7 +87,7 @@ func (c *Client) checkCanary(ctx context.Context, p *profile) error {
 func (c *Client) runCanary(ctx context.Context, key config.Secret) error {
 	body, err := encodeChat(aigateway.ChatRequest{
 		Route:           aigateway.Route{Provider: c.canaryProvider, Model: canaryModel},
-		Messages:        []aigateway.Message{{Role: "user", Parts: []string{"canary"}}},
+		Messages:        []aigateway.Message{{Role: "user", Parts: aigateway.Text("canary")}},
 		MaxOutputTokens: aigateway.MinOutputTokens,
 	}, false)
 	if err != nil {

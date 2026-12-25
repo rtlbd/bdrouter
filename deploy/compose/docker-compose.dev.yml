@@ -36,10 +36,14 @@ x-core-env: &core-env
   BDROUTER_ENVIRONMENT: development
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
-# Two roles of PostgreSQL. The one for customers has no right on the tables of staff and cannot
-# change what staff decide, so no process may have the address of the other. Only `core` has both.
+# Three roles of PostgreSQL. The one for customers has no right on the tables of staff, cannot change
+# what staff decide, and cannot touch what the background jobs find. So no process may have the address
+# of another one. Only `core` has all three.
 x-customer-db-env: &customer-db-env
   DATABASE_URL: ${DATABASE_URL:?}
+
+x-worker-db-env: &worker-db-env
+  WORKER_DATABASE_URL: "${WORKER_DATABASE_URL:?it is new, copy its line from .env.example to .env}"
 
 x-staff-db-env: &staff-db-env
   STAFF_DATABASE_URL: "${STAFF_DATABASE_URL:?it is new, copy its line from .env.example to .env}"
@@ -89,7 +93,10 @@ x-admin-env: &admin-env
   ADMIN_BASE_URL: ${ADMIN_BASE_URL:?}
 
 x-worker-env: &worker-env
+  # The gateway as the edge sees it, for the checks of routes.
   GATEWAY_BASE_URL: ${GATEWAY_BASE_URL:?}
+  GATEWAY_PROFILE_KEY_MANAGED_DEFAULT: ${GATEWAY_PROFILE_KEY_MANAGED_DEFAULT:?}
+  GATEWAY_CANARY_PROVIDER: ${GATEWAY_CANARY_PROVIDER:?}
   # Full control of the gateway. Only the background jobs use it, to read its records.
   GATEWAY_ADMIN_USERNAME: ${GATEWAY_ADMIN_USERNAME:?}
   GATEWAY_ADMIN_PASSWORD: ${GATEWAY_ADMIN_PASSWORD:?}
@@ -103,6 +110,10 @@ x-worker-env: &worker-env
   AUDIT_EXPORT_INTERVAL: ${AUDIT_EXPORT_INTERVAL:-}
   AUDIT_VERIFY_INTERVAL: ${AUDIT_VERIFY_INTERVAL:-}
   CLEAN_UP_INTERVAL: ${CLEAN_UP_INTERVAL:-}
+  ROUTE_PROBE_INTERVAL: ${ROUTE_PROBE_INTERVAL:-}
+  DRIFT_CHECK_INTERVAL: ${DRIFT_CHECK_INTERVAL:-}
+  GATEWAY_CHECK_INTERVAL: ${GATEWAY_CHECK_INTERVAL:-}
+  SPEND_CHECK_INTERVAL: ${SPEND_CHECK_INTERVAL:-}
 
 x-core-healthcheck: &core-healthcheck
   test: ["CMD", "/usr/local/bin/bdrouter", "healthcheck"]
@@ -127,7 +138,8 @@ services:
 
   postgres:
     image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
-    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    # init.sql gives each role its part of the connections.
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "max_connections=200"]
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes:
@@ -157,6 +169,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?}
       BDROUTER_OWNER_PASSWORD: ${BDROUTER_OWNER_PASSWORD:?}
       BDROUTER_APP_PASSWORD: ${BDROUTER_APP_PASSWORD:?}
+      BDROUTER_WORKER_PASSWORD: "${BDROUTER_WORKER_PASSWORD:?it is new, copy its line from .env.example to .env}"
       BDROUTER_STAFF_PASSWORD: "${BDROUTER_STAFF_PASSWORD:?it is new, copy its line from .env.example to .env}"
       BDROUTER_RO_PASSWORD: ${BDROUTER_RO_PASSWORD:?}
       BIFROST_DB_PASSWORD: ${BIFROST_DB_PASSWORD:?}
@@ -269,7 +282,7 @@ services:
   core:
     build: *core-build
     environment:
-      <<: [*core-env, *customer-db-env, *staff-db-env, *listener-env, *pepper-env, *edge-env, *api-env, *admin-env, *worker-env]
+      <<: [*core-env, *customer-db-env, *worker-db-env, *staff-db-env, *listener-env, *pepper-env, *edge-env, *api-env, *admin-env, *worker-env]
       VALKEY_URL: valkey://core-serve:${VALKEY_SERVE_PASSWORD}@valkey:6379
       # The *_LISTEN_ADDR defaults of the image match the container ports below.
     volumes:
@@ -321,7 +334,7 @@ services:
   core-worker:
     command: ["worker"]
     environment:
-      <<: [*core-env, *customer-db-env, *worker-env]
+      <<: [*core-env, *worker-db-env, *worker-env]
     volumes:
       - audit-heads:/var/lib/bdrouter/audit
     networks: [gw-net, db-net]

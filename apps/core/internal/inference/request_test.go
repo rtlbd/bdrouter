@@ -24,7 +24,7 @@ func TestParseChat(t *testing.T) {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
 			chatCall{
 				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
-				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
 		"every field": {
@@ -36,10 +36,10 @@ func TestParseChat(t *testing.T) {
 				model: "m", requestedCap: 10, estimate: pricing.InputEstimate{ASCIIBytes: 6, TextParts: 5},
 				upstream: aigateway.ChatRequest{
 					Messages: []aigateway.Message{
-						{Role: "system", Parts: []string{"a"}},
-						{Role: "developer", Parts: []string{"b"}},
-						{Role: "assistant", Parts: []string{""}},
-						{Role: "user", Parts: []string{"<c>", "d"}},
+						{Role: "system", Parts: aigateway.Text("a")},
+						{Role: "developer", Parts: aigateway.Text("b")},
+						{Role: "assistant", Parts: aigateway.Text("")},
+						{Role: "user", Parts: aigateway.Text("<c>", "d")},
 					},
 					Temperature: ptr(0.0), TopP: ptr(1.0), FrequencyPenalty: ptr(-2.0), PresencePenalty: ptr(1.5),
 					Seed: ptr(int64(-7)), Stop: []string{"x", "y"},
@@ -50,21 +50,21 @@ func TestParseChat(t *testing.T) {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":null,"temperature":null,"stop":null,"n":null,"stream":null,"stream_options":null}`,
 			chatCall{
 				model: "m", estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
-				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
 		"stream": {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}`,
 			chatCall{
 				model: "m", stream: true, includeUsage: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
-				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
 		"stream with empty options": {
 			`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}`,
 			chatCall{
 				model: "m", stream: true, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
-				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}},
+				upstream: aigateway.ChatRequest{Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}},
 			},
 		},
 		"one stop sequence": {
@@ -72,7 +72,7 @@ func TestParseChat(t *testing.T) {
 			chatCall{
 				model: "m", requestedCap: 3, estimate: pricing.InputEstimate{ASCIIBytes: 2, TextParts: 1},
 				upstream: aigateway.ChatRequest{
-					Messages: []aigateway.Message{{Role: "user", Parts: []string{"hi"}}}, Stop: []string{"x"},
+					Messages: []aigateway.Message{{Role: "user", Parts: aigateway.Text("hi")}}, Stop: []string{"x"},
 				},
 			},
 		},

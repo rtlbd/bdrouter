@@ -31,7 +31,8 @@ import (
 type fixture struct {
 	*testing.T
 	owner    *pgx.Conn
-	pool     *pgxpool.Pool // role bdrouter_app
+	pool     *pgxpool.Pool // role bdrouter_worker
+	app      *pgxpool.Pool // role bdrouter_app
 	staff    *pgxpool.Pool // role bdrouter_staff
 	store    FileStore
 	service  *Service
@@ -41,17 +42,16 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	staff, err := database.OpenPool(t.Context(), roles.Staff)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(staff.Close)
-	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), staff: staff, pool: pool, registry: prometheus.NewRegistry(),
+	pool := open(roles.Worker)
+	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), staff: open(roles.Staff), app: open(roles.App), pool: pool, registry: prometheus.NewRegistry(),
 		store: FileStore{Path: filepath.Join(t.TempDir(), "heads.jsonl")}, logged: &bytes.Buffer{}}
 	f.service = New(pool, f.store, config.Intervals{AuditExport: time.Hour, AuditVerify: time.Hour},
 		slog.New(slog.NewTextHandler(f.logged, nil)), f.registry)
@@ -74,7 +74,7 @@ func (f *fixture) write(n int) {
 		row := shapes[i%len(shapes)]
 		begin := f.staff.Begin
 		if row.Actor.kind == "user" {
-			begin = f.pool.Begin
+			begin = f.app.Begin
 		}
 		tx, err := begin(f.Context())
 		if err == nil {

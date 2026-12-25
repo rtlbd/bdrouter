@@ -79,7 +79,9 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
-// AddItem opens an item, unless one with the same code and subject is open already.
+// AddItem opens an item, unless one with the same code and subject, opened by the same role of the
+// database, is open already. The statement names no index: that would need the right to read the table,
+// which only the worker has.
 func AddItem(ctx context.Context, db wallet.Execer, i Item) error {
 	expected, err1 := itemJSON(i.Expected)
 	observed, err2 := itemJSON(i.Observed)
@@ -90,7 +92,7 @@ func AddItem(ctx context.Context, db wallet.Execer, i Item) error {
 		INSERT INTO reconciliation_items (id, run_id, code, subject_type, subject_id, expected, observed,
 		                                  delta_micros, currency, severity)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''), $10)
-		ON CONFLICT (code, subject_type, subject_id) WHERE status = 'open' DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		ids.New(), i.RunID, string(i.Code), string(i.SubjectType), i.SubjectID, expected, observed,
 		i.DeltaMicros, i.Currency, string(i.Severity))
 	if err != nil {

@@ -94,7 +94,7 @@ func (g *gate) killCore() {
 	g.t.Helper()
 	g.reached()
 	docker(g.t, "kill", env.container("core"))
-	if _, err := env.app.Exec(g.t.Context(), "SELECT pg_terminate_backend(pid) "+atTheGate); err != nil {
+	if _, err := env.worker.Exec(g.t.Context(), "SELECT pg_terminate_backend(pid) "+atTheGate); err != nil {
 		g.t.Fatal(err)
 	}
 	waitFor(g.t, "the end of the statement", 10*time.Second, func() bool { return one[int64](g.t, env.db, "SELECT count(*) "+atTheGate) == 0 })
@@ -125,7 +125,7 @@ func start(t *testing.T, service string) {
 		}
 	case "postgres":
 		waitFor(t, "connections to PostgreSQL", 20*time.Second, func() bool {
-			return errors.Join(env.db.Ping(t.Context()), env.owner.Ping(t.Context()), env.app.Ping(t.Context()), env.gateway.Ping(t.Context())) == nil
+			return errors.Join(env.db.Ping(t.Context()), env.owner.Ping(t.Context()), env.worker.Ping(t.Context()), env.gateway.Ping(t.Context())) == nil
 		})
 	}
 }

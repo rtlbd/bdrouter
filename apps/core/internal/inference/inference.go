@@ -58,12 +58,16 @@ const retryAfter = "5"
 
 // Routes returns the endpoints of the Inference API.
 func (s *Service) Routes() []httpserver.Route {
-	return []httpserver.Route{{Pattern: "POST /v1/chat/completions", Handler: http.HandlerFunc(s.chatCompletions)}}
+	return []httpserver.Route{
+		{Pattern: "POST /v1/chat/completions", Handler: http.HandlerFunc(s.chatCompletions)},
+		{Pattern: "GET /v1/models", Handler: http.HandlerFunc(s.listModels)},
+		{Pattern: "GET /v1/models/{model...}", Handler: http.HandlerFunc(s.getModel)}, // a slug can have a slash
+	}
 }
 
 func (s *Service) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	access, err := s.authenticate(r)
+	access, err := s.authenticate(r, apikeys.ScopeInference)
 	if err != nil {
 		s.refuse(w, r, err)
 		return
@@ -144,9 +148,9 @@ func writeError(w http.ResponseWriter, r *http.Request, e httpserver.APIError) {
 	httpserver.WriteOpenAIError(w, r, e)
 }
 
-// authenticate returns what the key of a request may do. It asks about the address first, which
+// authenticate returns what the key of a request may do, if it has the scope. It asks about the address first, which
 // costs nothing, and counts a request without a valid key for it.
-func (s *Service) authenticate(r *http.Request) (apikeys.Access, error) {
+func (s *Service) authenticate(r *http.Request, scope string) (apikeys.Access, error) {
 	ip := clientip.Of(r, s.trustedProxies)
 	scheme, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !strings.EqualFold(scheme, "Bearer") {
@@ -156,7 +160,7 @@ func (s *Service) authenticate(r *http.Request) (apikeys.Access, error) {
 		s.limiter.AddressRefused()
 		return apikeys.Access{}, &refusal{errAddressLimited, d.RetryAfter}
 	}
-	access, err := s.keys.Check(r.Context(), key, apikeys.ScopeInference, ip)
+	access, err := s.keys.Check(r.Context(), key, scope, ip)
 	switch {
 	case errors.Is(err, apikeys.ErrInvalid):
 		prefix := ""
@@ -215,11 +219,11 @@ func amount(micros int64, currency string) string {
 
 // admitted is a request with a hold.
 type admitted struct {
-	id        uuid.UUID
-	routeID   uuid.UUID
-	modelSlug string
-	versions  pricing.Versions
-	upstream  aigateway.ChatRequest
+	id              uuid.UUID
+	providerModelID uuid.UUID
+	modelSlug       string
+	versions        pricing.Versions
+	upstream        aigateway.ChatRequest
 
 	maxDuration time.Duration // of the call to the gateway
 	admittedAt  time.Time
@@ -248,7 +252,7 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 	limit := outputCap(call.requestedCap, route.DefaultOutputCap, route.MaxOutputTokens, current.PlatformOutputCap)
 	header.Set("X-Bdrouter-Max-Output-Tokens", strconv.FormatInt(limit, 10))
 
-	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, access.Currency)
+	versions, err := s.prices.Current(ctx, route.ModelID, route.ProviderModelID, access.Currency, current.FXMaxAge)
 	if errors.Is(err, pricing.ErrUnavailable) {
 		s.alert("pricing_unavailable", httpserver.RequestID(ctx), "model", route.ModelSlug)
 		return admitted{}, refused(errPricing)
@@ -269,7 +273,7 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 	}
 
 	a := admitted{
-		id: httpserver.RequestID(ctx), routeID: route.RouteID, modelSlug: route.ModelSlug, versions: versions,
+		id: httpserver.RequestID(ctx), providerModelID: route.ProviderModelID, modelSlug: route.ModelSlug, versions: versions,
 		upstream: call.upstream, maxDuration: current.MaxRequestDuration,
 	}
 	a.upstream.AttemptID, a.upstream.RequestID, a.upstream.OrgID = ids.New(), a.id, access.OrgID
@@ -283,6 +287,9 @@ func (s *Service) admit(ctx context.Context, header http.Header, access apikeys.
 		Expiry: a.maxDuration + gatewayRetryBudget + evidenceGrace,
 	})
 	a.admittedAt = time.Now()
+	if errors.Is(err, billing.ErrDraining) {
+		return admitted{}, refused(errUnavailable)
+	}
 	if errors.Is(err, wallet.ErrNotAdmitted) {
 		return admitted{}, s.notAdmitted(ctx, access.OrgID, quote.HoldMicros)
 	}
@@ -499,12 +506,7 @@ func (s *Service) fail(ctx context.Context, a admitted, f failure, got progress)
 		return
 	}
 	if e.Reason == aigateway.ReasonCapNotEnforced {
-		// Without the cap, a hold is no upper bound. No further request may use the route.
-		disable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := s.catalog.DisableRoute(disable, a.routeID); err != nil {
-			s.alert("route_not_disabled", a.id, "error", err.Error())
-		}
+		s.withdrawCap(ctx, a, catalog.CapNotEnforced)
 	}
 	if billing.Unknown(e.BilledUsage) {
 		s.release(ctx, a, result, nil)
@@ -524,6 +526,20 @@ func (s *Service) fail(ctx context.Context, a admitted, f failure, got progress)
 		s.settled(a, closed, err)
 	default:
 		s.settle(ctx, a, readUsage(a, e.BilledUsage), result, got)
+	}
+}
+
+// withdrawCap stops every route of the provider model. Without the cap, a hold is no upper bound, so no
+// further request may use them.
+func (s *Service) withdrawCap(ctx context.Context, a admitted, found catalog.CapFinding) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	stopped, err := s.catalog.WithdrawCap(ctx, a.providerModelID, found)
+	switch {
+	case err != nil:
+		s.alert("route_not_disabled", a.id, "error", err.Error())
+	case stopped:
+		s.alert("route_stopped", a.id, "model", a.modelSlug, "provider_model_id", a.providerModelID.String(), "finding", string(found))
 	}
 }
 

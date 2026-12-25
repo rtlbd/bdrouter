@@ -42,6 +42,15 @@ func TestComposeUsesThePin(t *testing.T) {
 	}
 }
 
+// TestTheAdapterKnowsThePin compares the pin with the version that the Admin API shows.
+func TestTheAdapterKnowsThePin(t *testing.T) {
+	adapter := string(readFile(t, "../../apps/core/internal/aigateway/bifrost/platform.go"))
+	match := regexp.MustCompile(`(?m)^const Version = "(.+)"$`).FindStringSubmatch(adapter)
+	if match == nil || !strings.Contains(string(readFile(t, deployDir+"VERSION")), "\nBIFROST_VERSION="+match[1]+"\n") {
+		t.Errorf("the adapter has %q", match)
+	}
+}
+
 // TestStopGracePeriods compares how long Docker waits for a process to stop with how
 // long a request in flight may take. Docker kills a process that is slower, and the
 // requests with it.
@@ -93,7 +102,7 @@ func TestJobsStopWithinTheirGrace(t *testing.T) {
 	grace := constantOfCore(t, "cmd/bdrouter/process.go", "jobGrace")
 	for file, name := range map[string]string{
 		"internal/audit/chain.go":                   "writeTimeout",
-		"internal/billing/billing.go":               "attemptTimeout",
+		"internal/billing/billing.go":               "AttemptTimeout",
 		"internal/reconciliation/reconciliation.go": "writeTimeout",
 		"internal/retention/retention.go":           "stopGrace",
 	} {

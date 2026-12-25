@@ -20,9 +20,10 @@ func validEnv() map[string]string {
 }
 
 const (
-	appURL   = "postgres://bdrouter_app:dev-only-password@db:5432/bdrouter?sslmode=disable"
-	staffURL = "postgres://bdrouter_staff:dev-only-password@db:5432/bdrouter?sslmode=disable"
-	ownerURL = "postgres://bdrouter_owner:dev-only-password@db:5432/bdrouter?sslmode=disable"
+	appURL    = "postgres://bdrouter_app:dev-only-password@db:5432/bdrouter?sslmode=disable"
+	workerURL = "postgres://bdrouter_worker:dev-only-password@db:5432/bdrouter?sslmode=disable"
+	staffURL  = "postgres://bdrouter_staff:dev-only-password@db:5432/bdrouter?sslmode=disable"
+	ownerURL  = "postgres://bdrouter_owner:dev-only-password@db:5432/bdrouter?sslmode=disable"
 )
 
 func customerEnv() map[string]string {
@@ -265,12 +266,14 @@ func TestLoadServeRejectsWithoutEchoingTheValue(t *testing.T) {
 
 func workerEnv() map[string]string {
 	return map[string]string{
-		"BDROUTER_ENVIRONMENT":   "development",
-		"DATABASE_URL":           appURL,
-		"GATEWAY_BASE_URL":       "http://gateway:8080",
-		"GATEWAY_ADMIN_USERNAME": "dev-only-admin",
-		"GATEWAY_ADMIN_PASSWORD": "dev-only-admin-password",
-		"AUDIT_HEAD_FILE":        "/var/lib/audit-heads/heads.jsonl",
+		"BDROUTER_ENVIRONMENT":                "development",
+		"WORKER_DATABASE_URL":                 workerURL,
+		"GATEWAY_BASE_URL":                    "http://gateway:8080",
+		"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT": "dev-only-profile-key",
+		"GATEWAY_CANARY_PROVIDER":             "a-provider",
+		"GATEWAY_ADMIN_USERNAME":              "dev-only-admin",
+		"GATEWAY_ADMIN_PASSWORD":              "dev-only-admin-password",
+		"AUDIT_HEAD_FILE":                     "/var/lib/audit-heads/heads.jsonl",
 	}
 }
 
@@ -279,12 +282,13 @@ func TestLoadWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Evidence.Username.Reveal() != "dev-only-admin" || c.Evidence.Password.Reveal() != "dev-only-admin-password" ||
+	if c.Database.Reveal() != workerURL || c.Gateway.ManagedDefaultKey.Reveal() != "dev-only-profile-key" || c.Gateway.CanaryProvider != "a-provider" ||
+		c.Gateway.BaseURL.String() != "http://gateway:8080" || c.Evidence.Username.Reveal() != "dev-only-admin" || c.Evidence.Password.Reveal() != "dev-only-admin-password" ||
 		c.Evidence.BaseURL.String() != "http://gateway:8080" || c.InternalAddr != "127.0.0.1:9090" {
 		t.Error("values were not read")
 	}
 	if want := (Intervals{5 * time.Second, 30 * time.Second, 5 * time.Second, 5 * time.Minute,
-		5 * time.Minute, 15 * time.Minute, 15 * time.Minute}); c.Intervals != want {
+		5 * time.Minute, 15 * time.Minute, 15 * time.Minute, 2 * time.Second, 15 * time.Minute, time.Minute, time.Minute}); c.Intervals != want {
 		t.Errorf("intervals %+v, want %+v", c.Intervals, want)
 	}
 	_, err = LoadWorker(lookup(nil))
@@ -295,7 +299,8 @@ func TestLoadWorker(t *testing.T) {
 	}
 	for name, values := range map[string][]string{
 		"SETTLEMENT_INTERVAL": {"5", "0s", "-1s", "99ms", "61m", "soon"}, "SWEEPER_INTERVAL": {"x"},
-		"AUDIT_EXPORT_INTERVAL": {"x"}, "AUDIT_VERIFY_INTERVAL": {"x"}, "CLEAN_UP_INTERVAL": {"x"}, "AUDIT_HEAD_FILE": {"heads.jsonl"},
+		"AUDIT_EXPORT_INTERVAL": {"x"}, "AUDIT_VERIFY_INTERVAL": {"x"}, "CLEAN_UP_INTERVAL": {"x"},
+		"ROUTE_PROBE_INTERVAL": {"x"}, "DRIFT_CHECK_INTERVAL": {"x"}, "GATEWAY_CHECK_INTERVAL": {"x"}, "SPEND_CHECK_INTERVAL": {"x"}, "AUDIT_HEAD_FILE": {"heads.jsonl"},
 		"OUTBOX_INTERVAL": {"x"}, "RECONCILIATION_INTERVAL": {"x"}, "MIGRATE_DATABASE_URL": {"postgres://owner@db/bdrouter"},
 	} {
 		for _, value := range values {
@@ -331,7 +336,7 @@ func TestEveryProcessHasItsOwnSecrets(t *testing.T) {
 		"api": {"CUSTOMER_SESSION_KEY", "CUSTOMER_CSRF_KEY", "CUSTOMER_TOTP_KEY", "CUSTOMER_TOTP_KEY_PREVIOUS", "API_KEY_PEPPER",
 			"API_KEY_PEPPER_PREVIOUS"},
 		"admin":   {"STAFF_DATABASE_URL", "STAFF_SESSION_KEY", "STAFF_CSRF_KEY", "STAFF_TOTP_KEY", "STAFF_TOTP_KEY_PREVIOUS"},
-		"worker":  {"GATEWAY_ADMIN_USERNAME", "GATEWAY_ADMIN_PASSWORD"},
+		"worker":  {"WORKER_DATABASE_URL", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "GATEWAY_ADMIN_USERNAME", "GATEWAY_ADMIN_PASSWORD"},
 		"migrate": {"MIGRATE_DATABASE_URL"},
 	}
 	for command, env := range map[string]func() map[string]string{"edge": edgeEnv, "api": apiEnv, "admin": adminEnv, "worker": workerEnv} {
@@ -405,19 +410,21 @@ func TestEachAddressHasItsRole(t *testing.T) {
 		"edge":    func(get func(string) string) error { _, err := LoadEdge(get); return err },
 		"api":     func(get func(string) string) error { _, err := LoadAPI(get); return err },
 		"admin":   func(get func(string) string) error { _, err := LoadAdmin(get); return err },
+		"jobs":    func(get func(string) string) error { _, err := LoadJobs(get); return err },
 		"worker":  func(get func(string) string) error { _, err := LoadWorker(get); return err },
 		"staff":   func(get func(string) string) error { _, err := LoadStaff(get); return err },
 		"rotate":  func(get func(string) string) error { _, err := LoadRotateTOTP(get); return err },
 		"migrate": func(get func(string) string) error { _, err := LoadMigrate(get); return err },
 		"seed":    func(get func(string) string) error { _, err := LoadDevSeed(get); return err },
 	}
-	urls := map[string]string{RoleApp: appURL, RoleStaff: staffURL, RoleOwner: ownerURL, "postgres": "postgres://postgres@db/bdrouter", "": "postgres://db/bdrouter"}
+	urls := map[string]string{RoleApp: appURL, RoleWorker: workerURL, RoleStaff: staffURL, RoleOwner: ownerURL, "postgres": "postgres://postgres@db/bdrouter", "": "postgres://db/bdrouter"}
 	for _, c := range []struct {
 		command, address, role string
 		env                    func() map[string]string
 	}{
 		{"serve", "DATABASE_URL", RoleApp, validEnv}, {"serve", "STAFF_DATABASE_URL", RoleStaff, validEnv},
-		{"edge", "DATABASE_URL", RoleApp, edgeEnv}, {"api", "DATABASE_URL", RoleApp, apiEnv}, {"worker", "DATABASE_URL", RoleApp, workerEnv},
+		{"jobs", "WORKER_DATABASE_URL", RoleWorker, workerEnv},
+		{"edge", "DATABASE_URL", RoleApp, edgeEnv}, {"api", "DATABASE_URL", RoleApp, apiEnv}, {"worker", "WORKER_DATABASE_URL", RoleWorker, workerEnv},
 		{"admin", "STAFF_DATABASE_URL", RoleStaff, adminEnv}, {"staff", "STAFF_DATABASE_URL", RoleStaff, staffEnv},
 		{"rotate", "DATABASE_URL", RoleApp, rotateEnv}, {"rotate", "STAFF_DATABASE_URL", RoleStaff, rotateEnv},
 		{"migrate", "MIGRATE_DATABASE_URL", RoleOwner, seedEnv}, {"seed", "MIGRATE_DATABASE_URL", RoleOwner, seedEnv},
@@ -436,13 +443,22 @@ func TestEachAddressHasItsRole(t *testing.T) {
 			t.Errorf("%s accepts another role by a parameter of %s", c.command, c.address)
 		}
 	}
-	for command, env := range map[string]map[string]string{
-		"edge": with(edgeEnv(), staffEnv()), "api": with(apiEnv(), staffEnv()), "worker": with(workerEnv(), map[string]string{"STAFF_DATABASE_URL": staffURL}),
-		"admin": with(adminEnv(), customerEnv()), "staff": with(staffEnv(), customerEnv()),
-	} {
-		if err := load[command](lookup(env)); err == nil || !strings.Contains(err.Error(), "DATABASE_URL must not be given to \"bdrouter "+command+"\"") {
-			t.Errorf("%s with the addresses of both roles: %v", command, err)
+	addresses := map[string]string{"DATABASE_URL": appURL, "WORKER_DATABASE_URL": workerURL, "STAFF_DATABASE_URL": staffURL}
+	for command, env := range map[string]func() map[string]string{"edge": edgeEnv, "api": apiEnv, "worker": workerEnv, "admin": adminEnv, "staff": staffEnv} {
+		own := env()
+		for name, url := range addresses {
+			if own[name] != "" {
+				continue
+			}
+			if err := load[command](lookup(with(env(), map[string]string{name: url}))); err == nil ||
+				!strings.Contains(err.Error(), name+" must not be given to \"bdrouter "+command+"\"") {
+				t.Errorf("%s with %s: %v", command, name, err)
+			}
 		}
+	}
+	if err := load["rotate"](lookup(with(rotateEnv(), map[string]string{"WORKER_DATABASE_URL": workerURL}))); err == nil ||
+		!strings.Contains(err.Error(), "WORKER_DATABASE_URL must not be given") {
+		t.Errorf("rotate with the address of the worker: %v", err)
 	}
 }
 
@@ -557,7 +573,7 @@ func TestDevelopmentSecretsAreRefusedOutsideDevelopment(t *testing.T) {
 		{"admin", adminEnv, []string{"STAFF_DATABASE_URL", "VALKEY_URL", "STAFF_SESSION_KEY", "STAFF_CSRF_KEY", "STAFF_TOTP_KEY"}},
 		{"staff", staffEnv, []string{"STAFF_DATABASE_URL"}},
 		{"rotate", rotateEnv, []string{"STAFF_DATABASE_URL", "DATABASE_URL", "STAFF_TOTP_KEY", "STAFF_TOTP_KEY_PREVIOUS", "CUSTOMER_TOTP_KEY"}},
-		{"worker", workerEnv, []string{"DATABASE_URL", "GATEWAY_ADMIN_USERNAME", "GATEWAY_ADMIN_PASSWORD"}},
+		{"worker", workerEnv, []string{"WORKER_DATABASE_URL", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "GATEWAY_ADMIN_USERNAME", "GATEWAY_ADMIN_PASSWORD"}},
 		{"migrate", func() map[string]string { return maps.Clone(migrate) }, []string{"MIGRATE_DATABASE_URL"}},
 		{"seed", seedEnv, []string{"MIGRATE_DATABASE_URL", "API_KEY_PEPPER"}},
 	} {

@@ -20,63 +20,76 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
 
-// The rights of the three roles that are not the owner, on every table. A right on some columns only
+// The rights of the four roles that are not the owner, on every table. A right on some columns only
 // names them. A migration that makes a table or grants something changes this list, and so says in the
 // review what each role gains:
 //   - bdrouter_app never gets a table of staff, and only reads what staff decide: limits, the catalog,
-//     prices, rates.
+//     prices, rates. It neither reads nor changes what the background jobs find.
+//   - bdrouter_worker has the rights of bdrouter_app. It has a line where it has more.
 //   - bdrouter_staff never sees a hash or an encrypted secret of a customer, and never writes a balance,
 //     a hold or the ledger.
 //   - nobody gets a partition, which would be a way around the rights on its table.
 const wantRights = `
 api_keys
-  app: INSERT SELECT UPDATE(allowed_ips allowed_models expires_at last_used_at name pepper_version revoked_at rpm_limit scopes secret_hash status tpm_limit)
+  app: INSERT SELECT UPDATE(allowed_ips allowed_models expires_at name pepper_version revoked_at rpm_limit scopes secret_hash status tpm_limit)
   ro: SELECT(allowed_ips allowed_models created_at created_by expires_at id key_prefix last4 last_used_at name org_id pepper_version revoked_at rpm_limit scopes status tpm_limit)
   staff: SELECT(id org_id)
+  worker: INSERT SELECT UPDATE(allowed_ips allowed_models expires_at last_used_at name pepper_version revoked_at rpm_limit scopes secret_hash status tpm_limit)
 approval_requests
-  app: SELECT(id kind status)
+  app: nothing
   ro: SELECT
   staff: INSERT(amount_micros currency id kind payload reason requested_by subject_id subject_type) SELECT UPDATE(decided_at decided_by single_operator status)
+  worker: SELECT(id kind status)
 audit_chain
   app: nothing
   ro: nothing
   staff: nothing
 audit_head_exports
-  app: INSERT(row_hash seq) SELECT
+  app: nothing
   ro: SELECT
   staff: nothing
+  worker: INSERT(row_hash seq) SELECT
 audit_logs
-  app: INSERT(action actor_id actor_type after before id ip org_id target_id target_type user_agent) SELECT
+  app: INSERT(action actor_id actor_type after before id ip org_id target_id target_type user_agent)
   ro: SELECT
   staff: INSERT(action actor_id actor_type after before id ip org_id target_id target_type user_agent) SELECT
+  worker: INSERT(action actor_id actor_type after before id ip org_id target_id target_type user_agent) SELECT
 email_tokens
-  app: DELETE INSERT SELECT UPDATE(used_at)
+  app: INSERT SELECT UPDATE(used_at)
   ro: SELECT(created_at expires_at id purpose used_at user_id)
   staff: nothing
+  worker: DELETE INSERT SELECT UPDATE(used_at)
 fx_rates
   app: SELECT
   ro: SELECT
-  staff: SELECT(id rate)
+  staff: INSERT SELECT UPDATE(effective_to)
+gateway_observations
+  app: nothing
+  ro: SELECT
+  staff: SELECT
+  worker: INSERT SELECT UPDATE(checked_at detail reason status)
 gateway_profiles
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: SELECT
 idempotency_keys
   app: DELETE INSERT SELECT UPDATE(locked_until resource_id resource_type response_body response_status state)
   ro: SELECT
   staff: DELETE INSERT SELECT UPDATE(locked_until resource_id resource_type response_body response_status state)
 inference_requests
-  app: INSERT SELECT UPDATE(completed_at duration_ms error_code error_type evidence_until fault_domain first_byte_at http_status outcome output_estimate pending_outcome served_model served_provider settle_after settle_attempts settle_rule status termination_cause ttfb_ms upstream_retries upstream_status)
+  app: INSERT SELECT UPDATE(completed_at duration_ms error_code error_type evidence_until fault_domain first_byte_at http_status outcome output_estimate pending_outcome served_model served_provider settle_after settle_rule status termination_cause ttfb_ms upstream_retries upstream_status)
   ro: SELECT
   staff: SELECT
+  worker: INSERT SELECT UPDATE(completed_at duration_ms error_code error_type evidence_until fault_domain first_byte_at http_status outcome output_estimate pending_outcome served_model served_provider settle_after settle_attempts settle_rule status termination_cause ttfb_ms upstream_retries upstream_status)
 ledger_accounts
   app: INSERT SELECT
   ro: SELECT
   staff: SELECT
 ledger_balance_checkpoints
-  app: INSERT SELECT
+  app: nothing
   ro: SELECT
   staff: nothing
+  worker: INSERT(account_id as_of_entry_id balance_micros currency) SELECT
 ledger_entries
   app: INSERT SELECT
   ro: SELECT
@@ -88,15 +101,15 @@ ledger_transactions
 model_price_versions
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: INSERT SELECT UPDATE(effective_to)
 model_routes
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: INSERT(gateway_profile_id id model_id provider_model_id) SELECT UPDATE(status updated_at)
 models
   app: SELECT
   ro: SELECT
-  staff: SELECT(id slug)
+  staff: INSERT(description display_name family id modality slug visibility) SELECT UPDATE(description display_name family status updated_at visibility)
 org_limits
   app: SELECT
   ro: SELECT
@@ -114,9 +127,10 @@ organizations
   ro: SELECT
   staff: SELECT UPDATE(status updated_at)
 outbox_events
-  app: DELETE INSERT SELECT UPDATE(attempts available_at processed_at)
+  app: INSERT
   ro: SELECT
   staff: nothing
+  worker: DELETE INSERT SELECT UPDATE(attempts available_at processed_at)
 partitions of inference_requests
   app: nothing
   ro: nothing
@@ -128,31 +142,39 @@ partitions of usage_records
 provider_models
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: INSERT(capabilities context_window default_output_cap id max_output_tokens modality provider_id status upstream_model_id) SELECT UPDATE(cap_verified capabilities context_window default_output_cap max_output_tokens modality status updated_at usage_reliability)
 provider_price_versions
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: INSERT SELECT UPDATE(effective_to)
 providers
   app: SELECT
   ro: SELECT
-  staff: nothing
+  staff: INSERT(display_name gateway_provider_name id kind slug status) SELECT UPDATE(display_name status updated_at)
 reconciliation_items
-  app: INSERT(code currency delta_micros expected id observed run_id severity subject_id subject_type) SELECT
+  app: INSERT(code currency delta_micros expected id observed run_id severity subject_id subject_type)
   ro: SELECT
   staff: nothing
+  worker: INSERT(code currency delta_micros expected id observed run_id severity subject_id subject_type) SELECT
 reconciliation_runs
-  app: INSERT SELECT UPDATE(finished_at status summary)
+  app: nothing
   ro: SELECT
   staff: nothing
+  worker: INSERT(id kind window_end window_start) SELECT UPDATE(finished_at status summary)
+route_probes
+  app: nothing
+  ro: SELECT
+  staff: INSERT(id requested_by route_id) SELECT
+  worker: SELECT UPDATE(attempt_id locked_until status)
 security_events
   app: INSERT(actor_id actor_type detail id ip kind org_id)
   ro: SELECT
   staff: INSERT(actor_id actor_type detail id ip kind org_id)
 sessions
-  app: DELETE INSERT SELECT UPDATE(last_seen_at mfa_verified_at revoked_at token_hash)
+  app: INSERT SELECT UPDATE(last_seen_at mfa_verified_at revoked_at token_hash)
   ro: SELECT(created_at expires_at id ip last_seen_at mfa_verified_at revoked_at user_agent user_id)
   staff: SELECT(revoked_at user_id) UPDATE(revoked_at)
+  worker: DELETE INSERT SELECT UPDATE(last_seen_at mfa_verified_at revoked_at token_hash)
 staff_recovery_codes
   app: nothing
   ro: SELECT(created_at id staff_user_id used_at)
@@ -168,11 +190,12 @@ staff_users
 system_settings
   app: SELECT
   ro: SELECT
-  staff: SELECT
+  staff: SELECT UPDATE(updated_at updated_by value)
 usage_records
-  app: INSERT SELECT
+  app: INSERT
   ro: SELECT
   staff: SELECT
+  worker: INSERT SELECT
 user_mfa_factors
   app: DELETE INSERT SELECT UPDATE(confirmed_at failed_codes last_used_step secret_encrypted)
   ro: SELECT(confirmed_at created_at failed_codes id last_used_step type user_id)
@@ -188,7 +211,7 @@ users
 wallet_reservations
   app: INSERT SELECT UPDATE(captured_micros closed_at closed_by lease_owner lease_until status)
   ro: SELECT
-  staff: SELECT(amount_micros status wallet_id)
+  staff: SELECT(amount_micros lease_until request_id status wallet_id)
 wallets
   app: INSERT SELECT UPDATE(balance_micros non_refundable_micros reserved_micros updated_at)
   ro: SELECT
@@ -203,20 +226,28 @@ chain_audit_row() definer
 check_actor()
 check_ledger_approval()
 check_ledger_balance()
+check_model_activation() definer
 check_reservation_change()
+check_route_activation() definer
 check_wallet_balance_after()
-delete_expired_idempotency_keys() definer app
-delete_expired_security_events() definer app
-delete_expired_staff_sessions() definer app
-disable_model_route(uuid) definer app
-expire_approval_requests() definer app
+delete_expired_idempotency_keys() definer worker
+delete_expired_security_events() definer worker
+delete_expired_staff_sessions() definer worker
+expire_approval_requests() definer worker
+finish_route_probe(uuid,uuid,text) definer worker
 keep_decided_request()
 keep_version_immutable()
+model_unmet(uuid) staff
+record_route_check(uuid,text) definer worker
 refuse_ledger_type()
 reject_change()
 require_approved_request()
 require_own_ledger_transaction()
+route_unmet(uuid,boolean) staff
 set_created_xid()
+stop_unfit_routes() definer
+withdraw_output_cap(uuid,text) definer app worker
+withdraw_verification()
 `
 
 // The table of idempotency keys is the only one that both roles write whole rows of.
@@ -230,15 +261,17 @@ func TestPrivileges(t *testing.T) {
 	roles := dbtest.NewWithRoles(t)
 	owner := migrationstest.Connect(t, roles.Owner)
 	// The worst bootstrap: everything is granted by default. The migrations must win.
-	const everyone = " TO PUBLIC, bdrouter_app, bdrouter_staff, bdrouter_ro"
-	expect(t, owner, "", "", "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO bdrouter_app, bdrouter_staff, bdrouter_ro",
+	const everyone = " TO PUBLIC, bdrouter_app, bdrouter_worker, bdrouter_staff, bdrouter_ro"
+	expect(t, owner, "", "", "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO bdrouter_app, bdrouter_worker, bdrouter_staff, bdrouter_ro",
 		"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES"+everyone, "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS"+everyone)
 	migrationstest.Migrate(t, roles)
 
 	compare(t, "rights", wantRights, query[string](t, owner, `
 		SELECT CASE WHEN c.relispartition THEN 'partitions of ' || (SELECT inhparent::regclass FROM pg_inherits WHERE inhrelid = c.oid)
 		            ELSE c.relname::text END || E'\n' || string_agg(format('  %s: %s', role, coalesce(rights, 'nothing')), E'\n' ORDER BY role)
-		  FROM pg_class c, unnest(ARRAY['app', 'staff', 'ro']) AS role, LATERAL (
+		             FILTER (WHERE role <> 'worker' OR rights IS DISTINCT FROM of_app)
+		  FROM (SELECT c.oid, c.relname, c.relispartition, role, rights, max(rights) FILTER (WHERE role = 'app') OVER (PARTITION BY c.oid) AS of_app
+		  FROM pg_class c, unnest(ARRAY['app', 'staff', 'ro', 'worker']) AS role, LATERAL (
 			SELECT string_agg(CASE WHEN has_table_privilege('bdrouter_' || role, c.oid, p) THEN p ELSE p || '(' || (
 			           SELECT string_agg(attname, ' ' ORDER BY attname) FROM pg_attribute
 			            WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped AND has_column_privilege('bdrouter_' || role, c.oid, attnum, p)
@@ -246,13 +279,13 @@ func TestPrivileges(t *testing.T) {
 			  FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS p
 			 WHERE has_table_privilege('bdrouter_' || role, c.oid, p)
 			    OR p IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') AND has_any_column_privilege('bdrouter_' || role, c.oid, p)) AS r
-		 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind NOT IN ('i', 'I', 'c', 't')
+		 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind NOT IN ('i', 'I', 'c', 't')) AS c
 		 GROUP BY c.oid, c.relname, c.relispartition ORDER BY 1`))
 	compare(t, "functions", wantFunctions, query[string](t, owner, `
 		SELECT concat_ws(' ', p.oid::regprocedure, CASE WHEN prosecdef THEN 'definer' END, CASE WHEN prosecdef AND
 		                 NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (proconfig), false) THEN 'WITHOUT A SEARCH PATH' END,
 		                 CASE WHEN proowner <> 'bdrouter_owner'::regrole THEN 'OF ANOTHER OWNER' END,
-		                 (SELECT string_agg(role, ' ') FROM unnest(ARRAY['app', 'staff', 'ro']) AS role
+		                 (SELECT string_agg(role, ' ') FROM unnest(ARRAY['app', 'staff', 'ro', 'worker']) AS role
 		                   WHERE has_function_privilege('bdrouter_' || role, p.oid, 'EXECUTE')))
 		  FROM pg_proc p WHERE pronamespace = 'public'::regnamespace
 		   AND NOT EXISTS (SELECT FROM pg_depend WHERE classid = 'pg_proc'::regclass AND objid = p.oid AND deptype = 'e')
@@ -264,18 +297,20 @@ func TestPrivileges(t *testing.T) {
 	// with a secret in them have to be.
 	secrets := query[string](t, owner, `
 		SELECT role || ' ' || string_agg(c.relname || '.' || a.attname, ' ' ORDER BY c.relname, a.attname)
-		  FROM unnest(ARRAY['app', 'staff', 'ro']) AS role, pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+		  FROM unnest(ARRAY['app', 'staff', 'ro', 'worker']) AS role, pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
 		 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND a.attnum > 0
 		   AND a.attname ~ 'hash|secret|encrypted|token|password' AND a.attname !~ '_tokens$'
 		   AND has_column_privilege('bdrouter_' || role, c.oid, a.attnum, 'SELECT')
 		 GROUP BY role ORDER BY role`)
 	const chain = "audit_head_exports.row_hash audit_logs.prev_hash audit_logs.row_hash "
+	const ofCustomers = "email_tokens.token_hash idempotency_keys.request_hash sessions.token_hash " +
+		"user_mfa_factors.secret_encrypted user_recovery_codes.code_hash users.password_hash"
 	want := []string{
-		"app api_keys.secret_hash " + chain + "email_tokens.token_hash idempotency_keys.request_hash sessions.token_hash " +
-			"user_mfa_factors.secret_encrypted user_recovery_codes.code_hash users.password_hash",
+		"app api_keys.secret_hash " + ofCustomers,
 		"ro " + chain + "idempotency_keys.request_hash",
 		"staff audit_logs.prev_hash audit_logs.row_hash idempotency_keys.request_hash staff_recovery_codes.code_hash " +
 			"staff_sessions.token_hash staff_users.password_hash staff_users.totp_secret_encrypted",
+		"worker api_keys.secret_hash " + chain + ofCustomers,
 	}
 	if got := strings.Join(secrets, "\n"); got != strings.Join(want, "\n") {
 		t.Errorf("columns with a hash or a secret that a role may read:\n%s", got)
@@ -400,14 +435,30 @@ func TestTheRoleOfStaffDoesNotActForCustomers(t *testing.T) {
 		"make an event":            "INSERT INTO outbox_events (id, topic, payload) VALUES (gen_random_uuid(), 'request_settled', '{}')",
 		"make an approved request": "INSERT INTO approval_requests (id, kind, subject_type, payload, reason, requested_by, status) VALUES (gen_random_uuid(), 'refund', 'x', '{}', 'x', gen_random_uuid(), 'approved')",
 		"change what was asked":    "UPDATE approval_requests SET payload = '{}'",
-		"change a setting":         "UPDATE system_settings SET value = '0'",
+		"make a setting":           "INSERT INTO system_settings (key, value) VALUES ('fx_max_age', '1')",
 		"forge a row of a user":    fmt.Sprintf(auditRow, "'user', gen_random_uuid(), NULL, 'api_key.created', 'api_key', NULL, NULL, NULL, NULL, NULL"),
 		"forge an event of a user": "INSERT INTO security_events (id, kind, actor_type) VALUES (gen_random_uuid(), 'login_failed', 'user')",
 		"change the audit log":     "UPDATE audit_logs SET action = 'x'",
 		"export a head":            "INSERT INTO audit_head_exports (seq, row_hash) VALUES (1, sha256('a'))",
 		"expire the requests":      "SELECT expire_approval_requests()",
 		"delete the events":        "SELECT delete_expired_security_events()",
-		"disable a route":          "SELECT disable_model_route(gen_random_uuid())",
+		"withdraw an output cap":   "SELECT withdraw_output_cap(gen_random_uuid(), 'cap_not_enforced')",
+		"end a probe":              "SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), NULL)",
+		"store a check":            "SELECT record_route_check(gen_random_uuid(), NULL)",
+		"say that a probe passed":  "INSERT INTO route_probes (id, route_id, requested_by, status) SELECT gen_random_uuid(), r.id, s.id, 'passed' FROM model_routes r, staff_users s",
+		"change a probe":           "UPDATE route_probes SET status = 'passed'",
+		"say that a route is fit":  "UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed'",
+		"make a probed route":      "INSERT INTO model_routes (id, model_id, provider_model_id, gateway_profile_id, last_probe_status) SELECT gen_random_uuid(), model_id, provider_model_id, gateway_profile_id, 'passed' FROM model_routes",
+		"make a verified model":    "INSERT INTO provider_models (id, provider_id, upstream_model_id, modality, status, cap_verified) SELECT gen_random_uuid(), id, 'x', 'embedding', 'active', true FROM providers",
+		"observe the gateway":      "INSERT INTO gateway_observations (gateway_instance, part, status, checked_at) VALUES ('default', 'liveness', 'ok', now())",
+		"rename a model":           "UPDATE models SET slug = 'x'",
+		"rename a provider":        "UPDATE providers SET gateway_provider_name = 'x'",
+		"rename an upstream model": "UPDATE provider_models SET upstream_model_id = 'x'",
+		"change a gateway":         "UPDATE gateway_profiles SET status = status",
+		"turn a route elsewhere":   "UPDATE model_routes SET model_id = model_id",
+		"remove a route":           "DELETE FROM model_routes",
+		"remove a price":           "DELETE FROM model_price_versions",
+		"read the open findings":   "SELECT code FROM reconciliation_items",
 	} {
 		t.Run(name, func(t *testing.T) { expect(t, staff, noPrivilege, "", statement) })
 	}
@@ -424,7 +475,7 @@ func TestTheActorFitsTheRole(t *testing.T) {
 		db     config.Database
 		actors string
 	}{
-		"app": {roles.App, "user"}, "staff": {roles.Staff, "staff system"}, "owner": {roles.Owner, "user staff system"}, "another": {roles.ReadOnly, ""},
+		"app": {roles.App, "user"}, "staff": {roles.Staff, "staff system"}, "worker": {roles.Worker, ""}, "owner": {roles.Owner, "user staff system"}, "another": {roles.ReadOnly, ""},
 	} {
 		conn := migrationstest.Connect(t, allowed.db)
 		for _, actor := range []string{"user", "staff", "system"} {
@@ -462,36 +513,51 @@ func TestTheActorFitsTheRole(t *testing.T) {
 
 // The functions with the rights of the owner do what they are for and nothing that the caller chose.
 func TestTheFunctionsOfTheOwnerCannotBeSteered(t *testing.T) {
-	owner, staff, app := seeded(t)
+	roles, owner := seededRoles(t)
+	staff, app, worker := migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.Worker)
 	expect(t, staff, "", "", `INSERT INTO approval_requests (id, kind, subject_type, payload, reason, requested_by)
 		SELECT gen_random_uuid(), 'org_limit_change', 'organization', '{}', 'test', id FROM staff_users`)
 	expect(t, staff, "", "", `INSERT INTO staff_sessions (id, staff_user_id, token_hash, expires_at)
 		SELECT gen_random_uuid(), id, 'a', now() + interval '1 hour' FROM staff_users`)
-	// Tables, a function and a type of the caller with the names that the functions use.
-	expect(t, owner, "", "", "CREATE SCHEMA other", "GRANT ALL ON SCHEMA other TO bdrouter_app")
-	expect(t, app, "", "",
+	// Tables and functions of the caller with the names that the functions use.
+	expect(t, owner, "", "", "CREATE SCHEMA other", "GRANT ALL ON SCHEMA other TO bdrouter_app, bdrouter_worker")
+	hide := []string{
 		"CREATE TEMP TABLE system_settings AS SELECT 'approval_lifetime_hours' AS key, '0'::jsonb AS value",
 		"CREATE TEMP TABLE staff_sessions (id uuid, revoked_at timestamptz, expires_at timestamptz)",
+		"CREATE TEMP TABLE provider_models (id uuid, cap_verified boolean, updated_at timestamptz)",
+		"CREATE TEMP TABLE model_routes (id uuid, provider_model_id uuid, status text)",
+	}
+	expect(t, app, "", "", append(hide,
 		"CREATE FUNCTION other.now() RETURNS timestamptz LANGUAGE sql AS $$ SELECT 'infinity'::timestamptz $$",
-		"SET search_path = other, pg_temp, pg_catalog, public")
+		"CREATE FUNCTION other.withdraw_output_cap(uuid, text) RETURNS boolean LANGUAGE sql AS $$ SELECT true $$",
+		"GRANT ALL ON ALL FUNCTIONS IN SCHEMA other TO bdrouter_worker")...)
+	expect(t, worker, "", "", hide...)
+	for _, conn := range []*pgx.Conn{app, worker} {
+		expect(t, conn, "", "", "SET search_path = other, pg_temp, pg_catalog, public")
+	}
 	for _, function := range []string{"expire_approval_requests", "delete_expired_staff_sessions", "delete_expired_idempotency_keys", "delete_expired_security_events"} {
-		if n := query[int](t, app, "SELECT public."+function+"()")[0]; n != 0 {
+		if n := query[int](t, worker, "SELECT public."+function+"()")[0]; n != 0 {
 			t.Errorf("%s changed %d rows that are not due", function, n)
 		}
 	}
-
-	const status = "SELECT status FROM model_routes"
-	route := query[string](t, owner, "SELECT id::text FROM model_routes")[0]
-	expect(t, app, "", "", "SELECT public.disable_model_route('"+route+"')")
-	if got := query[string](t, owner, status)[0]; got != "disabled" {
-		t.Errorf("the route is %s", got)
+	// A withdrawal without a provider model does nothing, and with one it does what it is for.
+	const withdraw = "SELECT public.withdraw_output_cap(%s, 'output_above_cap')"
+	served := "'" + query[string](t, owner, "SELECT provider_model_id::text FROM model_routes")[0] + "'"
+	for _, call := range []struct {
+		conn *pgx.Conn
+		id   string
+		want bool
+	}{{app, "NULL", false}, {app, "gen_random_uuid()", false}, {worker, served, true}, {app, served, false}} {
+		if got := query[bool](t, call.conn, fmt.Sprintf(withdraw, call.id))[0]; got != call.want {
+			t.Errorf("withdrawal for %s: %t", call.id, got)
+		}
+		want := map[bool]string{true: "disabled false", false: "active true"}[call.want || call.id == served]
+		if got := query[string](t, owner, "SELECT concat_ws(' ', r.status, pm.cap_verified::text) FROM model_routes r, provider_models pm")[0]; got != want {
+			t.Errorf("after the withdrawal for %s: %s, want %s", call.id, got, want)
+		}
 	}
-	// It has no way back, and without a route it does nothing.
-	expect(t, app, "", "", "SELECT public.disable_model_route('"+route+"')")
-	expect(t, owner, "", "", "UPDATE model_routes SET status = 'active'")
-	expect(t, app, "", "", "SELECT public.disable_model_route(NULL)", "SELECT public.disable_model_route(gen_random_uuid())")
-	if got := query[string](t, owner, status)[0]; got != "active" {
-		t.Errorf("another route is %s", got)
+	for _, finding := range []string{"NULL", "'wrong_answer'", "''"} {
+		expect(t, app, checkViolation, "says nothing about the output cap", "SELECT public.withdraw_output_cap("+served+", "+finding+")")
 	}
 }
 
@@ -544,7 +610,8 @@ func TestTheRoleOfStaffComesToADatabaseWithRows(t *testing.T) {
 		t.Errorf("%d migrations in the history", got)
 	}
 
-	if n, err := migrate.Run(t.Context(), owner, all, log); err != nil || n != len(all)-lastOfPhase3 {
+	// Only this migration: the ones after it have tests of their own.
+	if n, err := migrate.Run(t.Context(), owner, all[:lastOfPhase3+1], log); err != nil || n != 1 {
 		t.Fatalf("%d migrations, %v", n, err)
 	}
 	if after := query[string](t, owner, rows)[0]; after != before {
@@ -571,13 +638,18 @@ func TestARowThatIsLeftOutBreaksNoAuditChain(t *testing.T) {
 	rows := 0
 	for actor, db := range map[string]config.Database{"user": roles.App, "staff": roles.Staff} {
 		conn := migrationstest.Connect(t, db)
+		// A process of customers may not even name the column to arbitrate on: it cannot read the table.
+		code, message := uniqueViolation, "exists already"
+		if actor == "user" {
+			code, message = noPrivilege, "audit_logs"
+		}
 		row := func(id string) string {
 			return strings.Replace(fmt.Sprintf(auditRow, "'"+actor+"', gen_random_uuid(), NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL"),
 				"gen_random_uuid()", "md5('"+actor+id+"')::uuid", 1)
 		}
 		expect(t, conn, "", "", row("1"))
 		expect(t, conn, uniqueViolation, "exists already", row("1")+" ON CONFLICT DO NOTHING")
-		expect(t, conn, uniqueViolation, "exists already", row("1")+" ON CONFLICT (id) DO NOTHING")
+		expect(t, conn, code, message, row("1")+" ON CONFLICT (id) DO NOTHING")
 		// Twice in one statement.
 		insert, values, _ := strings.Cut(row("2"), "VALUES")
 		expect(t, conn, uniqueViolation, "exists already", insert+"VALUES"+values+", "+values+" ON CONFLICT DO NOTHING")
@@ -599,10 +671,11 @@ func expectChain(t *testing.T, owner *pgx.Conn, rows int) {
 	}
 }
 
-// The role of customers posts what a request cost, and nothing that a member of staff would do: no
-// credit, no use of an approval that staff made for something else, and no name of a staff user.
-func TestTheRoleOfCustomersCreditsNoWallet(t *testing.T) {
-	owner, _, app := seeded(t)
+// The role of customers and that of the background jobs post what a request cost, and nothing that a
+// member of staff would do: no credit, no use of an approval that staff made for something else, and no
+// name of a staff user.
+func TestOnlyStaffCreditAWallet(t *testing.T) {
+	roles, owner := seededRoles(t)
 	requests, approved := map[string]string{}, map[string]string{}
 	for _, kind := range []string{"manual_topup", "wallet_adjustment", "goodwill_credit", "refund"} {
 		requests[kind], approved[kind] = approvalRequest(kind, "approved")
@@ -619,21 +692,24 @@ func TestTheRoleOfCustomersCreditsNoWallet(t *testing.T) {
 			entry(key, wallet, "credit", 5, "BDT"), entry(key, "adjustment", "debit", 5, "BDT"),
 		}
 	}
-	for kind, approval := range map[string]string{
-		"topup": "manual_topup", "adjustment": "wallet_adjustment", "goodwill_credit": "goodwill_credit", "refund": "refund",
-		"writeoff": "wallet_adjustment", "chargeback": "wallet_adjustment", "refund_payout": "refund",
-	} {
-		expect(t, app, noPrivilege, "", post(kind+" approved", kind, ", approval_request_id", ", "+approved[approval])...)
-	}
-	for _, kind := range []string{"topup", "payout", "refund_payout", "chargeback"} { // the table asks for no approval
-		expect(t, app, noPrivilege, "may only post a usage_capture", post(kind, kind, "", "")...)
-	}
-	expect(t, app, noPrivilege, "", post("reversal", "reversal", ", reverses_transaction_id", ", (SELECT id FROM ledger_transactions LIMIT 1)")...)
-	expect(t, app, noPrivilege, "may not credit a wallet", post("capture", "usage_capture", "", "")...)
-	expect(t, app, noPrivilege, "", post("named", "usage_capture", ", created_by", ", "+staffID)...)
-	expect(t, app, noPrivilege, "", post("earlier", "usage_capture", ", posted_at", ", now() - interval '1 year'")...)
-	expect(t, app, noPrivilege, "", `INSERT INTO reconciliation_items (id, code, subject_type, subject_id, severity, status, resolved_by, resolved_at)
+	for _, db := range []config.Database{roles.App, roles.Worker} {
+		conn := migrationstest.Connect(t, db)
+		for kind, approval := range map[string]string{
+			"topup": "manual_topup", "adjustment": "wallet_adjustment", "goodwill_credit": "goodwill_credit", "refund": "refund",
+			"writeoff": "wallet_adjustment", "chargeback": "wallet_adjustment", "refund_payout": "refund",
+		} {
+			expect(t, conn, noPrivilege, "", post(kind+" approved", kind, ", approval_request_id", ", "+approved[approval])...)
+		}
+		for _, kind := range []string{"topup", "payout", "refund_payout", "chargeback"} { // the table asks for no approval
+			expect(t, conn, noPrivilege, "may only post a usage_capture", post(kind, kind, "", "")...)
+		}
+		expect(t, conn, noPrivilege, "", post("reversal", "reversal", ", reverses_transaction_id", ", (SELECT id FROM ledger_transactions LIMIT 1)")...)
+		expect(t, conn, noPrivilege, "may not credit a wallet", post("capture", "usage_capture", "", "")...)
+		expect(t, conn, noPrivilege, "", post("named", "usage_capture", ", created_by", ", "+staffID)...)
+		expect(t, conn, noPrivilege, "", post("earlier", "usage_capture", ", posted_at", ", now() - interval '1 year'")...)
+		expect(t, conn, noPrivilege, "", `INSERT INTO reconciliation_items (id, code, subject_type, subject_id, severity, status, resolved_by, resolved_at)
 		VALUES (gen_random_uuid(), 'wallet_balance_mismatch', 'wallet', 'w', 'critical', 'ignored', `+staffID+`, now())`)
+	}
 	if got := query[string](t, owner, before)[0]; got != state {
 		t.Errorf("before %s, after %s", state, got)
 	}

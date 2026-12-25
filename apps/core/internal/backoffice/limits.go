@@ -138,6 +138,6 @@ func (s *Service) RequestLimits(ctx context.Context, c webapi.Client, session st
 		return approvals.Approval{}, err
 	}
 	return s.approvals.Request(ctx, c, session, claim, approvals.Proposal{
-		Kind: approvals.OrgLimitChange, SubjectType: "organization", SubjectID: id, OrgID: &id, Payload: payload, Reason: in.Reason,
+		Kind: approvals.OrgLimitChange, SubjectType: "organization", SubjectID: &id, OrgID: &id, Payload: payload, Reason: in.Reason,
 	})
 }

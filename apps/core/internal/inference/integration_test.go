@@ -51,6 +51,7 @@ type environment struct {
 	server  *httptest.Server
 	key     string
 	pool    *pgxpool.Pool // as bdrouter_app
+	reader  *pgxpool.Pool // as bdrouter_worker, to look at what the edge writes and may not read
 	owner   *pgx.Conn     // as bdrouter_owner, for faults that the application cannot cause
 	log     *syncBuffer
 	metrics *prometheus.Registry
@@ -79,13 +80,17 @@ func newLimitedEnvironment(t *testing.T, client valkey.Client, limits config.Lim
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
+	pool := open(roles.App)
 	e := &environment{
-		t: t, key: key.Reveal(), pool: pool, owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
+		t: t, key: key.Reveal(), pool: pool, reader: open(roles.Worker), owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
 	}
 	log := logging.New(e.log, slog.LevelDebug)
 	registry := prometheus.NewRegistry()
@@ -208,7 +213,7 @@ func (e *environment) exec(sql string, args ...any) {
 func (e *environment) text(sql string, args ...any) string {
 	e.t.Helper()
 	var s string
-	if err := e.pool.QueryRow(e.t.Context(), sql, args...).Scan(&s); err != nil {
+	if err := e.reader.QueryRow(e.t.Context(), sql, args...).Scan(&s); err != nil {
 		e.t.Fatalf("%s: %v", sql, err)
 	}
 	return s
@@ -302,7 +307,7 @@ func TestCanonicalRequest(t *testing.T) {
 		t.Errorf("cap in the header %q, sent %d", limit, sent.MaxOutputTokens)
 	}
 	want := aigateway.Route{Profile: "managed-default", Provider: "mock-upstream", Model: "mock-chat-1"}
-	if sent.Route != want || sent.Messages[0].Parts[0] != prompt || sent.RequestID.String() != r.id {
+	if sent.Route != want || sent.Messages[0].Parts[0].Text != prompt || sent.RequestID.String() != r.id {
 		t.Errorf("sent %+v", sent)
 	}
 
@@ -342,6 +347,9 @@ func TestRefusedRequestsLeaveNoTrace(t *testing.T) {
 		"unknown model":      {"", strings.Replace(validBody, "mock-chat-1", "other", 1), 404, "model_not_found", "", noCap},
 		"route disabled":     {"UPDATE model_routes SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
 		"provider disabled":  {"UPDATE providers SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
+		"usage not verified": {"UPDATE provider_models SET usage_reliability = 'unverified'", validBody, 503, "model_unavailable", "", noCap},
+		"private model":      {"UPDATE models SET visibility = 'private'", validBody, 404, "model_not_found", "", noCap},
+		"drain mode":         {"UPDATE system_settings SET value = 'true' WHERE key = 'inference_drain'", validBody, 503, "service_unavailable", "", "4096"},
 		"cap not verified":   {"UPDATE provider_models SET cap_verified = false", validBody, 503, "model_unavailable", "", noCap},
 		"price expired":      {"UPDATE model_price_versions SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
 		"exchange rate gone": {"UPDATE fx_rates SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
@@ -460,6 +468,10 @@ func TestDroppedCapDisablesTheRoute(t *testing.T) {
 	r.expect(t, 502, "upstream_error")
 	e.expect("released gateway_error 502 upstream_error -", requestRow, r.id)
 	e.alerted("output_cap_not_enforced")
+	e.alerted("route_stopped")
+	e.expect("system provider_model.cap_withdrawn cap_not_enforced bdrouter_app 1", `
+		SELECT concat_ws(' ', actor_type, action, after ->> 'finding', after ->> 'found_by', jsonb_array_length(after -> 'stopped_routes'))
+		  FROM audit_logs WHERE action LIKE 'provider_model.%'`)
 	e.post(validBody).expect(t, 503, "model_unavailable")
 	e.invariants()
 }

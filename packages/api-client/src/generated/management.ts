@@ -476,6 +476,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the models that BDRouter offers
+         * @description Public: it needs no session and reads none. The active models that BDRouter serves, with their list
+         *     prices. A model leaves the list when it is deprecated, although requests for it still work.
+         *
+         *     Changes show after a short time, because the answer is cached.
+         */
+        get: operations["listCatalogModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/models/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one model of the public catalog
+         * @description Public, as the list. A model that is not in the list is not found here either.
+         */
+        get: operations["getCatalogModel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the providers of the public catalog
+         * @description Public, as the list of models. The providers that have at least one model there, ordered by slug.
+         */
+        get: operations["listCatalogProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -804,6 +867,99 @@ export interface components {
              */
             expires_at?: string | null;
         };
+        /** @enum {string} */
+        Modality: "chat" | "embedding";
+        CatalogProvider: {
+            slug: string;
+            display_name: string;
+        };
+        CatalogProviderList: {
+            data: components["schemas"]["CatalogProvider"][];
+            /** @description The list has one page. */
+            next_cursor: null;
+        };
+        /**
+         * @description What a request can use now. A name that is absent means no; a request that uses it anyway gets
+         *     400 `unsupported_parameter`.
+         */
+        CatalogCapabilities: {
+            streaming?: boolean;
+            /** @description The parameters `temperature` and `top_p`. */
+            sampling?: boolean;
+            tools?: boolean;
+            /** @description A `tool_choice` that demands a call. */
+            forced_tool_choice?: boolean;
+            /** @description A `response_format` of the type `json_object`. */
+            json_object?: boolean;
+            /** @description A `response_format` of the type `json_schema`. */
+            json_schema?: boolean;
+            /** @description Images in the messages of the user. */
+            vision?: boolean;
+            /** @description The accepted values of `reasoning_effort`. */
+            reasoning_efforts?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")[];
+            /** @description Whether the provider caches parts of prompts by itself. No parameter controls it. */
+            prompt_caching?: boolean;
+        };
+        /**
+         * @description The list price in USD, as exact decimal numbers. The wallet is charged in its own currency, at the
+         *     price and the exchange rate in force when the request begins.
+         */
+        CatalogPricing: {
+            /**
+             * @description For 1,000,000 input tokens.
+             * @example 0.15
+             */
+            input_usd_per_mtok: string;
+            /**
+             * @description For 1,000,000 output tokens, reasoning included.
+             * @example 0.60
+             */
+            output_usd_per_mtok: string;
+            /**
+             * @description For 1,000,000 input tokens that came from the prompt cache of the provider. `null` means that
+             *     they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok: string | null;
+            /**
+             * @description For 1,000,000 input tokens that went into the prompt cache of the provider. `null` means that
+             *     they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok: string | null;
+            /** @description For each request, on top of the tokens. `null` for none. */
+            per_request_usd: string | null;
+            /**
+             * Format: date-time
+             * @description Since when this price applies.
+             */
+            effective_from: string;
+        };
+        CatalogModel: {
+            /** @description The name of the model in a request. */
+            slug: string;
+            display_name: string;
+            description: string | null;
+            family: string | null;
+            modality: components["schemas"]["Modality"];
+            /** @enum {string} */
+            status: "active";
+            provider: components["schemas"]["CatalogProvider"];
+            capabilities: components["schemas"]["CatalogCapabilities"];
+            /** @description The size of the context window in tokens, or `null` when it is not known. */
+            context_window: number | null;
+            /**
+             * @description The largest output cap of a request: the smaller one of the maximum of the model and that of
+             *     the platform. A larger `max_completion_tokens` is lowered to it.
+             */
+            max_output_tokens: number;
+            /** @description The output cap of a request that sets none, never above `max_output_tokens`. */
+            default_output_cap: number;
+            /** @description `null` when no price is in force. Requests are then refused with 503 `pricing_unavailable`. */
+            pricing: components["schemas"]["CatalogPricing"] | null;
+        };
+        CatalogModelList: {
+            data: components["schemas"]["CatalogModel"][];
+            next_cursor: string | null;
+        };
     };
     responses: {
         /** @description The request failed. */
@@ -848,6 +1004,8 @@ export interface components {
         OrgId: string;
         /** @description The id of the API key. */
         KeyId: string;
+        /** @description The `etag` of the answer that the caller has. */
+        IfNoneMatch: string;
     };
     requestBodies: never;
     headers: {
@@ -862,6 +1020,10 @@ export interface components {
         SetCookie: string;
         /** @description The number of seconds to wait before the next attempt. */
         RetryAfter: number;
+        /** @description Names this answer. It changes when the answer does. */
+        ETag: string;
+        /** @description How long the answer may be used without asking again. */
+        CacheControl: string;
     };
     pathItems: never;
 }
@@ -2021,6 +2183,137 @@ export interface operations {
             422: components["responses"]["Problem"];
             /** @description `rate_limited`: too many attempts. */
             429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listCatalogModels: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                modality?: components["schemas"]["Modality"];
+                /** @description The slug of the provider. */
+                provider?: string;
+                /** @description The whole name of the family. */
+                family?: string;
+            };
+            header?: {
+                /** @description The `etag` of the answer that the caller has. */
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of models. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogModelList"];
+                };
+            };
+            /** @description The answer that the caller has is still right. */
+            304: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getCatalogModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `etag` of the answer that the caller has. */
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path: {
+                /** @description The slug of the model, the rest of the path. Its slash can be written as it is or as `%2F`. */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogModel"];
+                };
+            };
+            /** @description The answer that the caller has is still right. */
+            304: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found`: no such model in the public catalog. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listCatalogProviders: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `etag` of the answer that the caller has. */
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every provider. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogProviderList"];
+                };
+            };
+            /** @description The answer that the caller has is still right. */
+            304: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    etag: components["headers"]["ETag"];
+                    "cache-control": components["headers"]["CacheControl"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
             default: components["responses"]["Problem"];
         };

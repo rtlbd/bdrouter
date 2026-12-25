@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BDRouter Inference API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     The OpenAI-compatible API that customer applications call, under the path prefix `/v1`.
 
@@ -32,8 +32,9 @@ paths:
       operationId: createChatCompletion
       summary: Create a chat completion
       description: |
-        Text only. Before the model is called, the price of the worst case is held on the wallet;
-        afterwards the reported usage is charged and the rest of the hold is freed.
+        Text always, tools and images as far as the model has the capability. Before the model is called,
+        the price of the worst case is held on the wallet; afterwards the reported usage is charged and
+        the rest of the hold is freed.
 
         With `stream: true` the answer arrives as server-sent events while the model produces it.
         An error before the first event is an ordinary error answer. After it the status is already
@@ -104,9 +105,10 @@ paths:
 
         "400":
           description: |
-            `invalid_request`: the body is not valid, it has too many messages, content parts or stop
-            sequences, an object in it has too many names, or the model rejected it.
-            `unsupported_parameter`: a field is not supported.
+            `invalid_request`: the body is not valid, it has more messages, content parts, stop sequences,
+            tools, tool calls, images or names in an object than allowed, or the model rejected it.
+            `unsupported_parameter`: a field, or the form of its value, is not supported, or the model has
+            not the capability for it. `param` names the field.
             `context_length_exceeded`: the input is too long for the model.
             `content_filter`: the provider refused the content.
           $ref: "#/components/responses/Error"
@@ -153,12 +155,118 @@ paths:
         "503":
           description: |
             `model_unavailable`: the model cannot be served now.
-            `pricing_unavailable`: no price or exchange rate is in force.
-            `service_unavailable`: the platform cannot serve the request now.
+            `pricing_unavailable`: no price or exchange rate is in force, or the exchange rate is too old.
+            `service_unavailable`: the platform cannot serve the request now, for example during
+            maintenance.
           $ref: "#/components/responses/RetryLater"
         "504":
           description: "`upstream_timeout`"
           $ref: "#/components/responses/Error"
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: List the models that the key may use
+      description: |
+        Needs the scope `models.read`, which `inference` does not include. The active models of BDRouter
+        that the key may use, all of them at once and ordered by `id`. A deprecated model is not listed,
+        although requests for it still work. The list costs nothing and needs no balance. It counts as one
+        request of the minute.
+
+        Changes show after some seconds. Prices, capabilities and sizes are in the public catalog of the
+        Management API.
+      responses:
+        "200":
+          description: The models.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-ratelimit-limit-requests:
+              $ref: "#/components/headers/XRatelimitLimitRequests"
+            x-ratelimit-remaining-requests:
+              $ref: "#/components/headers/XRatelimitRemainingRequests"
+            x-ratelimit-reset-requests:
+              $ref: "#/components/headers/XRatelimitResetRequests"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          description: "`invalid_api_key`, whatever is wrong with the key."
+          $ref: "#/components/responses/Error"
+        "403":
+          description: |
+            `permission_denied`: the key has not the scope `models.read`, or does not accept this address.
+            `account_suspended`: the organization is suspended or closed.
+          $ref: "#/components/responses/Error"
+        "429":
+          description: |
+            `rate_limit_exceeded`: the requests of this minute are used up, or too many requests without a
+            valid key came from this address and the key is not known to be valid yet.
+          $ref: "#/components/responses/RetryLater"
+        "500":
+          description: "`internal_error`"
+          $ref: "#/components/responses/Error"
+        "503":
+          description: "`service_unavailable`: the platform cannot serve the request now."
+          $ref: "#/components/responses/RetryLater"
+  /v1/models/{model}:
+    get:
+      operationId: getModel
+      summary: Read one model
+      description: |
+        Needs the scope `models.read`, like the list, and counts like it. A model that the list does not
+        show to this key is not found here either.
+      parameters:
+        - name: model
+          in: path
+          required: true
+          description: |
+            The slug of the model, the rest of the path. Its slash can be written as it is or as `%2F`.
+          schema:
+            type: string
+            minLength: 1
+          examples:
+            slug:
+              value: example/chat
+      responses:
+        "200":
+          description: The model.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-ratelimit-limit-requests:
+              $ref: "#/components/headers/XRatelimitLimitRequests"
+            x-ratelimit-remaining-requests:
+              $ref: "#/components/headers/XRatelimitRemainingRequests"
+            x-ratelimit-reset-requests:
+              $ref: "#/components/headers/XRatelimitResetRequests"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Model"
+        "401":
+          description: "`invalid_api_key`, whatever is wrong with the key."
+          $ref: "#/components/responses/Error"
+        "403":
+          description: |
+            `permission_denied`: the key has not the scope `models.read`, or does not accept this address.
+            `account_suspended`: the organization is suspended or closed.
+          $ref: "#/components/responses/Error"
+        "404":
+          description: |
+            `model_not_found`: no such model, or one that the list does not show to this key.
+          $ref: "#/components/responses/Error"
+        "429":
+          description: |
+            `rate_limit_exceeded`: the requests of this minute are used up, or too many requests without a
+            valid key came from this address and the key is not known to be valid yet.
+          $ref: "#/components/responses/RetryLater"
+        "500":
+          description: "`internal_error`"
+          $ref: "#/components/responses/Error"
+        "503":
+          description: "`service_unavailable`: the platform cannot serve the request now."
+          $ref: "#/components/responses/RetryLater"
 components:
   securitySchemes:
     apiKey:
@@ -222,6 +330,26 @@ components:
         Every field that is not listed here is answered with 400 `unsupported_parameter`. An optional
         field that is null counts as absent. No object of the body may have more than 64 names, at any
         depth and in the fields that are dropped too; more are answered with 400 `invalid_request`.
+
+        Some fields need a capability of the model, which the public catalog shows. Without it they are
+        answered with 400 `unsupported_parameter`.
+
+        BDRouter accepts a form of a request only after a test has shown that it reaches the provider as it
+        was written. For these there is no such test yet, so they are answered with 400
+        `unsupported_parameter` as well, although the schema has them:
+
+        - `tools` together with `stream` set to true
+        - `tool_choice` with `none`, `required` or a named function
+        - `parallel_tool_calls` set to true
+        - `strict` set to false
+        - `description`, `title`, `$defs` and `definitions` at the root of `parameters`
+        - an assistant message without content, or with `refusal`
+        - a tool message whose content is a list of parts
+        - an image that is not PNG, or whose `detail` is absent or not `low`
+        - `response_format` with the type `json_object`, or with a `description`
+        - every `reasoning_effort` except `low`
+
+        `logprobs` and `top_logprobs` are not supported.
       properties:
         model:
           type: string
@@ -253,10 +381,12 @@ components:
           type: [number, "null"]
           minimum: 0
           maximum: 2
+          description: Needs the capability `sampling`.
         top_p:
           type: [number, "null"]
           minimum: 0
           maximum: 1
+          description: Needs the capability `sampling`.
         frequency_penalty:
           type: [number, "null"]
           minimum: -2
@@ -285,7 +415,7 @@ components:
           description: Only one choice is supported.
         stream:
           type: [boolean, "null"]
-          description: Send the answer as server-sent events.
+          description: Send the answer as server-sent events. Needs the capability `streaming`.
         stream_options:
           type: [object, "null"]
           additionalProperties: false
@@ -296,6 +426,96 @@ components:
               description: |
                 Send one more event with the usage before `[DONE]`. Its `choices` array is empty. The
                 event does not come when the provider did not report usage.
+        logit_bias:
+          type: [object, "null"]
+          maxProperties: 64
+          description: How much more or less likely a token becomes, by its id at the provider.
+          propertyNames:
+            pattern: "^[0-9]+$"
+          additionalProperties:
+            type: integer
+            minimum: -100
+            maximum: 100
+        modalities:
+          type: [array, "null"]
+          minItems: 1
+          maxItems: 1
+          description: Only text is supported.
+          items:
+            type: string
+            const: text
+        tools:
+          type: [array, "null"]
+          minItems: 1
+          maxItems: 128
+          description: The functions that the model may ask for. Needs the capability `tools`.
+          items:
+            $ref: "#/components/schemas/Tool"
+        tool_choice:
+          description: |
+            Allowed only with `tools`. `auto`: the model decides. `none`: it calls nothing. `required`: it
+            calls at least one function. An object: it calls this function, which has to be one of `tools`.
+            `required` and an object need the capability `forced_tool_choice`.
+          oneOf:
+            - type: string
+              enum: [none, auto, required]
+            - type: object
+              additionalProperties: false
+              required: [type, function]
+              properties:
+                type:
+                  type: string
+                  const: function
+                function:
+                  type: object
+                  additionalProperties: false
+                  required: [name]
+                  properties:
+                    name:
+                      $ref: "#/components/schemas/FunctionName"
+            - type: "null"
+        parallel_tool_calls:
+          type: [boolean, "null"]
+          description: Allowed only with `tools`. Whether one answer may call several functions.
+        response_format:
+          description: |
+            `text` is the same as no format. `json_object` and `json_schema` need the capability of the same
+            name.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  enum: [text, json_object]
+            - type: object
+              additionalProperties: false
+              required: [type, json_schema]
+              properties:
+                type:
+                  type: string
+                  const: json_schema
+                json_schema:
+                  type: object
+                  additionalProperties: false
+                  required: [name, schema]
+                  properties:
+                    name:
+                      $ref: "#/components/schemas/FunctionName"
+                    description:
+                      $ref: "#/components/schemas/FunctionDescription"
+                    schema:
+                      $ref: "#/components/schemas/JsonSchema"
+                    strict:
+                      type: [boolean, "null"]
+            - type: "null"
+        reasoning_effort:
+          type: [string, "null"]
+          enum: [none, minimal, low, medium, high, xhigh, max, null]
+          description: |
+            How much the model thinks before it answers. Reasoning tokens are output, inside the output cap.
+            A model accepts the values that its capability `reasoning_efforts` lists.
         user:
           description: Accepted and dropped. It is neither forwarded nor stored.
         safety_identifier:
@@ -306,28 +526,187 @@ components:
             Accepted and dropped. It is neither forwarded nor stored. An object in it may have at most 64
             names as well.
     ChatMessage:
+      description: |
+        A message from an answer can be sent back as it is, apart from the forms that
+        `ChatCompletionRequest` names.
+      oneOf:
+        - $ref: "#/components/schemas/InstructionMessage"
+        - $ref: "#/components/schemas/UserMessage"
+        - $ref: "#/components/schemas/AssistantMessage"
+        - $ref: "#/components/schemas/ToolMessage"
+    InstructionMessage:
       type: object
       additionalProperties: false
       required: [role, content]
       properties:
         role:
           type: string
-          enum: [system, developer, user, assistant]
+          enum: [system, developer]
+        content:
+          $ref: "#/components/schemas/TextContent"
+    UserMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          const: user
         content:
           oneOf:
             - type: string
             - type: array
               minItems: 1
               items:
+                oneOf:
+                  - $ref: "#/components/schemas/TextPart"
+                  - $ref: "#/components/schemas/ImagePart"
+    AssistantMessage:
+      type: object
+      additionalProperties: false
+      description: The content is needed unless there are `tool_calls` or a `refusal`.
+      required: [role]
+      properties:
+        role:
+          type: string
+          const: assistant
+        content:
+          oneOf:
+            - $ref: "#/components/schemas/TextContent"
+            - type: "null"
+        refusal:
+          type: [string, "null"]
+        tool_calls:
+          type: [array, "null"]
+          minItems: 1
+          maxItems: 128
+          description: What the model called. Needs the capability `tools`.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, type, function]
+            properties:
+              id:
+                $ref: "#/components/schemas/ToolCallId"
+              type:
+                type: string
+                const: function
+              function:
                 type: object
                 additionalProperties: false
-                required: [type, text]
+                required: [name, arguments]
                 properties:
-                  type:
+                  name:
+                    $ref: "#/components/schemas/FunctionName"
+                  arguments:
                     type: string
-                    const: text
-                  text:
-                    type: string
+                    description: As the model wrote them. Not checked.
+    ToolMessage:
+      type: object
+      additionalProperties: false
+      description: The result of a call. Needs the capability `tools`.
+      required: [role, tool_call_id, content]
+      properties:
+        role:
+          type: string
+          const: tool
+        tool_call_id:
+          description: The id of a call in an earlier message of the assistant.
+          $ref: "#/components/schemas/ToolCallId"
+        content:
+          $ref: "#/components/schemas/TextContent"
+    TextContent:
+      oneOf:
+        - type: string
+        - type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/TextPart"
+    TextPart:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type:
+          type: string
+          const: text
+        text:
+          type: string
+    ImagePart:
+      type: object
+      additionalProperties: false
+      description: |
+        At most 16 images in all messages together. Needs the capability `vision`. Each image counts as a
+        fixed number of input tokens in the hold and in the tokens of the minute, whatever its size is.
+      required: [type, image_url]
+      properties:
+        type:
+          type: string
+          const: image_url
+        image_url:
+          type: object
+          additionalProperties: false
+          required: [url]
+          properties:
+            url:
+              type: string
+              pattern: "^data:image/(png|jpeg|webp|gif);base64,"
+              description: |
+                The image itself, in base64. Any other address is answered with 400 `unsupported_parameter`:
+                BDRouter fetches nothing.
+            detail:
+              type: [string, "null"]
+              enum: [auto, low, high, null]
+    ToolCallId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: "^[ -~]+$"
+    FunctionName:
+      type: string
+      pattern: "^[A-Za-z0-9_-]{1,64}$"
+    FunctionDescription:
+      type: [string, "null"]
+      maxLength: 4096
+    Tool:
+      type: object
+      additionalProperties: false
+      required: [type, function]
+      properties:
+        type:
+          type: string
+          const: function
+        function:
+          type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name:
+              description: Different from the names of the other functions.
+              $ref: "#/components/schemas/FunctionName"
+            description:
+              $ref: "#/components/schemas/FunctionDescription"
+            parameters:
+              description: |
+                The arguments, as a JSON Schema for an object. Without it the function takes none.
+
+                At its root only these keywords are accepted: `type`, `properties`, `required`,
+                `additionalProperties`, `description`, `title`, `$defs` and `definitions`. `$schema` and `$id`
+                are accepted there and dropped. Any other one is answered with 400 `unsupported_parameter`,
+                because it would not reach the provider.
+              oneOf:
+                - $ref: "#/components/schemas/JsonSchema"
+                - type: "null"
+            strict:
+              type: [boolean, "null"]
+              description: Whether the arguments have to follow the schema exactly.
+    JsonSchema:
+      type: object
+      maxProperties: 64
+      description: |
+        A JSON Schema. It is forwarded in the order in which it was written. At most 32 levels deep, and at
+        most 64 names in each object. `$ref` has to begin with `#`.
+      additionalProperties: true
     ChatCompletion:
       type: object
       required: [id, object, created, model, choices]
@@ -367,10 +746,34 @@ components:
                   refusal:
                     type: string
                     description: Present when the model refused.
+                  tool_calls:
+                    type: array
+                    description: Present when the model calls functions, which the caller then runs.
+                    items:
+                      type: object
+                      required: [id, type, function]
+                      properties:
+                        id:
+                          type: string
+                          description: For the `tool_call_id` of the result.
+                        type:
+                          type: string
+                          const: function
+                        function:
+                          type: object
+                          required: [name, arguments]
+                          properties:
+                            name:
+                              type: string
+                            arguments:
+                              type: string
+                              description: |
+                                As the model wrote them, normally a JSON object. It can be broken, or break
+                                the schema, so check it.
               finish_reason:
                 type: [string, "null"]
                 description: As the provider reports it.
-                examples: [stop, length, content_filter]
+                examples: [stop, length, tool_calls, content_filter]
         usage:
           $ref: "#/components/schemas/Usage"
     ChatCompletionChunk:
@@ -414,12 +817,65 @@ components:
                   refusal:
                     type: string
                     description: Present when the model refuses.
+                  tool_calls:
+                    type: array
+                    description: Pieces of calls. The pieces with the same `index` belong to one call.
+                    items:
+                      type: object
+                      required: [index]
+                      properties:
+                        index:
+                          type: integer
+                          minimum: 0
+                        id:
+                          type: string
+                          description: In the first piece of a call.
+                        type:
+                          type: string
+                          const: function
+                          description: In the first piece of a call.
+                        function:
+                          type: object
+                          properties:
+                            name:
+                              type: string
+                              description: In the first piece of a call.
+                            arguments:
+                              type: string
+                              description: The next part of the text. The parts of a call make its arguments.
               finish_reason:
                 type: [string, "null"]
                 description: As the provider reports it, in the last event with a choice.
-                examples: [stop, length, content_filter]
+                examples: [stop, length, tool_calls, content_filter]
         usage:
           $ref: "#/components/schemas/Usage"
+    Model:
+      type: object
+      required: [id, object, created, owned_by]
+      properties:
+        id:
+          type: string
+          description: The slug, for the field `model` of a request.
+        object:
+          type: string
+          const: model
+        created:
+          type: integer
+          description: When BDRouter added the model, as Unix time in seconds.
+        owned_by:
+          type: string
+          description: The slug of the provider in the public catalog.
+    ModelList:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Model"
     Usage:
       type: object
       description: |

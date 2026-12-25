@@ -2,16 +2,14 @@
 // Core's own vocabulary; the adapter in a subpackage translates it for one product.
 //
 // Each operation is an interface of its own, so that a process gets only what it needs: the
-// one that serves customers reads no evidence, and the one that settles makes no completions.
-// Later phases add the remaining operations of docs/ARCHITECTURE.md section 6.3:
-//
-//   - Probe: whether one catalog route can be served (Phase 4)
-//   - Embed: one embeddings call (Phase 5)
-//   - ListEvidence: evidence in bulk for a time window (Phase 6)
+// one that serves customers reads no evidence. What Core asks for itself, to check the gateway and
+// its routes, is in platform.go. A later phase adds the last operation of docs/ARCHITECTURE.md
+// section 6.3: Embed, one embeddings call (Phase 5).
 package aigateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -73,8 +71,9 @@ type StreamEvent interface{ streamEvent() }
 
 // Delta is a piece of the answer. At least one of its fields is not empty.
 type Delta struct {
-	Content string
-	Refusal string
+	Content   string
+	Refusal   string
+	ToolCalls []ToolCallDelta
 }
 
 // Progress says that the provider has sent something without text for the customer. A model
@@ -150,6 +149,7 @@ type EvidenceHealth struct{ DroppedRecords int64 }
 // ChatRequest is everything the gateway is told. An implementation builds the upstream
 // request from these fields and adds nothing that came from the customer.
 type ChatRequest struct {
+	Purpose   Purpose   // empty for a customer. With one, RequestID and OrgID are not sent
 	AttemptID uuid.UUID // the id of the upstream call (ADR-12)
 	RequestID uuid.UUID // opaque metadata for the gateway's evidence, like OrgID
 	OrgID     uuid.UUID
@@ -167,6 +167,13 @@ type ChatRequest struct {
 	PresencePenalty  *float64
 	Seed             *int64
 	Stop             []string
+	LogitBias        map[string]int64
+	ReasoningEffort  string // empty when the customer did not set one
+
+	Tools             []Tool
+	ToolChoice        *ToolChoice
+	ParallelToolCalls *bool
+	ResponseFormat    *ResponseFormat
 }
 
 // MinOutputTokens is the smallest output cap that reaches a provider unchanged. A data plane
@@ -183,14 +190,63 @@ type Route struct {
 
 // Message is one message of the conversation.
 type Message struct {
-	Role  string   // system, developer, user or assistant
-	Parts []string // text parts in order, at least one
+	Role       string     // system, developer, user, assistant or tool
+	Parts      []Part     // in order; empty only with ToolCalls or Refusal
+	ToolCalls  []ToolCall // of the role assistant
+	ToolCallID string     // of the role tool: the call that this message answers
+	Refusal    string     // of the role assistant
+}
+
+// Part is a text or an image.
+type Part struct {
+	Text  string
+	Image *Image // instead of Text
+}
+
+// Text returns the parts of a message that has only text.
+func Text(texts ...string) []Part {
+	parts := make([]Part, len(texts))
+	for i, text := range texts {
+		parts[i].Text = text
+	}
+	return parts
+}
+
+// Image is an image that the request itself contains. Detail is empty when the customer did not set one.
+type Image struct{ MediaType, Base64, Detail string }
+
+// Tool is a function that the model may call.
+type Tool struct {
+	Name, Description string
+	Parameters        json.RawMessage // a JSON schema that Core has checked, always an object
+	Strict            *bool
+}
+
+// ToolChoice says whether the model has to call a tool. Mode is none, auto, required, or function
+// with the Name of one.
+type ToolChoice struct{ Mode, Name string }
+
+// ToolCall is a call that the model asks for. The model wrote the arguments, so they may be no valid JSON.
+type ToolCall struct{ ID, Name, Arguments string }
+
+// ToolCallDelta is a piece of one. The first piece of an index has the ID and the Name.
+type ToolCallDelta struct {
+	Index               int
+	ID, Name, Arguments string
+}
+
+// ResponseFormat asks for an answer in JSON. Type is json_object, or json_schema with the other fields.
+type ResponseFormat struct {
+	Type, Name, Description string
+	Schema                  json.RawMessage
+	Strict                  *bool
 }
 
 // ChatResponse is a completed call.
 type ChatResponse struct {
 	Content      *string // nil when the model produced none
 	Refusal      *string
+	ToolCalls    []ToolCall
 	FinishReason string // as the provider gave it: stop, length, content_filter, ...
 
 	// Usage is nil when the answer carried no usage.
@@ -244,6 +300,7 @@ const (
 	ReasonTimeout        Reason = "timeout"          // the gateway gave up waiting for the provider
 	ReasonUnreachable    Reason = "unreachable"      // the gateway did not accept the request
 	ReasonCapNotEnforced Reason = "cap_not_enforced" // the output cap was dropped or the request type converted
+	ReasonRouteRefused   Reason = "route_refused"    // the gateway refused the call before a provider was asked
 
 	// ReasonOutcomeUnknown: the request was sent, and its result was lost or cannot be read.
 	// The provider may bill it, so Core keeps the hold. Use it whenever in doubt.

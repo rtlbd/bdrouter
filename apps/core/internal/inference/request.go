@@ -253,7 +253,7 @@ func parseChat(body []byte, maxMessages int64) (chatCall, *httpserver.APIError) 
 		for _, text := range m.Content {
 			call.estimate.Add(text)
 		}
-		call.upstream.Messages = append(call.upstream.Messages, aigateway.Message{Role: m.Role, Parts: m.Content})
+		call.upstream.Messages = append(call.upstream.Messages, aigateway.Message{Role: m.Role, Parts: aigateway.Text(m.Content...)})
 	}
 	return call, nil
 }

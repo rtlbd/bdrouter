@@ -23,6 +23,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/audit"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog/catalogtest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/notify"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -46,6 +48,7 @@ var (
 type fixture struct {
 	*testing.T
 	pool    *pgxpool.Pool
+	jobs    *pgxpool.Pool // role bdrouter_worker
 	owner   *pgx.Conn
 	client  valkey.Client
 	service *Service
@@ -68,12 +71,16 @@ func (m meeting) Hold(context.Context, pgx.Tx) error { m.Done(); m.Wait(); retur
 func setUp(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	f := &fixture{T: t, pool: pool, owner: migrationstest.Connect(t, roles.Owner), client: valkeytest.Open(t), log: &bytes.Buffer{}}
+	pool := open(roles.App)
+	f := &fixture{T: t, pool: pool, jobs: open(roles.Worker), owner: migrationstest.Connect(t, roles.Owner), client: valkeytest.Open(t), log: &bytes.Buffer{}}
 	f.logger = slog.New(slog.NewTextHandler(f.log, nil))
 	f.service = NewService(pool, peppers, NewInvalidator(f.client, f.logger, prometheus.NewRegistry()),
 		notify.NewQueue(nil, f.logger, prometheus.NewRegistry()), 100)
@@ -91,6 +98,13 @@ func (f *fixture) organization(name string) (uuid.UUID, By) {
 		f.Fatal(err)
 	}
 	return orgID, By{UserID: userID, Email: email, Client: webapi.Client{IP: netip.MustParseAddr("192.0.2.9"), UserAgent: "test"}}
+}
+
+// model makes a model that was active and has a status now.
+func (f *fixture) model(slug, status string) {
+	f.Helper()
+	m := catalogtest.Servable(f, f.owner, slug, catalog.Capabilities{})
+	f.exec("UPDATE models SET status = $2 WHERE id = $1", m.ID, status)
 }
 
 func (f *fixture) exec(sql string, args ...any) {
@@ -162,7 +176,7 @@ func (f *fixture) store(prefix, text string) {
 // Every answer of the gate, from PostgreSQL and from the cache.
 func TestCheck(t *testing.T) {
 	f := setUp(t)
-	f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, 'dev', 'dev', 'chat', 'active')", ids.New())
+	f.model("dev", "active")
 	issued := f.create(`{"name": "n", "scopes": ["inference"], "allowed_models": ["dev"], "rpm_limit": 7, "tpm_limit": 8}`)
 	f.exec("INSERT INTO org_limits (org_id, rpm_limit, tpm_limit, max_concurrent_requests) VALUES ($1, 70, 80, 9)", f.orgID)
 	var walletID = value[uuid.UUID](f, "SELECT id FROM wallets WHERE org_id = $1", f.orgID)
@@ -538,7 +552,7 @@ func (f *fixture) audit() []auditRow {
 
 func TestTheLifeOfAKey(t *testing.T) {
 	f := setUp(t)
-	f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, 'dev', 'dev', 'chat', 'active')", ids.New())
+	f.model("dev", "active")
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	settings := fmt.Sprintf(`"scopes": ["inference"], "allowed_models": ["dev"], "allowed_ips": ["2001:DB8::/32", "192.0.2.0/24"],
 		"rpm_limit": 1, "tpm_limit": 2, "expires_at": %q`, expires.Format(time.RFC3339Nano))
@@ -840,7 +854,7 @@ func TestUpdate(t *testing.T) {
 func TestAllowedModelsExist(t *testing.T) {
 	f := setUp(t)
 	for slug, status := range map[string]string{"on": "active", "old": "deprecated", "off": "disabled", "new": "draft"} {
-		f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, $2, $2, 'chat', $3)", ids.New(), slug, status)
+		f.model(slug, status)
 	}
 	key := f.create(`{"name": "n", "allowed_models": ["on", "old"]}`)
 	refused := func(err error) bool {
@@ -947,7 +961,7 @@ func TestListAndExpiry(t *testing.T) {
 
 	f.exec("UPDATE api_keys SET expires_at = now() WHERE name = 'newest'")
 	for _, want := range []int64{1, 1, 0} {
-		if n, err := ExpireDue(t.Context(), f.pool, 1); n != want || err != nil {
+		if n, err := ExpireDue(t.Context(), f.jobs, 1); n != want || err != nil {
 			t.Errorf("%d keys expired, %v, want %d", n, err, want)
 		}
 	}

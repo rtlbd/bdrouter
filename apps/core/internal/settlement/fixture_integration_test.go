@@ -117,7 +117,8 @@ func (g *gateway) unplug(away bool) {
 // fixture is a seeded database, one serving process and the background jobs.
 type fixture struct {
 	t        *testing.T
-	pool     *pgxpool.Pool
+	pool     *pgxpool.Pool // role bdrouter_app: the edge
+	worker   *pgxpool.Pool // role bdrouter_worker: the service
 	owner    *pgxpool.Pool
 	gateway  *gateway
 	billing  *billing.Billing // the serving process
@@ -152,17 +153,17 @@ func newFixture(t *testing.T) *fixture {
 		t.Cleanup(pool.Close)
 		return pool
 	}
-	f := &fixture{t: t, pool: open(roles.App), owner: open(roles.Owner), gateway: &gateway{
+	f := &fixture{t: t, pool: open(roles.App), worker: open(roles.Worker), owner: open(roles.Owner), gateway: &gateway{
 		evidence: map[uuid.UUID]aigateway.Evidence{}, refused: map[uuid.UUID]error{},
 	}}
 	f.billing = billing.New(f.pool)
-	f.service, f.registry = f.newService(f.pool)
+	f.service, f.registry = f.newService(f.worker)
 
 	var keyID, orgID uuid.UUID
 	err1 := f.pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys WHERE key_prefix = $1", key.Prefix()).Scan(&keyID, &orgID)
 	route, err2 := catalog.Catalog{Pool: f.pool}.ChatRoute(t.Context(), "mock-chat-1")
 	funds, err3 := f.billing.Wallet(t.Context(), orgID)
-	prices, err4 := pricing.Book{Pool: f.pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency)
+	prices, err4 := pricing.Book{Pool: f.pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency, time.Hour)
 	quote, err5 := prices.Quote(pricing.InputEstimate{ASCIIBytes: 1192 * 3, TextParts: 1}, 4096, 500)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		t.Fatal(err)

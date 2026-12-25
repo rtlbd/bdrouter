@@ -51,7 +51,7 @@ func newPlatform(t *testing.T) *platform {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { recorded.write(w) }))
 	t.Cleanup(gateway.Close)
 	roles := migrationstest.New(t)
-	p := &platform{T: t, env: serveEnv(t, roles.App.Reveal(), roles.Staff.Reveal()), owner: migrationstest.Connect(t, roles.Owner),
+	p := &platform{T: t, env: serveEnv(t, roles.App.Reveal(), roles.Worker.Reveal(), roles.Staff.Reveal()), owner: migrationstest.Connect(t, roles.Owner),
 		letters: make(chan string, 20), internal: map[string]string{}}
 	p.env["GATEWAY_BASE_URL"], p.env["VALKEY_URL"], p.env["MAIL_SMTP_ADDR"] = gateway.URL, valkeytest.URL(t).Reveal(), p.mailbox()
 	for _, name := range []string{"CUSTOMER_SESSION_KEY", "STAFF_SESSION_KEY"} { // new, so that tests share no counter

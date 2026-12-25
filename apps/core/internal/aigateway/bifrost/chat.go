@@ -48,11 +48,11 @@ func encodeChat(r aigateway.ChatRequest, stream bool) ([]byte, error) {
 	for _, m := range r.Messages {
 		message := chatMessage{Role: m.Role}
 		if len(m.Parts) == 1 {
-			message.Content = m.Parts[0]
+			message.Content = m.Parts[0].Text
 		} else {
 			parts := make([]textPart, 0, len(m.Parts))
-			for _, text := range m.Parts {
-				parts = append(parts, textPart{Type: "text", Text: text})
+			for _, part := range m.Parts {
+				parts = append(parts, textPart{Type: "text", Text: part.Text})
 			}
 			message.Content = parts
 		}
@@ -153,7 +153,7 @@ func (c *Client) Chat(ctx context.Context, r aigateway.ChatRequest) (aigateway.C
 // prepare builds the request to Bifrost, or refuses one that must not be sent.
 func (c *Client) prepare(r aigateway.ChatRequest, stream bool) (post, *aigateway.Error) {
 	p, known := c.profiles[r.Route.Profile]
-	if !known || r.MaxOutputTokens < aigateway.MinOutputTokens {
+	if !known || r.MaxOutputTokens < aigateway.MinOutputTokens || unsent(r) {
 		// A fault of Core or of its catalog.
 		return post{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway}
 	}
@@ -168,6 +168,17 @@ func (c *Client) prepare(r aigateway.ChatRequest, stream bool) (post, *aigateway
 		key: p.key, id: r.AttemptID, traceID: r.RequestID, body: body,
 		labels: map[string]string{"Org": r.OrgID.String(), "Request": r.RequestID.String()},
 	}, nil
+}
+
+// unsent reports whether the request has a field that encodeChat or header does not know yet. Such a
+// request is refused, because a field must not be lost without a word.
+func unsent(r aigateway.ChatRequest) bool {
+	return r.Purpose != "" || r.LogitBias != nil || r.ReasoningEffort != "" ||
+		r.Tools != nil || r.ToolChoice != nil || r.ParallelToolCalls != nil || r.ResponseFormat != nil ||
+		slices.ContainsFunc(r.Messages, func(m aigateway.Message) bool {
+			return len(m.Parts) == 0 || m.ToolCalls != nil || m.ToolCallID != "" || m.Refusal != "" ||
+				slices.ContainsFunc(m.Parts, func(p aigateway.Part) bool { return p.Image != nil })
+		})
 }
 
 // failureOf returns the error of a request that has no successful answer, or nil.

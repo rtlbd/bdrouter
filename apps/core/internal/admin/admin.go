@@ -18,11 +18,13 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
 	"github.com/rtlbd/bdrouter/apps/core/internal/audit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/backoffice"
+	"github.com/rtlbd/bdrouter/apps/core/internal/control"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/problem"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
+	"github.com/rtlbd/bdrouter/apps/core/internal/pricebook"
 	"github.com/rtlbd/bdrouter/apps/core/internal/securityevents"
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
 )
@@ -37,10 +39,13 @@ type Recorder interface {
 
 // Deps are what the API works with.
 type Deps struct {
-	Pool           *pgxpool.Pool // for audit.List
+	Pool           *pgxpool.Pool // for what has no service
 	Staff          *staff.Service
 	Approvals      *approvals.Service
-	Backoffice     *backoffice.Service
+	Backoffice     *backoffice.Service // the data of customers, and the catalog
+	Prices         *pricebook.Service
+	Control        *control.Service
+	GatewayVersion string // that BDRouter expects
 	Idempotency    *idempotency.Store
 	Events         Recorder
 	Sessions       config.Sessions
@@ -100,6 +105,32 @@ func (a *API) endpoints() []endpoint {
 		{"POST /admin/v1/staff", webapi.Full, staff.ManageStaff, a.createStaff},
 		{"GET /admin/v1/staff/{id}", webapi.Full, staff.ManageStaff, a.getStaff},
 		{"PATCH /admin/v1/staff/{id}", webapi.Full, staff.ManageStaff, a.updateStaff},
+		{"GET /admin/v1/providers", webapi.Full, staff.ViewCatalog, a.listProviders},
+		{"POST /admin/v1/providers", webapi.Full, staff.EditCatalog, a.createProvider},
+		{"GET /admin/v1/providers/{id}", webapi.Full, staff.ViewCatalog, a.getProvider},
+		{"PATCH /admin/v1/providers/{id}", webapi.Full, staff.EditCatalog, a.updateProvider},
+		{"GET /admin/v1/provider-models", webapi.Full, staff.ViewCatalog, a.listProviderModels},
+		{"POST /admin/v1/provider-models", webapi.Full, staff.EditCatalog, a.createProviderModel},
+		{"GET /admin/v1/provider-models/{id}", webapi.Full, staff.ViewCatalog, a.getProviderModel},
+		{"PATCH /admin/v1/provider-models/{id}", webapi.Full, staff.EditCatalog, a.updateProviderModel},
+		{"GET /admin/v1/models", webapi.Full, staff.ViewCatalog, a.listModels},
+		{"POST /admin/v1/models", webapi.Full, staff.EditCatalog, a.createModel},
+		{"GET /admin/v1/models/{id}", webapi.Full, staff.ViewCatalog, a.getModel},
+		{"PATCH /admin/v1/models/{id}", webapi.Full, staff.EditCatalog, a.updateModel},
+		{"GET /admin/v1/routes", webapi.Full, staff.ViewCatalog, a.listRoutes},
+		{"POST /admin/v1/routes", webapi.Full, staff.EditCatalog, a.createRoute},
+		{"GET /admin/v1/routes/{id}", webapi.Full, staff.ViewCatalog, a.getRoute},
+		{"PATCH /admin/v1/routes/{id}", webapi.Full, staff.EditCatalog, a.updateRoute},
+		{"POST /admin/v1/routes/{id}/probe", webapi.Full, staff.ProbeRoutes, a.probeRoute},
+		{"GET /admin/v1/provider-prices", webapi.Full, staff.ViewPrices, a.listProviderPrices},
+		{"POST /admin/v1/provider-prices", webapi.Full, staff.RequestPrices, a.requestProviderPrice},
+		{"POST /admin/v1/provider-prices/{id}/withdraw", webapi.Full, staff.ApprovePrices, a.withdrawProviderPrice},
+		{"GET /admin/v1/model-prices", webapi.Full, staff.ViewPrices, a.listModelPrices},
+		{"POST /admin/v1/model-prices", webapi.Full, staff.RequestPrices, a.requestModelPrice},
+		{"POST /admin/v1/model-prices/{id}/withdraw", webapi.Full, staff.ApprovePrices, a.withdrawModelPrice},
+		{"GET /admin/v1/fx-rates", webapi.Full, staff.ViewPrices, a.listFXRates},
+		{"POST /admin/v1/fx-rates", webapi.Full, staff.RequestPrices, a.requestFXRate},
+		{"POST /admin/v1/fx-rates/{id}/withdraw", webapi.Full, staff.ApprovePrices, a.withdrawFXRate},
 		{"GET /admin/v1/orgs", webapi.Full, staff.ViewOrgs, a.listOrganizations},
 		{"GET /admin/v1/orgs/{org_id}", webapi.Full, staff.ViewOrgs, a.getOrganization},
 		{"PUT /admin/v1/orgs/{org_id}/status", webapi.Full, staff.SuspendOrgs, a.setOrganizationStatus},
@@ -113,12 +144,16 @@ func (a *API) endpoints() []endpoint {
 		{"GET /admin/v1/wallets/{wallet_id}/ledger", webapi.Full, staff.ViewWallets, a.listLedger},
 		{"GET /admin/v1/approvals", webapi.Full, staff.ViewApprovals, a.listApprovals},
 		{"GET /admin/v1/approvals/{id}", webapi.Full, staff.ViewApprovals, a.getApproval},
-		{"POST /admin/v1/approvals/{id}/approve", webapi.Full, staff.ApproveOrgLimits, a.approve},
-		{"POST /admin/v1/approvals/{id}/reject", webapi.Full, staff.ApproveOrgLimits, a.reject},
-		{"POST /admin/v1/approvals/{id}/cancel", webapi.Full, staff.RequestOrgLimits, a.cancel},
+		{"POST /admin/v1/approvals/{id}/approve", webapi.Full, staff.DecideApprovals, a.approve},
+		{"POST /admin/v1/approvals/{id}/reject", webapi.Full, staff.DecideApprovals, a.reject},
+		{"POST /admin/v1/approvals/{id}/cancel", webapi.Full, staff.WithdrawApprovals, a.cancel},
 		{"GET /admin/v1/requests", webapi.Full, staff.ViewInferenceRequest, a.listRequests},
 		{"GET /admin/v1/requests/{id}", webapi.Full, staff.ViewInferenceRequest, a.getRequest},
 		{"GET /admin/v1/audit-logs", webapi.Full, staff.ViewAuditLog, a.listAuditLogs},
+		{"GET /admin/v1/system-settings", webapi.Full, staff.ViewSettings, a.listSettings},
+		{"GET /admin/v1/system-settings/{key}", webapi.Full, staff.ViewSettings, a.getSetting},
+		{"PUT /admin/v1/system-settings/{key}", webapi.Full, staff.EditSettings, a.updateSetting},
+		{"GET /admin/v1/gateway/health", webapi.Full, staff.ViewGateway, a.getGatewayHealth},
 	}
 }
 

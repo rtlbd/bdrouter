@@ -17,18 +17,18 @@ import (
 
 func TestServeReportsEachDependency(t *testing.T) {
 	roles := dbtest.NewWithRoles(t)
-	env := serveEnv(t, roles.App.Reveal(), roles.Staff.Reveal())
+	env := serveEnv(t, roles.App.Reveal(), roles.Worker.Reveal(), roles.Staff.Reveal())
 	stop := startServe(t, env)
 	defer stop()
 	// Nothing listens at the address of the gateway.
-	if code, checks := readiness(t, env); code != 503 || checks["postgres"] != "ok" || checks["postgres_staff"] != "ok" || checks["gateway"] != "unavailable" {
+	if code, checks := readiness(t, env); code != 503 || checks["postgres"] != "ok" || checks["postgres_staff"] != "ok" || checks["postgres_worker"] != "ok" || checks["gateway"] != "unavailable" {
 		t.Errorf("/readyz: %d %v", code, checks)
 	}
 }
 
 // The gateway being away is no reason to call the worker unfit: it still expires holds.
 func TestWorkerIsReadyWithoutTheGateway(t *testing.T) {
-	env := workerEnv(serveEnv(t, migrationstest.New(t).App.Reveal(), ""))
+	env := workerEnv(serveEnv(t, "", migrationstest.New(t).Worker.Reveal(), ""))
 	stop := start(t, env, "worker")
 	if code, checks := readiness(t, env); code != 200 || checks["postgres"] != "ok" || len(checks) != 1 {
 		t.Errorf("/readyz: %d %v", code, checks)
@@ -42,7 +42,7 @@ func TestWorkerIsReadyWithoutTheGateway(t *testing.T) {
 func TestTheAPIsAreReadyWithTheDatabaseAlone(t *testing.T) {
 	roles := migrationstest.New(t)
 	for _, name := range []string{"api", "admin"} {
-		env := envOf(name, serveEnv(t, roles.App.Reveal(), roles.Staff.Reveal()))
+		env := envOf(name, serveEnv(t, roles.App.Reveal(), roles.Worker.Reveal(), roles.Staff.Reveal()))
 		stop := start(t, env, name)
 		if code, checks := readiness(t, env); code != 200 || checks["postgres"] != "ok" || len(checks) != 1 {
 			t.Errorf("%s /readyz: %d %v", name, code, checks)
@@ -67,7 +67,7 @@ func TestNoProcessWorksWithTheRoleOfAnotherOne(t *testing.T) {
 		u.User, u.RawQuery = url.User(db.Role), q.Encode()
 		return u.String()
 	}
-	settings := serveEnv(t, disguised(roles.App), disguised(roles.Staff))
+	settings := serveEnv(t, disguised(roles.App), disguised(roles.Worker), disguised(roles.Staff))
 	for _, name := range []string{"edge", "api", "admin", "worker", "serve"} {
 		env := settings
 		if name != "serve" {
@@ -75,12 +75,16 @@ func TestNoProcessWorksWithTheRoleOfAnotherOne(t *testing.T) {
 		}
 		stop := start(t, env, name)
 		code, checks := readiness(t, env)
-		if code != 503 || checks["postgres"] != "unavailable" || name == "serve" && checks["postgres_staff"] != "unavailable" {
+		if code != 503 || checks["postgres"] != "unavailable" ||
+			name == "serve" && (checks["postgres_staff"] != "unavailable" || checks["postgres_worker"] != "unavailable") {
 			t.Errorf("%s /readyz: %d %v", name, code, checks)
 		}
 		role := config.RoleApp
-		if name == "admin" {
+		switch name {
+		case "admin":
 			role = config.RoleStaff
+		case "worker":
+			role = config.RoleWorker
 		}
 		if _, text := stop(); !strings.Contains(text, `but this process works with the role \"`+role+`\" only`) {
 			t.Errorf("%s does not say what is wrong: %s", name, text)

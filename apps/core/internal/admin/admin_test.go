@@ -79,7 +79,7 @@ func TestTheMatrixIsEnforcedCellByCell(t *testing.T) {
 	roles := []string{"owner", "finance", "support", "catalog", "readonly"}
 	for _, e := range table {
 		method, path, _ := strings.Cut(e.pattern, " ")
-		for _, name := range []string{"{org_id}", "{wallet_id}", "{id}"} {
+		for _, name := range []string{"{org_id}", "{wallet_id}", "{id}", "{key}"} {
 			path = strings.ReplaceAll(path, name, uuid.Nil.String())
 		}
 		ask := func(token string) string {

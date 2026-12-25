@@ -50,8 +50,8 @@ type stack struct {
 	db      *pgxpool.Pool // reads only
 	gateway *pgxpool.Pool // the database of the gateway, to see what reached it
 	owner   *pgxpool.Pool // lets time pass and stops Core at a step; never touches money
-	app     *pgxpool.Pool // ends connections of Core
-	appURL  string        // the database as Core sees it, for the replay test
+	worker  *pgxpool.Pool // ends connections of Core: this role may do so for the edge as well
+	appURL  string        // the database as the edge sees it, for the replay test
 }
 
 var env *stack
@@ -90,9 +90,11 @@ func newStack() (*stack, error) {
 	for _, port := range []string{"INFERENCE", "MANAGEMENT", "ADMIN", "WEB", "ADMIN_WEB", "MAILPIT"} {
 		s.env = append(s.env, port+"_PORT=0") // Docker chooses a free one.
 	}
-	for _, job := range []string{"SETTLEMENT", "OUTBOX", "SWEEPER", "RECONCILIATION", "AUDIT_EXPORT", "AUDIT_VERIFY", "CLEAN_UP"} {
+	for _, job := range []string{"SETTLEMENT", "OUTBOX", "SWEEPER", "RECONCILIATION", "AUDIT_EXPORT", "AUDIT_VERIFY", "CLEAN_UP",
+		"ROUTE_PROBE", "GATEWAY_CHECK", "SPEND_CHECK"} {
 		s.env = append(s.env, job+"_INTERVAL="+jobInterval.String())
 	}
+	s.env = append(s.env, "DRIFT_CHECK_INTERVAL=5s") // each check is a call that the mock upstream answers
 	// The money tests start many requests at once and expect that nothing but the balance refuses
 	// them. A test of the limits gives its organization a row in org_limits.
 	s.env = append(s.env, "DEFAULT_ORG_REQUESTS_PER_MINUTE=100000", "DEFAULT_ORG_TOKENS_PER_MINUTE=1000000000",
@@ -193,7 +195,7 @@ func (s *stack) start() error {
 	s.db, err1 = connect(url("bdrouter_ro", password["BDROUTER_RO_PASSWORD"], "bdrouter"))
 	s.gateway, err2 = connect(url("bifrost", password["BIFROST_DB_PASSWORD"], "bifrost"))
 	s.owner, err3 = connect(url("bdrouter_owner", password["BDROUTER_OWNER_PASSWORD"], "bdrouter"))
-	s.app, err4 = connect(s.appURL)
+	s.worker, err4 = connect(url("bdrouter_worker", password["BDROUTER_WORKER_PASSWORD"], "bdrouter"))
 	return errors.Join(err1, err2, err3, err4)
 }
 

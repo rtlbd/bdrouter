@@ -6,16 +6,20 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 
+	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
+
+const maxAge = 168 * time.Hour
 
 func TestCurrentVersions(t *testing.T) {
 	roles := migrationstest.New(t)
@@ -46,7 +50,7 @@ func TestCurrentVersions(t *testing.T) {
 		}
 	}
 
-	v, err := book.Current(t.Context(), model, providerModel, "BDT")
+	v, err := book.Current(t.Context(), model, providerModel, "BDT", maxAge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,17 +65,20 @@ func TestCurrentVersions(t *testing.T) {
 
 	// The next versions: a cost_plus price on a provider price with all five dimensions. The
 	// old ones end at the instant at which the new ones begin, which counts for the new ones.
-	exec(`DO $$ DECLARE t timestamptz := clock_timestamp(); BEGIN
+	exec(`DO $$ DECLARE t timestamptz := clock_timestamp(); cost uuid := gen_random_uuid(); list uuid := gen_random_uuid(); BEGIN
+	  -- each version needs an approval of its own
+	  INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status, requested_by, decided_by, decided_at, single_operator)
+	  SELECT a.id, a.kind, 'test', '{}', 'test', 'approved', s.id, s.id, now(), true FROM staff_users s, (VALUES (cost, 'price_change'), (list, 'price_change')) a (id, kind);
 	  UPDATE provider_price_versions SET effective_to = t;
 	  UPDATE model_price_versions SET effective_to = t;
 	  INSERT INTO provider_price_versions (id, provider_model_id, input_usd_per_mtok, output_usd_per_mtok,
 	         cached_read_usd_per_mtok, cached_write_usd_per_mtok, per_request_usd, effective_from, source, approval_request_id, created_by)
-	  SELECT gen_random_uuid(), provider_model_id, 0.15, 0.60, 0.05, 0.20, 0.0002, t, 'ILLUSTRATIVE', approval_request_id, created_by
+	  SELECT gen_random_uuid(), provider_model_id, 0.15, 0.60, 0.05, 0.20, 0.0002, t, 'ILLUSTRATIVE', cost, created_by
 	    FROM provider_price_versions;
 	  INSERT INTO model_price_versions (id, model_id, pricing_mode, markup_bps, effective_from, approval_request_id, created_by)
-	  SELECT gen_random_uuid(), model_id, 'cost_plus', 2000, t, approval_request_id, created_by FROM model_price_versions;
+	  SELECT gen_random_uuid(), model_id, 'cost_plus', 2000, t, list, created_by FROM model_price_versions;
 	END $$`)
-	next, err := book.Current(t.Context(), model, providerModel, "BDT")
+	next, err := book.Current(t.Context(), model, providerModel, "BDT", maxAge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,11 +108,81 @@ func TestCurrentVersions(t *testing.T) {
 		t.Errorf("a version that does not exist: %v", err)
 	}
 
-	if _, err := book.Current(t.Context(), model, providerModel, "USD"); !errors.Is(err, pricing.ErrUnavailable) {
+	if _, err := book.Current(t.Context(), model, providerModel, "USD", maxAge); !errors.Is(err, pricing.ErrUnavailable) {
 		t.Errorf("no rate for the currency: %v", err)
 	}
+
+	// A rate as old as allowed is good, and one that is older is not. The clock is that of the database,
+	// so that the first statement gives the age that the next one finds a little higher.
+	exec("ALTER TABLE fx_rates DISABLE TRIGGER USER")
+	for ago, want := range map[string]error{"167 hours 59 minutes": nil, "168 hours": pricing.ErrRateTooOld} {
+		exec("UPDATE fx_rates SET effective_from = clock_timestamp() - interval '" + ago + "'")
+		_, err := book.Current(t.Context(), model, providerModel, "BDT", maxAge)
+		if !errors.Is(err, want) || (err != nil) != errors.Is(err, pricing.ErrUnavailable) {
+			t.Errorf("a rate from %s ago: %v", ago, err)
+		}
+		if _, err := book.Pinned(t.Context(), next.ProviderPriceID, next.ModelPriceID, next.FXRateID); err != nil {
+			t.Errorf("a pinned rate from %s ago: %v", ago, err)
+		}
+	}
+	exec("ALTER TABLE fx_rates ENABLE TRIGGER USER")
+
 	exec("UPDATE fx_rates SET effective_to = clock_timestamp()")
-	if _, err := book.Current(t.Context(), model, providerModel, "BDT"); !errors.Is(err, pricing.ErrUnavailable) {
+	if _, err := book.Current(t.Context(), model, providerModel, "BDT", maxAge); !errors.Is(err, pricing.ErrUnavailable) {
 		t.Errorf("the rate has ended: %v", err)
+	}
+}
+
+// The worker prices what Core itself asked for, by the names that the gateway gives.
+func TestProviderCost(t *testing.T) {
+	roles := migrationstest.New(t)
+	owner := migrationstest.Connect(t, roles.Owner)
+	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret(strings.Repeat("dev-only-pepper-", 4))); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := database.OpenPool(t.Context(), roles.Worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var began, middle, ended time.Time
+	// The seeded price is 2 and 8 USD. It ends in an hour, and the next one costs ten times as much.
+	if err := owner.QueryRow(t.Context(), `UPDATE provider_price_versions SET effective_to = now() + interval '1 hour'
+		RETURNING effective_from, effective_from + interval '1 minute', effective_to`).Scan(&began, &middle, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(t.Context(), `
+		WITH a AS (INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status, requested_by, decided_by, decided_at, single_operator)
+		           SELECT gen_random_uuid(), 'price_change', 'test', '{}', 'test', 'approved', id, id, now(), true FROM staff_users RETURNING id)
+		INSERT INTO provider_price_versions (id, provider_model_id, input_usd_per_mtok, output_usd_per_mtok, per_request_usd, effective_from, source, approval_request_id, created_by)
+		SELECT gen_random_uuid(), provider_model_id, 20, 80, 0.5, effective_to, 'ILLUSTRATIVE', a.id, created_by FROM provider_price_versions, a`); err != nil {
+		t.Fatal(err)
+	}
+	book, usage := pricing.Book{Pool: pool}, aigateway.Usage{InputTokens: 1000, OutputTokens: 500, TotalTokens: 1500}
+	route := aigateway.ServedRoute{Provider: "mock-upstream", Model: "mock-chat-1"}
+	for name, test := range map[string]struct {
+		served aigateway.ServedRoute
+		at     time.Time
+		want   string // empty for ErrUnavailable
+	}{
+		"at the beginning": {route, began, "0.006"},
+		"in between":       {route, middle, "0.006"},
+		"the next version": {route, ended, "0.56"},
+		"before any price": {route, began.Add(-time.Minute), ""},
+		"no route":         {aigateway.ServedRoute{}, middle, ""},
+		"no such provider": {aigateway.ServedRoute{Provider: "other", Model: "mock-chat-1"}, middle, ""},
+		"no such model":    {aigateway.ServedRoute{Provider: "mock-upstream", Model: "other"}, middle, ""},
+		"no name":          {aigateway.ServedRoute{Provider: "mock-upstream", Model: "a\x00"}, middle, ""},
+	} {
+		got, err := book.ProviderCost(t.Context(), test.served, test.at, usage)
+		switch {
+		case test.want == "" && !errors.Is(err, pricing.ErrUnavailable):
+			t.Errorf("%s: got %s, %v", name, got, err)
+		case test.want != "" && (err != nil || !got.Equal(decimal.RequireFromString(test.want))):
+			t.Errorf("%s: got %s, %v, want %s", name, got, err, test.want)
+		}
+	}
+	if got, err := book.ProviderCost(t.Context(), route, middle, aigateway.Usage{}); err != nil || !got.IsZero() {
+		t.Errorf("a call without tokens: %s, %v", got, err)
 	}
 }

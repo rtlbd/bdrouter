@@ -59,11 +59,13 @@ var (
 
 	SelfApproval       = refusal(http.StatusForbidden, "self_approval_not_allowed", "Another staff user has to decide.")
 	SingleOperatorCap  = refusal(http.StatusForbidden, "single_operator_cap_exceeded", "The amount is above what one person may still approve today.")
+	GuardRail          = refusal(http.StatusForbidden, "guard_rail_exceeded", "This change is larger than one person may approve alone.")
 	ApprovalNotPending = refusal(http.StatusConflict, "approval_not_pending", "The request was decided, cancelled, or has expired.")
 	ApprovalNotApplied = refusal(http.StatusConflict, "approval_precondition_failed", "The change cannot be applied any more.")
 
 	invalid     = refusal(http.StatusUnprocessableEntity, "validation_failed", "The request is not valid.")
 	rateLimited = refusal(http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again later.")
+	unmet       = refusal(http.StatusConflict, "activation_rule_not_met", "The conditions for this status are not met.")
 	replay      = refusal(http.StatusConflict, "idempotency_replay", "This request was completed before. Its secret is not shown again.")
 	unavailable = refusal(http.StatusServiceUnavailable, "service_unavailable", "The service is not available at the moment.")
 	internal    = refusal(http.StatusInternalServerError, "internal_error", "An internal error occurred.")
@@ -95,6 +97,14 @@ func Unavailable(wait time.Duration) *Error {
 func Replay(resourceType string, id uuid.UUID) *Error {
 	c := *replay
 	c.Details.ResourceType, c.Details.ResourceID = resourceType, &id
+	return &c
+}
+
+// Unmet refuses to start a route or a model. The words are those of route_unmet and model_unmet in
+// the database, all that apply.
+func Unmet(words []string) *Error {
+	c := *unmet
+	c.Details.Unmet = words
 	return &c
 }
 

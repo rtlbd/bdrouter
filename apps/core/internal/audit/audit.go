@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ var System = Actor{kind: "system"}
 // Action names what happened: the kind of the target and a verb in the past tense.
 type Action string
 
-// The actions of Phase 3. The console and the filter of GET /audit-logs know them by these names.
+// The actions. The console and the filter of GET /audit-logs know them by these names.
 const (
 	UserRegistered            Action = "user.registered"
 	UserEmailVerified         Action = "user.email_verified"
@@ -79,6 +80,19 @@ const (
 	WalletViewed              Action = "wallet.viewed"
 	LedgerViewed              Action = "wallet.ledger_viewed"
 	RequestViewed             Action = "inference_request.viewed"
+	ProviderCreated           Action = "provider.created"
+	ProviderUpdated           Action = "provider.updated"
+	ProviderModelCreated      Action = "provider_model.created"
+	ProviderModelUpdated      Action = "provider_model.updated"
+	ModelCreated              Action = "model.created"
+	ModelUpdated              Action = "model.updated"
+	RouteCreated              Action = "model_route.created"
+	RouteUpdated              Action = "model_route.updated"
+	RouteProbeRequested       Action = "model_route.probe_requested"
+	ProviderPriceWithdrawn    Action = "provider_price.plan_withdrawn" // a version that had not begun
+	ModelPriceWithdrawn       Action = "model_price.plan_withdrawn"
+	FXRateWithdrawn           Action = "fx_rate.plan_withdrawn"
+	SettingUpdated            Action = "system_setting.updated"
 )
 
 // Entry is one row of the log. Before and After hold the changed fields only, under their names
@@ -94,15 +108,15 @@ type Entry struct {
 	Before, After map[string]any
 }
 
-const (
-	lockTimeout      = "3s" // a working default
-	lockNotAvailable = "55P03"
-)
+// LockTimeout is how long a writer waits for the end of the log: a working default.
+const LockTimeout = 3 * time.Second
+
+const lockNotAvailable = "55P03"
 
 // Write appends a row in the transaction of the change that it describes, so that neither
 // exists without the other. It must be the last statement of the transaction: from here to
 // the commit every other writer of the log waits. The transaction must be READ COMMITTED. A writer
-// that waits longer than lockTimeout gives up with problem.Unavailable, and the change with it: a
+// that waits longer than LockTimeout gives up with problem.Unavailable, and the change with it: a
 // stuck transaction must not take every connection of the pool.
 func Write(ctx context.Context, tx pgx.Tx, e Entry) error {
 	before, beforeErr := object(e.Before)
@@ -114,7 +128,7 @@ func Write(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if e.Client.IP.IsValid() {
 		ip = e.Client.IP
 	}
-	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", lockTimeout); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", LockTimeout.String()); err != nil {
 		return fmt.Errorf("audit %s: %w", e.Action, err)
 	}
 	_, err := tx.Exec(ctx, `
@@ -132,6 +146,9 @@ func Write(ctx context.Context, tx pgx.Tx, e Entry) error {
 
 // secretName matches the names of fields that must not be in a row that stays forever.
 var secretName = regexp.MustCompile(`password|secret|token|_hash|otpauth|_code`)
+
+// countNames are the fields that count tokens of a model. Only these exact names are no secrets.
+var countNames = []string{"max_output_tokens", "image_input_tokens"}
 
 func object(fields map[string]any) (*string, error) {
 	if fields == nil {
@@ -159,7 +176,7 @@ func findSecret(value any) string {
 	switch v := value.(type) {
 	case map[string]any:
 		for name, inner := range v {
-			if secretName.MatchString(strings.ToLower(name)) {
+			if secretName.MatchString(strings.ToLower(name)) && !slices.Contains(countNames, name) {
 				return name
 			}
 			if found := findSecret(inner); found != "" {

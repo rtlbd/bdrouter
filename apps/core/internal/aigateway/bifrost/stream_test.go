@@ -397,12 +397,12 @@ func TestStreamIsNotHeldBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e, err := s.Next(); err != nil || e != delta1 {
+	if e, err := s.Next(); err != nil || !reflect.DeepEqual(e, delta1) {
 		t.Fatalf("got %+v, %v", e, err)
 	}
 	send <- struct{}{}
 	time.AfterFunc(50*time.Millisecond, func() { send <- struct{}{} })
-	if e, err := s.Next(); err != nil || e != delta2 {
+	if e, err := s.Next(); err != nil || !reflect.DeepEqual(e, delta2) {
 		t.Fatalf("got %+v, %v", e, err)
 	}
 	if err := errors.Join(s.Close(), s.Close()); err != nil {
@@ -460,7 +460,7 @@ func TestProgress(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	progress := aigateway.Progress{}
 	for i, want := range []aigateway.StreamEvent{progress, progress, delta1, progress, finish, finalUsage} {
-		if got, err := s.Next(); got != want || err != nil {
+		if got, err := s.Next(); !reflect.DeepEqual(got, want) || err != nil {
 			t.Errorf("event %d: got %+v, %v, want %+v", i, got, err, want)
 		}
 	}
@@ -484,7 +484,7 @@ func FuzzStream(f *testing.F) {
 			next := 0
 			switch e := e.(type) {
 			case aigateway.Delta:
-				if e == (aigateway.Delta{}) {
+				if reflect.DeepEqual(e, aigateway.Delta{}) {
 					t.Error("an empty delta")
 				}
 			case aigateway.Finish:

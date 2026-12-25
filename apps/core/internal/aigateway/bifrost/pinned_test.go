@@ -55,8 +55,8 @@ func scripted(directive string) aigateway.ChatRequest {
 		AttemptID: attempt, RequestID: ids.New(), OrgID: ids.New(),
 		Route: aigateway.Route{Profile: "managed-default", Provider: "mock-upstream", Model: "mock-chat-1"},
 		Messages: []aigateway.Message{
-			{Role: "system", Parts: []string{"one", "<two>"}},
-			{Role: "user", Parts: []string{"প্রশ্ন [[mock:{" + strings.TrimSuffix(`"id":"`+attempt.String()+`",`+directive, ",") + "}]]"}},
+			{Role: "system", Parts: aigateway.Text("one", "<two>")},
+			{Role: "user", Parts: aigateway.Text("প্রশ্ন [[mock:{" + strings.TrimSuffix(`"id":"`+attempt.String()+`",`+directive, ",") + "}]]")},
 		},
 		MaxOutputTokens: 1000,
 	}
@@ -120,7 +120,7 @@ func TestPinnedTemplate(t *testing.T) {
 				map[string]any{"role": "system", "content": []any{
 					map[string]any{"type": "text", "text": "one"}, map[string]any{"type": "text", "text": "<two>"},
 				}},
-				map[string]any{"role": "user", "content": call.Messages[1].Parts[0]},
+				map[string]any{"role": "user", "content": call.Messages[1].Parts[0].Text},
 			},
 		}
 		if !reflect.DeepEqual(body, wantBody) {

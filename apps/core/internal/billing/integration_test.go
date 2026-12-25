@@ -29,9 +29,11 @@ import (
 // fixture is a seeded database with functions to admit and price requests in it.
 type fixture struct {
 	t       *testing.T
-	pool    *pgxpool.Pool
+	pool    *pgxpool.Pool // role bdrouter_app
+	billing *Billing      // the edge
+	worker  *pgxpool.Pool // role bdrouter_worker
+	jobs    *Billing      // the background jobs
 	owner   *pgx.Conn
-	billing *Billing
 	request Request
 	prices  pricing.Versions
 }
@@ -44,19 +46,23 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	f := &fixture{t: t, pool: pool, owner: migrationstest.Connect(t, roles.Owner), billing: New(pool)}
+	pool, worker := open(roles.App), open(roles.Worker)
+	f := &fixture{t: t, pool: pool, billing: New(pool), worker: worker, jobs: New(worker), owner: migrationstest.Connect(t, roles.Owner)}
 
 	var keyID, orgID uuid.UUID
 	err1 := pool.QueryRow(t.Context(), "SELECT id, org_id FROM api_keys WHERE key_prefix = $1", key.Prefix()).Scan(&keyID, &orgID)
 	route, err2 := catalog.Catalog{Pool: pool}.ChatRoute(t.Context(), "mock-chat-1")
 	funds, err3 := f.billing.Wallet(t.Context(), orgID)
 	var err4, err5 error
-	f.prices, err4 = pricing.Book{Pool: pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency)
+	f.prices, err4 = pricing.Book{Pool: pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency, time.Hour)
 	// 1,200 tokens of input and a cap of 4,096: the canonical example, a hold of 5,769,750.
 	quote, err5 := f.prices.Quote(pricing.InputEstimate{ASCIIBytes: 1192 * 3, TextParts: 1}, 4096, 500)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
@@ -81,15 +87,17 @@ func (f *fixture) dispatched() uuid.UUID {
 	return r.ID
 }
 
-// withPool continues with a pool of another configuration.
-func (f *fixture) withPool(c *pgxpool.Config) {
+// traced returns a pool like another one whose statements the tracer sees.
+func (f *fixture) traced(like *pgxpool.Pool, tracer pgx.QueryTracer) *pgxpool.Pool {
 	f.t.Helper()
+	c := like.Config()
+	c.ConnConfig.Tracer = tracer
 	pool, err := pgxpool.NewWithConfig(f.t.Context(), c)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(pool.Close)
-	f.pool, f.billing = pool, New(pool)
+	return pool
 }
 
 func (f *fixture) priced(input, output int64) Priced {
@@ -105,7 +113,7 @@ func (f *fixture) priced(input, output int64) Priced {
 func (f *fixture) state(id uuid.UUID) string {
 	f.t.Helper()
 	var s string
-	err := f.pool.QueryRow(f.t.Context(), `
+	err := f.worker.QueryRow(f.t.Context(), `
 		SELECT concat_ws(' ', w.balance_micros, w.reserved_micros, h.status, r.status,
 		                 (SELECT count(*) FROM usage_records),
 		                 (SELECT count(*) FROM ledger_transactions WHERE type = 'usage_capture'), r.updated)
@@ -242,7 +250,7 @@ func TestFreeUsageIsRecordedWithoutALedgerPosting(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 	var absorbed string
-	if err := f.pool.QueryRow(t.Context(), "SELECT absorbed_cost_usd::text FROM usage_records").Scan(&absorbed); err != nil || absorbed != "0.0060000000" {
+	if err := f.worker.QueryRow(t.Context(), "SELECT absorbed_cost_usd::text FROM usage_records").Scan(&absorbed); err != nil || absorbed != "0.0060000000" {
 		t.Errorf("absorbed cost %q, %v", absorbed, err)
 	}
 }

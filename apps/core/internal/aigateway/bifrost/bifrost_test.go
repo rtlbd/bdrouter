@@ -73,7 +73,7 @@ func chatCall() aigateway.ChatRequest {
 	return aigateway.ChatRequest{
 		AttemptID: uuid.MustParse(attemptID), RequestID: uuid.MustParse(requestID), OrgID: uuid.MustParse(orgID),
 		Route:           aigateway.Route{Profile: "managed-default", Provider: "a-provider", Model: "vendor/a-model"},
-		Messages:        []aigateway.Message{{Role: "user", Parts: []string{"Hello"}}},
+		Messages:        []aigateway.Message{{Role: "user", Parts: aigateway.Text("Hello")}},
 		MaxOutputTokens: 100,
 	}
 }
@@ -111,8 +111,8 @@ func TestRequestIsBuiltFromScratch(t *testing.T) {
 	seed := int64(-7)
 	full := chatCall()
 	full.Messages = []aigateway.Message{
-		{Role: "system", Parts: []string{"a", "b"}},
-		{Role: "user", Parts: []string{"<b>&\u2028 বাংলা"}},
+		{Role: "system", Parts: aigateway.Text("a", "b")},
+		{Role: "user", Parts: aigateway.Text("<b>&\u2028 বাংলা")},
 	}
 	full.Temperature, full.TopP, full.FrequencyPenalty, full.PresencePenalty = number(0), number(0.5), number(-2), number(1.5)
 	full.Seed, full.Stop = &seed, []string{"x", "y"}
@@ -159,8 +159,21 @@ func TestWhatIsNotSent(t *testing.T) {
 		"cap that Bifrost would raise": {
 			func(r *aigateway.ChatRequest) { r.MaxOutputTokens = aigateway.MinOutputTokens - 1 }, aigateway.Error{FaultDomain: aigateway.FaultGateway},
 		},
+		// Each has a field that the adapter does not send yet: it must not get lost.
+		"purpose":        {func(r *aigateway.ChatRequest) { r.Purpose = aigateway.PurposeProbe }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"logit bias":     {func(r *aigateway.ChatRequest) { r.LogitBias = map[string]int64{"1": 1} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"effort":         {func(r *aigateway.ChatRequest) { r.ReasoningEffort = "low" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"tools":          {func(r *aigateway.ChatRequest) { r.Tools = []aigateway.Tool{{Name: "f"}} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"tool choice":    {func(r *aigateway.ChatRequest) { r.ToolChoice = &aigateway.ToolChoice{Mode: "auto"} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"parallel calls": {func(r *aigateway.ChatRequest) { r.ParallelToolCalls = new(bool) }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"format":         {func(r *aigateway.ChatRequest) { r.ResponseFormat = &aigateway.ResponseFormat{} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"image":          {func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0].Image = &aigateway.Image{} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"calls":          {func(r *aigateway.ChatRequest) { r.Messages[0].ToolCalls = []aigateway.ToolCall{{ID: "1"}} }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"tool result":    {func(r *aigateway.ChatRequest) { r.Messages[0].ToolCallID = "1" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"refusal":        {func(r *aigateway.ChatRequest) { r.Messages[0].Refusal = "no" }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
+		"no content":     {func(r *aigateway.ChatRequest) { r.Messages[0].Parts = nil }, aigateway.Error{FaultDomain: aigateway.FaultGateway}},
 		"too large": {
-			func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0] = strings.Repeat("x", maxRequestBytes) },
+			func(r *aigateway.ChatRequest) { r.Messages[0].Parts[0].Text = strings.Repeat("x", maxRequestBytes) },
 			aigateway.Error{FaultDomain: aigateway.FaultCaller},
 		},
 	} {

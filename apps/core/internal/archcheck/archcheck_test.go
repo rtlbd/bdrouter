@@ -37,12 +37,14 @@ func TestDetectsViolations(t *testing.T) {
 		`cmd/bdrouter/serve.go:3: only internal/aigateway and cmd/bdrouter/gateway.go may import the gateway adapter`,
 		`internal/aigateway/bifrost/sdk.go:3: Core talks to the gateway over HTTP only and must not import github.com/maximhq/bifrost/core`,
 		`internal/billing/billing.go:3: only internal/aigateway and cmd/bdrouter/gateway.go may import the gateway adapter`,
+		`internal/gatewaywatch/gatewaywatch.go:3: only internal/admin may import internal/control, which changes the settings of the platform`,
 		`internal/inference/inference.go:5: only internal/aigateway/bifrost may mention "X-Bifrost"`,
 		`internal/inference/inference.go:6: only internal/aigateway/bifrost may mention "x-bf-"`,
 		`internal/inference/inference.go:7: only internal/aigateway/bifrost may mention "sk-bf-"`,
 		`internal/inference/inference.go:8: only internal/aigateway/bifrost may mention "ExtraFields"`,
 		`internal/inference/inference.go:9: only internal/aigateway/bifrost may mention "virtual key"`,
 		`internal/management/management.go:3: only internal/admin may import internal/backoffice, whose queries cross organizations`,
+		`internal/pricing/pricing.go:3: only internal/admin may import internal/pricebook, which changes prices`,
 	}
 	if got := check(t, "testdata/wrong"); !slices.Equal(got, want) {
 		t.Errorf("got:\n%q\nwant:\n%q", got, want)

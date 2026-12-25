@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
 
 // uuid7 returns a version 7 id of the given time whose other bits are all zero or all one.
@@ -23,7 +25,8 @@ func uuid7(at time.Time, fill byte) uuid.UUID {
 }
 
 func TestRowsLandInThePartitionOfTheirRequestMonth(t *testing.T) {
-	owner, _, app := seeded(t)
+	roles, owner := seededRoles(t)
+	worker := migrationstest.Connect(t, roles.Worker) // it may read what it inserts
 	january := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		id    uuid.UUID
@@ -42,7 +45,7 @@ func TestRowsLandInThePartitionOfTheirRequestMonth(t *testing.T) {
 			t.Fatalf("the test helper is wrong: %s", c.id)
 		}
 		// Some ids above are equal on purpose; each round starts from empty tables.
-		tx, err := app.Begin(t.Context())
+		tx, err := worker.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -43,9 +43,10 @@ type Serve struct {
 
 // The roles of the database "bdrouter" (docs/SECURITY.md, section 9.1).
 const (
-	RoleOwner = "bdrouter_owner" // migrations and the development seed
-	RoleApp   = "bdrouter_app"   // the processes that serve customers, and the background jobs
-	RoleStaff = "bdrouter_staff" // the Admin API and the operator commands for staff
+	RoleOwner  = "bdrouter_owner"  // migrations and the development seed
+	RoleApp    = "bdrouter_app"    // the processes that serve customers
+	RoleWorker = "bdrouter_worker" // the background jobs: the rights of RoleApp and a few more
+	RoleStaff  = "bdrouter_staff"  // the Admin API and the operator commands for staff
 )
 
 // Database is the address of the database with a credential, and the role that it must have. Whoever
@@ -147,6 +148,7 @@ type Worker struct {
 	LogLevel     slog.Level
 	Database     Database
 	InternalAddr string
+	Gateway      Gateway // for the checks of routes
 	Evidence     GatewayEvidence
 	Intervals    Intervals
 
@@ -172,6 +174,10 @@ type Intervals struct {
 	AuditExport    time.Duration
 	AuditVerify    time.Duration // the incremental runs; full runs are daily
 	CleanUp        time.Duration // expiry of keys and approval requests, retention
+	RouteProbe     time.Duration // probes that staff requested
+	DriftCheck     time.Duration // every active route
+	GatewayCheck   time.Duration // the health of the gateway
+	SpendCheck     time.Duration // what the providers cost
 }
 
 // Migrate holds the settings of "bdrouter migrate".
@@ -198,7 +204,7 @@ func LoadEdge(getenv func(string) string) (Edge, error) {
 	r := reader{getenv: getenv}
 	c := r.edge()
 	r.noOwnerCredential()
-	r.notFor("edge", gatewayAdmin, customerKeys, staffKeys, []string{staffDatabase})
+	r.notFor("edge", gatewayAdmin, customerKeys, staffKeys, []string{staffDatabase, workerDatabase})
 	return c, r.err()
 }
 
@@ -207,7 +213,7 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	r := reader{getenv: getenv}
 	c := r.api()
 	r.noOwnerCredential()
-	r.notFor("api", gatewayAdmin, gatewayProfile, staffKeys, []string{authCacheKey, staffDatabase})
+	r.notFor("api", gatewayAdmin, gatewayProfile, staffKeys, []string{authCacheKey, staffDatabase, workerDatabase})
 	return c, r.err()
 }
 
@@ -216,20 +222,24 @@ func LoadAdmin(getenv func(string) string) (Admin, error) {
 	r := reader{getenv: getenv}
 	c := r.admin()
 	r.noOwnerCredential()
-	r.notFor("admin", gatewayAdmin, gatewayProfile, customerKeys, peppers, []string{authCacheKey, appDatabase})
+	r.notFor("admin", gatewayAdmin, gatewayProfile, customerKeys, peppers, []string{authCacheKey, appDatabase, workerDatabase})
 	return c, r.err()
 }
 
 const (
 	// The addresses of the database, each with the credential of one role.
-	appDatabase   = "DATABASE_URL"
-	staffDatabase = "STAFF_DATABASE_URL"
-	ownerDatabase = "MIGRATE_DATABASE_URL"
+	appDatabase    = "DATABASE_URL"
+	workerDatabase = "WORKER_DATABASE_URL"
+	staffDatabase  = "STAFF_DATABASE_URL"
+	ownerDatabase  = "MIGRATE_DATABASE_URL"
 
 	authCacheKey = "AUTH_CACHE_MAC_KEY"
 
 	valkeyAddress = "VALKEY_URL" // with a password
 	pepper        = "API_KEY_PEPPER"
+
+	gatewayAddress = "GATEWAY_BASE_URL"
+	profileKey     = "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"
 
 	// The variables of the gateway's administrative credential.
 	adminUsername = "GATEWAY_ADMIN_USERNAME"
@@ -239,7 +249,7 @@ const (
 // Groups of secrets that not every process may have (docs/SECURITY.md, section 10.3).
 var (
 	gatewayAdmin   = []string{adminUsername, adminPassword}
-	gatewayProfile = []string{"GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}
+	gatewayProfile = []string{profileKey}
 	customerKeys   = []string{"CUSTOMER_SESSION_KEY", "CUSTOMER_CSRF_KEY", "CUSTOMER_TOTP_KEY", "CUSTOMER_TOTP_KEY_PREVIOUS"}
 	staffKeys      = []string{"STAFF_SESSION_KEY", "STAFF_CSRF_KEY", "STAFF_TOTP_KEY", "STAFF_TOTP_KEY_PREVIOUS"}
 	peppers        = []string{pepper, pepper + "_PREVIOUS"}
@@ -274,11 +284,15 @@ func (r *reader) edge() Edge {
 			IPFailuresPerMinute:   r.positiveInt("IP_AUTH_FAILURES_PER_MINUTE", 600),
 			MessagesPerRequest:    r.positiveInt("MAX_MESSAGES_PER_REQUEST", 2048),
 		},
-		Gateway: Gateway{
-			BaseURL:           r.origin("GATEWAY_BASE_URL"),
-			ManagedDefaultKey: r.secret("GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"),
-			CanaryProvider:    r.name("GATEWAY_CANARY_PROVIDER"),
-		},
+		Gateway: r.gateway(),
+	}
+}
+
+func (r *reader) gateway() Gateway {
+	return Gateway{
+		BaseURL:           r.origin(gatewayAddress),
+		ManagedDefaultKey: r.secret(profileKey),
+		CanaryProvider:    r.name("GATEWAY_CANARY_PROVIDER"),
 	}
 }
 
@@ -338,7 +352,7 @@ func (r *reader) sessions(surface string, idle, lifetime time.Duration) Sessions
 func LoadWorker(getenv func(string) string) (Worker, error) {
 	r := reader{getenv: getenv}
 	c := r.worker()
-	r.notFor("worker", gatewayProfile, customerKeys, staffKeys, peppers, []string{authCacheKey, valkeyAddress, staffDatabase})
+	r.notFor("worker", customerKeys, staffKeys, peppers, []string{authCacheKey, valkeyAddress, appDatabase, staffDatabase})
 	return c, r.err()
 }
 
@@ -351,12 +365,14 @@ func LoadJobs(getenv func(string) string) (Worker, error) {
 
 func (r *reader) worker() Worker {
 	r.noOwnerCredential()
+	gateway := r.gateway()
 	return Worker{
 		LogLevel:     r.logLevel(),
-		Database:     r.database(appDatabase, RoleApp),
+		Database:     r.database(workerDatabase, RoleWorker),
 		InternalAddr: r.internalAddr(),
+		Gateway:      gateway,
 		Evidence: GatewayEvidence{
-			BaseURL: r.origin("GATEWAY_BASE_URL"), Username: r.secret(adminUsername), Password: r.secret(adminPassword),
+			BaseURL: gateway.BaseURL, Username: r.secret(adminUsername), Password: r.secret(adminPassword),
 		},
 		Intervals: Intervals{
 			Settlement:     r.interval("SETTLEMENT_INTERVAL", 5*time.Second),
@@ -366,6 +382,10 @@ func (r *reader) worker() Worker {
 			AuditExport:    r.interval("AUDIT_EXPORT_INTERVAL", 5*time.Minute),
 			AuditVerify:    r.interval("AUDIT_VERIFY_INTERVAL", 15*time.Minute),
 			CleanUp:        r.interval("CLEAN_UP_INTERVAL", 15*time.Minute),
+			RouteProbe:     r.interval("ROUTE_PROBE_INTERVAL", 2*time.Second),
+			DriftCheck:     r.interval("DRIFT_CHECK_INTERVAL", 15*time.Minute),
+			GatewayCheck:   r.interval("GATEWAY_CHECK_INTERVAL", time.Minute),
+			SpendCheck:     r.interval("SPEND_CHECK_INTERVAL", time.Minute),
 		},
 		AuditHeadFile: r.path("AUDIT_HEAD_FILE"),
 	}
@@ -389,7 +409,7 @@ func LoadStaff(getenv func(string) string) (Staff, error) {
 	r := reader{getenv: getenv}
 	c := Staff{LogLevel: r.logLevel(), Database: r.database(staffDatabase, RoleStaff)}
 	r.noOwnerCredential()
-	r.notFor("staff", []string{appDatabase})
+	r.notFor("staff", []string{appDatabase, workerDatabase})
 	return c, r.err()
 }
 
@@ -412,6 +432,7 @@ func LoadRotateTOTP(getenv func(string) string) (RotateTOTP, error) {
 		CustomerKeys: r.keys("CUSTOMER_TOTP_KEY", minKeyBytes),
 	}
 	r.noOwnerCredential()
+	r.notFor("staff rotate-totp-keys", []string{workerDatabase})
 	if c.StaffKeys.Previous.Reveal() == "" && c.CustomerKeys.Previous.Reveal() == "" {
 		r.fail("STAFF_TOTP_KEY_PREVIOUS", "or CUSTOMER_TOTP_KEY_PREVIOUS is required: without an old key there is nothing to rotate")
 	}

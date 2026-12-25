@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,6 +38,8 @@ type fixture struct {
 	worker  *pgxpool.Pool
 	orgID   uuid.UUID
 	refuse  error // what Check and Apply return
+	alone   error // what Alone returns
+	calls   []string
 }
 
 // setup offers org_limit_change, and manual_topup as the kind with an amount. Both only count.
@@ -47,7 +51,7 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	worker, err := database.OpenPool(t.Context(), roles.App)
+	worker, err := database.OpenPool(t.Context(), roles.Worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +71,33 @@ func setup(t *testing.T) *fixture {
 			return map[string]any{"rpm_limit": nil}, map[string]any{"rpm_limit": 7}, f.refuse
 		},
 	}
-	f.Service = New(pool, map[string]Kind{OrgLimitChange: kind, "manual_topup": kind})
+	more := kind
+	more.Alone = func(_ context.Context, _ pgx.Tx, a Approval) error {
+		f.calls = append(f.calls, "alone "+a.Status)
+		return f.alone
+	}
+	more.Review = func(ctx context.Context, tx pgx.Tx, a Approval) (any, error) {
+		f.calls = append(f.calls, "review "+a.Status)
+		var mode string
+		if err := tx.QueryRow(ctx, "SHOW transaction_read_only").Scan(&mode); err != nil || mode != "on" {
+			t.Errorf("read only is %s, %v", mode, err)
+		}
+		return map[string]int{"margin": 3}, f.refuse
+	}
+	more.Applied = func(a Approval, after map[string]any) {
+		f.calls = append(f.calls, fmt.Sprint("applied ", a.Status, " ", after["rpm_limit"], " ",
+			value[string](f, "SELECT status FROM approval_requests WHERE id = $1", a.ID))) // through another connection: committed
+	}
+	f.Service = New(pool, map[string]Kind{OrgLimitChange: kind, "manual_topup": kind, SettingChange: more})
 	return f
+}
+
+func value[T any](f *fixture, sql string, args ...any) (v T) {
+	f.Helper()
+	if err := f.owner.QueryRow(f.Context(), sql, args...).Scan(&v); err != nil {
+		f.Fatal(err)
+	}
+	return v
 }
 
 func (f *fixture) exec(sql string, args ...any) {
@@ -113,7 +142,7 @@ func (f *fixture) request(by staff.Session) Approval { f.Helper(); return f.requ
 
 func (f *fixture) requestAmount(by staff.Session, amount int64) Approval {
 	f.Helper()
-	p := Proposal{Kind: OrgLimitChange, SubjectType: "organization", SubjectID: f.orgID, OrgID: &f.orgID, Payload: map[string]any{"rpm_limit": 7}, Reason: " why "}
+	p := Proposal{Kind: OrgLimitChange, SubjectType: "organization", SubjectID: &f.orgID, OrgID: &f.orgID, Payload: map[string]any{"rpm_limit": 7}, Reason: " why "}
 	if amount != 0 {
 		currency := "BDT"
 		p.Kind, p.AmountMicros, p.Currency = "manual_topup", &amount, &currency
@@ -171,7 +200,7 @@ func TestRequestIsRefused(t *testing.T) {
 	f := setup(t)
 	support := f.staff(staff.Support)
 	request := func(by staff.Session, kind, reason string) error {
-		_, err := f.Request(t.Context(), webapi.Client{}, by, nil, Proposal{Kind: kind, SubjectType: "organization", SubjectID: f.orgID, OrgID: &f.orgID, Payload: 1, Reason: reason})
+		_, err := f.Request(t.Context(), webapi.Client{}, by, nil, Proposal{Kind: kind, SubjectType: "organization", SubjectID: &f.orgID, OrgID: &f.orgID, Payload: 1, Reason: reason})
 		return err
 	}
 	f.wantErr(request(f.staff(staff.Finance), OrgLimitChange, "x"), problem.Forbidden, "a role without the permission")
@@ -193,7 +222,7 @@ func TestARepeatedRequestIsStoredOnce(t *testing.T) {
 	scope := idempotency.Scope{Principal: "staff:" + by.User.ID.String(), OrgID: f.orgID, Operation: "PUT /x"}
 	claim, _, err := store.Begin(t.Context(), scope, "k", []byte("{}"))
 	f.wantErr(err, nil, "claim")
-	a, err := f.Request(t.Context(), webapi.Client{}, by, claim, Proposal{Kind: OrgLimitChange, SubjectType: "organization", SubjectID: f.orgID, Payload: 1, Reason: "x"})
+	a, err := f.Request(t.Context(), webapi.Client{}, by, claim, Proposal{Kind: OrgLimitChange, SubjectType: "organization", SubjectID: &f.orgID, Payload: 1, Reason: "x"})
 	f.wantErr(err, nil, "request")
 	_, replayed, err := store.Begin(t.Context(), scope, "k", []byte("{}"))
 	f.wantErr(err, nil, "repetition")
@@ -576,4 +605,81 @@ func TestAnOldRequestIsOver(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d expired with a shorter lifetime, want 1", n)
 	}
+}
+
+// What a kind may add: a rule for one person, a review for the approver, and a word after the commit.
+func TestWhatAKindAdds(t *testing.T) {
+	f := setup(t)
+	maker := f.staff(staff.Owner)
+	request := func() Approval {
+		t.Helper()
+		a, err := f.Request(t.Context(), webapi.Client{}, maker, nil, Proposal{Kind: SettingChange, SubjectType: "system_setting", Payload: map[string]any{"rpm_limit": 7}, Reason: "x"})
+		f.wantErr(err, nil, "request")
+		if a.SubjectID != nil {
+			t.Errorf("subject %v", a.SubjectID)
+		}
+		return a
+	}
+	expect := func(what string, calls ...string) {
+		t.Helper()
+		if !slices.Equal(f.calls, calls) {
+			t.Errorf("%s: got %q, want %q", what, f.calls, calls)
+		}
+		f.calls = nil
+	}
+	a := request()
+	expect("a request")
+
+	got, err := f.Get(t.Context(), maker, a.ID)
+	f.wantErr(err, nil, "get")
+	if data, err := json.Marshal(got); err != nil || !strings.Contains(string(data), `"review":{"margin":3}`) {
+		t.Errorf("got %s, %v", data, err)
+	}
+	expect("get", "review pending")
+	f.refuse = problem.ApprovalNotApplied
+	if got, err := f.Get(t.Context(), maker, a.ID); err == nil {
+		t.Errorf("a review that failed: %+v", got)
+	}
+	f.refuse, f.calls = nil, nil
+
+	// Alone is asked last of the rules, and stops everything.
+	f.alone = problem.GuardRail
+	other := f.staff(staff.Owner)
+	_, err = f.approve(maker, a)
+	f.wantErr(err, problem.SelfApproval, "while a second person is active")
+	expect("another rule comes first")
+	f.exec("UPDATE staff_users SET status = 'disabled' WHERE id = $1", other.User.ID)
+	_, err = f.approve(maker, a)
+	f.wantErr(err, problem.GuardRail, "alone")
+	expect("alone", "alone pending")
+	f.wantStatus(a, "pending")
+	f.wantApplied(0)
+
+	// Nothing is told when the change was not made.
+	f.alone, f.refuse = nil, problem.ApprovalNotApplied
+	_, err = f.approve(maker, a)
+	f.wantErr(err, problem.ApprovalNotApplied, "not applied")
+	expect("not applied", "alone pending")
+	f.refuse = nil
+	approved, err := f.approve(maker, a)
+	f.wantErr(err, nil, "alone within the rule")
+	if !approved.SingleOperator {
+		t.Error("not marked as the decision of a single operator")
+	}
+	expect("alone within the rule", "alone pending", "applied approved 7 approved")
+	f.wantApplied(1)
+
+	// Two people: Alone is not asked. A decided request has no review.
+	f.alone = problem.GuardRail
+	b := request()
+	f.exec("UPDATE staff_users SET status = 'active' WHERE id = $1", other.User.ID)
+	_, err = f.approve(other, b)
+	f.wantErr(err, nil, "two people")
+	expect("two people", "applied approved 7 approved")
+	got, err = f.Get(t.Context(), maker, b.ID)
+	f.wantErr(err, nil, "get a decided one")
+	if data, err := json.Marshal(got); err != nil || strings.Contains(string(data), "review") {
+		t.Errorf("got %s, %v", data, err)
+	}
+	expect("get a decided one")
 }

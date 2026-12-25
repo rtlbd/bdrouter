@@ -1,6 +1,6 @@
 // Package archcheck enforces ADR-04: all knowledge of the AI gateway product lives in
 // the adapter package, behind the port internal/aigateway. It also keeps the queries that cross
-// organizations away from everything but the Admin API.
+// organizations, the changes of prices and those of the settings away from everything but the Admin API.
 package archcheck
 
 import (
@@ -21,12 +21,15 @@ const (
 	adapter    = port + "/bifrost"
 	self       = "internal/archcheck" // this package has to name what it forbids
 	wiringFile = "cmd/bdrouter/gateway.go"
-
-	backoffice = "internal/backoffice" // its queries are not limited to one organization
 )
 
-// mayImportBackoffice are the Admin API and the package that wires the binary together.
-var mayImportBackoffice = []string{backoffice, "internal/admin", "cmd/bdrouter"}
+// forStaff are the packages of what only staff may see and do, with the reason. Beside them, the Admin
+// API and the package that wires the binary together may import them.
+var forStaff = []struct{ dir, why string }{
+	{"internal/backoffice", "whose queries cross organizations"},
+	{"internal/pricebook", "which changes prices"},
+	{"internal/control", "which changes the settings of the platform"},
+}
 
 // forbiddenImport matches the gateway's own Go modules. Core integrates over HTTP only
 // (ADR-03), so not even the adapter may import them.
@@ -115,8 +118,10 @@ func checkImports(name string, source []byte) ([]Violation, error) {
 		if within(imported, module+"/"+adapter) && !mayImportAdapter {
 			found = append(found, Violation{name, line, "only " + port + " and " + wiringFile + " may import the gateway adapter"})
 		}
-		if within(imported, module+"/"+backoffice) && !slices.Contains(mayImportBackoffice, path.Dir(name)) {
-			found = append(found, Violation{name, line, "only internal/admin may import " + backoffice + ", whose queries cross organizations"})
+		for _, p := range forStaff {
+			if within(imported, module+"/"+p.dir) && !slices.Contains([]string{p.dir, "internal/admin", "cmd/bdrouter"}, path.Dir(name)) {
+				found = append(found, Violation{name, line, "only internal/admin may import " + p.dir + ", " + p.why})
+			}
 		}
 	}
 	return found, nil

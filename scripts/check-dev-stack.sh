@@ -115,13 +115,14 @@ check_images() {
     grep -qxF "$BIFROST_IMAGE_REPOSITORY:$BIFROST_VERSION@$BIFROST_IMAGE_DIGEST" <<<"$images"
 }
 
-# An .env file from before a change of .env.example.
+# An .env file from before a change of .env.example. An empty value counts as a missing one, and the
+# environment wins over the file.
 check_old_settings() {
   section 'An older .env file'
   local name
   for name in BDROUTER_STAFF_PASSWORD STAFF_DATABASE_URL; do
     refused "without $name Compose says what to do" "$name is missing a value: .*copy its line from .env.example" \
-      docker compose --env-file <(grep -v "^$name=" .env.example) config --quiet
+      env "$name=" docker compose --env-file .env.example config --quiet
   done
 }
 

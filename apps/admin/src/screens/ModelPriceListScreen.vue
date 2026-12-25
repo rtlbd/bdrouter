@@ -67,8 +67,9 @@ function fill(from: Schemas['ModelPrice']) {
 }
 
 const { plan: withdrawing, outcome, open: openWithdrawal, close: closeWithdrawal } = useWithdrawal<Schemas['ModelPrice']>();
-async function changed() {
-  await Promise.all([list.reload(), present.read(subject.value)]);
+function changed() {
+  void list.reload();
+  void present.read(subject.value);
 }
 </script>
 
@@ -94,7 +95,7 @@ async function changed() {
     :withdraw="async (body, header) => {
       if (withdrawing) {
         await send(api.POST('/admin/v1/model-prices/{id}/withdraw', { params: { path: { id: withdrawing.id }, header }, body }));
-        await changed();
+        changed();
       }
     }"
     @close="closeWithdrawal"

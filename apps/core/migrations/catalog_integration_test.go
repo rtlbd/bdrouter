@@ -38,7 +38,7 @@ const (
 	claimProbe   = `UPDATE route_probes SET status = 'running', attempt_id = gen_random_uuid(), locked_until = now() + interval '1 minute'
 	                 WHERE status = 'queued'`
 	// The last probe that the worker has claimed.
-	finishProbe = "SELECT finish_route_probe(id, attempt_id, %s) FROM route_probes WHERE attempt_id IS NOT NULL ORDER BY created_at DESC LIMIT 1"
+	finishProbe = "SELECT finish_route_probe(id, attempt_id, now(), %s) FROM route_probes WHERE attempt_id IS NOT NULL ORDER BY created_at DESC LIMIT 1"
 	checkRoute  = "SELECT record_route_check(id, clock_timestamp(), %s) FROM model_routes"
 
 	catalogState = `SELECT concat_ws(' ', r.status, r.last_probe_status, r.last_probe_error, pm.cap_verified::text, pm.usage_reliability)
@@ -502,11 +502,11 @@ func TestResultsOfProbesAndChecks(t *testing.T) {
 	} {
 		expect(t, staff, "", "", requestProbe)
 		expect(t, staff, uniqueViolation, "route_probes_open_key", requestProbe)
-		if n := len(query[bool](t, worker, fmt.Sprintf("SELECT finish_route_probe(id, gen_random_uuid(), %s) AS ended FROM route_probes", c.failure))); n == 0 {
+		if n := len(query[bool](t, worker, fmt.Sprintf("SELECT finish_route_probe(id, gen_random_uuid(), now(), %s) AS ended FROM route_probes", c.failure))); n == 0 {
 			t.Fatal("no probe")
 		}
 		expect(t, worker, "", "", claimProbe)
-		if query[bool](t, worker, fmt.Sprintf("SELECT bool_or(finish_route_probe(id, gen_random_uuid(), %s)) FROM route_probes", c.failure))[0] {
+		if query[bool](t, worker, fmt.Sprintf("SELECT bool_or(finish_route_probe(id, gen_random_uuid(), now(), %s)) FROM route_probes", c.failure))[0] {
 			t.Error("another attempt ended the probe")
 		}
 		if !query[bool](t, worker, fmt.Sprintf(finishProbe, c.failure))[0] {
@@ -544,6 +544,19 @@ func TestResultsOfProbesAndChecks(t *testing.T) {
 		if got := query[string](t, owner, catalogState)[0]; got != "active passed"+rest {
 			t.Errorf("after an old check: %s", got)
 		}
+	}
+	// The same for a probe: it ends with its own result, and the newer one of the route stays.
+	expect(t, staff, "", "", requestProbe)
+	expect(t, worker, "", "", claimProbe)
+	const oldProbe = "SELECT finish_route_probe(b.id, b.attempt_id, r.last_probe_at, 'timeout') FROM route_probes b JOIN model_routes r ON r.id = b.route_id WHERE b.status = 'running'"
+	if query[bool](t, worker, oldProbe)[0] {
+		t.Error("the result of an old probe counts")
+	}
+	if got := query[string](t, owner, catalogState)[0]; got != "active passed"+rest {
+		t.Errorf("after an old probe: %s", got)
+	}
+	if got := query[string](t, owner, "SELECT concat_ws(' ', status, error) FROM route_probes ORDER BY created_at DESC LIMIT 1")[0]; got != "failed timeout" {
+		t.Errorf("the old probe is %s", got)
 	}
 	// An output cap that did not hold does not hold now.
 	if !query[bool](t, worker, "SELECT record_route_check(id, last_probe_at - interval '1 minute', 'cap_not_enforced') FROM model_routes")[0] {
@@ -628,7 +641,7 @@ func TestTheRoleOfCustomersCannotHideWhatTheJobsFind(t *testing.T) {
 	probe := "'" + query[string](t, owner, "SELECT id::text FROM route_probes")[0] + "', '" + query[string](t, owner, "SELECT attempt_id::text FROM route_probes")[0] + "'"
 	const item = "INSERT INTO reconciliation_items (id, code, subject_type, subject_id, severity%s) VALUES (gen_random_uuid(), %s)"
 	for name, c := range map[string]struct{ code, statement string }{
-		"say that a probe passed":   {noPrivilege, "SELECT finish_route_probe(" + probe + ", NULL)"},
+		"say that a probe passed":   {noPrivilege, "SELECT finish_route_probe(" + probe + ", now(), NULL)"},
 		"say that a check passed":   {noPrivilege, "SELECT record_route_check(" + route + ", now(), NULL)"},
 		"write the last probe":      {noPrivilege, "UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed'"},
 		"start a route":             {noPrivilege, startRoute},

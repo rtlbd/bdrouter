@@ -62,7 +62,7 @@ async function apply(body: Body) {
   }
   set(answer);
   outcome.value = 'The setting is changed.';
-  await readDrain();
+  void readDrain(); // a reading that hangs must not keep the next change waiting
 }
 
 const change = useAction(async () => {

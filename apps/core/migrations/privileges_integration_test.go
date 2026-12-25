@@ -234,7 +234,7 @@ delete_expired_idempotency_keys() definer worker
 delete_expired_security_events() definer worker
 delete_expired_staff_sessions() definer worker
 expire_approval_requests() definer worker
-finish_route_probe(uuid,uuid,text) definer worker
+finish_route_probe(uuid,uuid,timestamp with time zone,text) definer worker
 keep_decided_request()
 keep_version_immutable()
 model_unmet(uuid) staff
@@ -443,7 +443,7 @@ func TestTheRoleOfStaffDoesNotActForCustomers(t *testing.T) {
 		"expire the requests":      "SELECT expire_approval_requests()",
 		"delete the events":        "SELECT delete_expired_security_events()",
 		"withdraw an output cap":   "SELECT withdraw_output_cap(gen_random_uuid(), 'cap_not_enforced')",
-		"end a probe":              "SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), NULL)",
+		"end a probe":              "SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), now(), NULL)",
 		"store a check":            "SELECT record_route_check(gen_random_uuid(), now(), NULL)",
 		"say that a probe passed":  "INSERT INTO route_probes (id, route_id, requested_by, status) SELECT gen_random_uuid(), r.id, s.id, 'passed' FROM model_routes r, staff_users s",
 		"change a probe":           "UPDATE route_probes SET status = 'passed'",

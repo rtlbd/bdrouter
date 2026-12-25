@@ -177,6 +177,11 @@ func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session s
 		if err != nil {
 			return fmt.Errorf("find a version of %s: %w", b.table, err)
 		}
+		// One withdrawal after the other: with two at once, each would count on the plan that the other one
+		// takes away. An approval needs no lock here, because it holds every active staff user.
+		if _, err := tx.Exec(ctx, "SELECT FROM system_settings WHERE key = 'price_guard_rail_bps' FOR NO KEY UPDATE"); err != nil {
+			return fmt.Errorf("wait for other withdrawals: %w", err)
+		}
 		found, err := b.read(ctx, tx, subject, true)
 		if err != nil {
 			return err
@@ -196,9 +201,15 @@ func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session s
 				return err
 			}
 		}
-		if loses, err = b.losesWithout(ctx, tx, subject, found.planned, found.inForce); err != nil {
+		reopened, err := b.termsOf(found.inForce)
+		if err != nil {
 			return err
 		}
+		routes, err := b.sales(ctx, tx, subject, found, found.planned.From, reopened)
+		if err != nil {
+			return err
+		}
+		loses = sellsBelowCost(routes)
 		rows, _ := tx.Query(ctx, columns+" WHERE id = $1", id)
 		if withdrawn, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[T]); err != nil {
 			return fmt.Errorf("read a withdrawn version: %w", err)
@@ -223,19 +234,4 @@ func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session s
 		s.alerts.raise(belowCost, "version_id", id.String(), "subject_type", b.subject)
 	}
 	return withdrawn, nil
-}
-
-// losesWithout reports whether customers pay less than the provider charges, from the beginning of the
-// planned version on, when the version before it goes on instead.
-func (b *book) losesWithout(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, planned, reopened *version) (bool, error) {
-	old, err := b.termsOf(planned)
-	if err != nil {
-		return false, err
-	}
-	wanted, err := b.termsOf(reopened)
-	if err != nil {
-		return false, err
-	}
-	routes, err := b.sales(ctx, tx, subject, planned.From, old, wanted)
-	return sellsBelowCost(routes), err
 }

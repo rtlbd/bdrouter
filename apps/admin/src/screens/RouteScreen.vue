@@ -63,7 +63,7 @@ const setStatus = useAction(async (status: Schemas['RouteStatus']) => {
   try {
     set(await send(api.PATCH('/admin/v1/routes/{id}', { params, body: { status } })));
   } catch (error) {
-    await renew(); // the conditions have changed since they were read
+    void renew(); // the conditions have changed since they were read
     throw error;
   }
   outcome.value = status === 'active' ? 'The route is active.' : 'The route is stopped.';

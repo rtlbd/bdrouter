@@ -216,7 +216,11 @@ fails the test, and so does an entry that no longer applies.
   of reasoning models. The answer says nothing about it.
 - `parameters` of a tool are read and written again: keys that Bifrost does not know at the root
   of the schema are lost, structural keys are sorted, and numbers go through a float64. The names of
-  properties keep their order. The schema of `response_format` arrives byte for byte.
+  properties keep their order. Core therefore writes the numbers in the form in which Bifrost does; those
+  arrive as they were sent. The schema of `response_format` arrives with the same text (compared without
+  white space).
+- A number in the schema of `response_format` that a float64 cannot hold, such as `1e309`, is answered
+  with 400, and no provider is called.
 - `"content": null` of a message is removed.
 - In an answer that is not a stream, every tool call has `index` 0. In a stream the index is right.
 - A filter of `GET /api/logs` that Bifrost does not know or cannot read is ignored. Check the rows.

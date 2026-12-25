@@ -12,7 +12,7 @@ which runs unmodified behind a private network and is spoken to over HTTP only.
 > customer accounts, API keys, rate limits, staff accounts with a second factor, approvals and an audit log. Staff manage
 > models, prices and exchange rates, and customers can list the models. Customers
 > have an API but no console yet, and there are no top-ups. It is not usable as a service. The
-> [Phase 3 report](docs/PHASE3_REPORT.md) has the results, the limits and the open decisions up to Phase 3.
+> [Phase 4 report](docs/PHASE4_REPORT.md) has the results, the limits and the open decisions.
 
 ## Requirements
 
@@ -71,7 +71,7 @@ curl http://localhost:8080/v1/chat/completions \
 ```
 
 The answer comes from the mock provider. Add `"stream": true` to receive it as server-sent events. Prices and the
-exchange rate in the seed are illustrative.
+exchange rate in the seed are illustrative, and all limits and percentages are working defaults that await the owner.
 
 A customer of your own signs up through the Management API ([docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md)
 section 4), and Mailpit shows the emails. Nobody can pay yet, so give the organization development credit. Staff accounts
@@ -127,8 +127,8 @@ three phases; `tests/contract/dispositions.json` has all of them, with those of 
 | `tests` | Mock upstream, gateway contract tests, end-to-end tests, configuration lint |
 | `docs` | Product, architecture, database, API, billing and security design, and a report for each phase |
 
-Start reading with the [Phase 3 report](docs/PHASE3_REPORT.md) for the state before Phase 4, or with
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+Start reading with the [Phase 4 report](docs/PHASE4_REPORT.md) for the present state, or with
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design. The reports of earlier phases are records of their date.
 
 ## Contributing, security, licence
 

@@ -116,7 +116,7 @@ func TestStaffPutAModelIntoTheCatalog(t *testing.T) {
 	}
 	b.wantSchema(b.do("POST", "/routes/"+route+"/probe", nil), 202, "Route")
 	s.exec("UPDATE route_probes SET status = 'running', attempt_id = id, locked_until = now()")
-	s.exec("SELECT finish_route_probe(id, attempt_id, NULL) FROM route_probes")
+	s.exec("SELECT finish_route_probe(id, attempt_id, now(), NULL) FROM route_probes")
 	b.want(b.do("PATCH", "/models/"+model, map[string]any{"status": "active"}), 409, "activation_rule_not_met")
 	started := b.wantSchema(b.do("PATCH", "/routes/"+route, map[string]any{"status": "active"}), 200, "Route")
 	if unmet, _ := started["unmet"].([]any); started["unmet"] == nil || len(unmet) != 0 {

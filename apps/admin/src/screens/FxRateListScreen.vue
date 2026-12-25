@@ -49,8 +49,9 @@ function fill(from: Schemas['FxRate']) {
 }
 
 const { plan: withdrawing, outcome, open: openWithdrawal, close: closeWithdrawal } = useWithdrawal<Schemas['FxRate']>();
-async function changed() {
-  await Promise.all([list.reload(), present.read('USD BDT')]);
+function changed() {
+  void list.reload();
+  void present.read('USD BDT');
 }
 </script>
 
@@ -94,7 +95,7 @@ async function changed() {
     :withdraw="async (body, header) => {
       if (withdrawing) {
         await send(api.POST('/admin/v1/fx-rates/{id}/withdraw', { params: { path: { id: withdrawing.id }, header }, body }));
-        await changed();
+        changed();
       }
     }"
     @close="closeWithdrawal"

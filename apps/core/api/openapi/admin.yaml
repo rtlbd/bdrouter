@@ -5103,6 +5103,7 @@ components:
         - margin_bps
         - margin_model
         - below_cost
+        - other_routes
       properties:
         replaces:
           description: The version that would end now, or `null` for the first one.
@@ -5132,7 +5133,9 @@ components:
           format: int64
           description: |
             The lowest margin after the change, over the amounts and the models with an active route that
-            the change concerns, in hundredths of a percent and rounded down. It can be negative. `null`
+            the change concerns, in hundredths of a percent and rounded down. It can be negative. It counts
+            from the beginning of the change on, or from that of a planned version that the change takes away
+            when that is earlier: what is in force goes on in between. `null`
             with a `margin_model`: an amount is free for customers, and the provider charges for it. `null`
             without one: no route is active, or a price or the rate is missing.
         margin_model:
@@ -5144,14 +5147,13 @@ components:
           type: boolean
           description: |
             Whether customers would pay less than the provider charges: on an active route after the change,
-            or on a stopped one because of the change, from its beginning or from a planned version on. A
-            warning for two people, no refusal.
+            or on a stopped one because of the change, over the same time as `margin_bps`. A warning for two
+            people, no refusal. A stopped route that is the cause is in `other_routes`.
         other_routes:
           type: array
           description: |
-            Not for a rate. The routes that are not active. For a list price those of the model that were
-            made before the request: the approval confirms the price for them as well. For a provider price
-            all of the provider model: the approval confirms nothing for them.
+            Routes that are not active. For a list price those of the model, and for a provider price those of
+            the provider model. For a rate only those that lose, or lose more, because of the change.
           items:
             $ref: "#/components/schemas/ReviewedRoute"
     ReplacedVersion:
@@ -5195,6 +5197,7 @@ components:
         - list_price
         - margin_bps
         - below_cost
+        - price_confirmed
       properties:
         id:
           type: string
@@ -5210,7 +5213,7 @@ components:
         upstream_model_id:
           type: string
         list_price:
-          description: What customers would pay on this route, or `null` without a provider price.
+          description: What customers would pay on this route once the change begins, or `null` without a provider price.
           oneOf:
             - $ref: "#/components/schemas/ListPrice"
             - type: "null"
@@ -5223,8 +5226,15 @@ components:
         below_cost:
           type: boolean
           description: |
-            Whether customers would pay less than the provider charges on this route, from the beginning of
-            the change or from a planned version on.
+            Whether customers would pay less than the provider charges on this route, over the same time as
+            `margin_bps` of the review.
+        price_confirmed:
+          type: boolean
+          description: |
+            Whether the approval of a second person confirms the list price for this route, so that one person
+            can start it once the price is in force. Never for a provider price or a rate. Not for a list price
+            either when the route is younger than the request, or a provider price at which it would sell below
+            cost.
     ListPrice:
       type: object
       required:

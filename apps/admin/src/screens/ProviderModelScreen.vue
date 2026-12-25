@@ -35,7 +35,8 @@ const capabilities = ref(entered());
 const status = ref('');
 /** Counts the changes: the forms start anew after each. */
 const changes = ref(0);
-watch([model, changes], ([loaded]) => {
+watch([() => model.value?.updated_at, changes], () => {
+  const loaded = model.value;
   if (loaded) {
     limits.value = enteredLimits(loaded);
     capabilities.value = entered(loaded.capabilities);
@@ -46,7 +47,7 @@ watch([model, changes], ([loaded]) => {
 const outcome = ref('');
 const stopped = shallowRef<string[]>([]);
 const question = shallowRef<{ body: Change; setsBack: boolean; routes: Schemas['Route'][] }>();
-/** The provider model was changed by somebody else. It is shown beside the new values: the form can be another one now. */
+/** The provider model has changed since it was read. It is shown beside the new values: the form can be another one now. */
 const conflict = shallowRef<Refusal>();
 
 const statusLine = useTemplateRef<HTMLElement>('statusLine');
@@ -63,28 +64,50 @@ const headingOf = (body: Change) =>
         ? statusHeading
         : factsHeading;
 
+/** Counts what the person starts, so that a late reading says nothing about something newer. */
+let run = 0;
 function begin(said = '') {
+  run++;
   outcome.value = said;
   stopped.value = [];
   conflict.value = undefined;
 }
 
+/** The question is about values that no longer hold. What was typed as a reason stays. */
+function close(said: string) {
+  outcome.value = said;
+  question.value = undefined;
+  void focusOn(statusLine);
+}
+
 async function apply(body: Change) {
+  const mine = ++run;
   let changed: Schemas['UpdatedProviderModel'];
   try {
     changed = await send(api.PATCH('/admin/v1/provider-models/{id}', { params, body }));
   } catch (error) {
     const refusal = asRefusal(error);
-    if (refusal.code !== 'conflict') {
-      throw refusal;
+    if (refusal.code === 'conflict') {
+      close('This request changed nothing: the provider model has changed since it was read, perhaps by an earlier try of yours.');
+      conflict.value = refusal;
+      void renew().then((read) => {
+        if (mine === run) {
+          outcome.value += read ? ' These are the values of now.' : ' The new values could not be read. Load the page again.';
+          void routes.reload();
+        }
+      });
+      return;
     }
-    // What was asked is about values that no longer hold. The reasons that were typed stay.
-    await Promise.all([renew(), routes.reload()]);
-    outcome.value = 'Nothing was changed. These are the values of now.';
-    conflict.value = refusal;
-    question.value = undefined;
-    void focusOn(statusLine);
-    return;
+    if (refusal.code === 'no_answer') {
+      // The change may have been carried out all the same.
+      void renew().then((read) => {
+        if (mine === run && read && model.value?.updated_at !== body.seen_updated_at) {
+          close('No answer came, and the provider model has changed since it was read, perhaps by this request. These are the values of now.');
+          void routes.reload();
+        }
+      });
+    }
+    throw refusal;
   }
   const before = model.value;
   set(changed);
@@ -98,7 +121,7 @@ async function apply(body: Change) {
     before && isVerified(before) && !isVerified(changed)
       ? 'The provider model is changed, and it has to be verified again.'
       : 'The provider model is changed.';
-  await routes.reload();
+  void routes.reload();
 }
 const confirmed = useAction(async () => {
   if (question.value) {

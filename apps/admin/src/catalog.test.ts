@@ -286,7 +286,9 @@ test('a verification of values that somebody else changed is refused, and the ne
   expect(page()).toContain('Title of conflict');
   expect(page()).toContain('Most output tokens 2,048');
   expect(field(capReason).value).toBe(evidence);
-  expect(focused()).toBe('Nothing was changed. These are the values of now.');
+  expect(focused()).toBe(
+    'This request changed nothing: the provider model has changed since it was read, perhaps by an earlier try of yours. These are the values of now.',
+  );
   await submit('Call the output cap verified');
   expect(patches().map((body) => (body as { seen_updated_at: string }).seen_updated_at)).toEqual([seen, seenAfter(9)]);
   expect(page()).not.toContain('Title of conflict');
@@ -318,6 +320,102 @@ test('an open question keeps the time of what it asked about, and closes when th
   expect(page()).toContain('Title of conflict');
   expect(page()).toContain('Most output tokens 2,048');
   expect(field('Why the output cap does not hold').value).toBe(evidence);
+});
+
+test('the own change whose answer was lost is not called "nothing"', async () => {
+  let now = providerModel({ updated_at: seen });
+  let readable = false;
+  signedIn();
+  serve({
+    [`GET ${providerModelPath}`]: () => (now.status === 'active' || readable ? ok(now) : problem(503, 'service_unavailable')),
+    'GET /admin/v1/routes': () => list([modelRoute()]),
+    [`PATCH ${providerModelPath}`]: ({ body }) => {
+      if ((body as { seen_updated_at: string }).seen_updated_at !== now.updated_at) {
+        return problem(409, 'conflict');
+      }
+      now = { ...now, status: 'disabled', updated_at: seenAfter(1) };
+      return { status: 502, body: 'bad gateway' };
+    },
+  });
+  const disable = async () => {
+    await open(`#/provider-models/${id('11')}`);
+    await enter({ Status: 'disabled', 'Reason for the status': evidence });
+    await submit('Change the status');
+    await press('Yes, change it');
+  };
+  // Neither the answer nor the state after it arrives. The second try says what is known.
+  await disable();
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('The API cannot be reached');
+  readable = true;
+  await press('Yes, change it');
+  expect(page()).toContain('Status disabled');
+  expect(page()).toContain('perhaps by an earlier try of yours. These are the values of now.');
+
+  // Only the answer is lost.
+  now = providerModel({ updated_at: seen });
+  await disable();
+  expect(document.querySelector('[role=alertdialog]')).toBeNull();
+  expect(page()).toContain('Status disabled');
+  expect(focused()).toBe(
+    'No answer came, and the provider model has changed since it was read, perhaps by this request. These are the values of now.',
+  );
+});
+
+test('when an answer was lost and nothing has changed, the question and what was typed stay', async () => {
+  await openProviderModel();
+  serve({ [`PATCH ${providerModelPath}`]: () => ({ status: 502, body: 'bad gateway' }) });
+  await enter({ 'Most output tokens of an answer': '8192', 'Reason for the change, and where the evidence is': evidence });
+  await submit('Save the changes');
+  await press('Yes, change it');
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('The API cannot be reached');
+  await press('Go back');
+  expect(field('Most output tokens of an answer').value).toBe('8192');
+});
+
+test('old values are not called those of now when the new ones cannot be read', async () => {
+  await openProviderModel({}, []);
+  serve({
+    [`GET ${providerModelPath}`]: () => problem(503, 'service_unavailable'),
+    [`PATCH ${providerModelPath}`]: () => problem(409, 'conflict'),
+  });
+  await enter({ 'Why the output cap does not hold': evidence });
+  await submit('Withdraw the verification of the output cap');
+  expect(page()).toContain('The new values could not be read. Load the page again.');
+  expect(page()).not.toContain('These are the values of now.');
+});
+
+test('a reading after a change that hangs does not block the next question', async () => {
+  await openProviderModel();
+  await enter({ 'Why the output cap does not hold': evidence });
+  await submit('Withdraw the verification of the output cap');
+  serve({
+    'GET /admin/v1/routes': ({ query }) => (query.status === 'active' ? list([modelRoute()]) : later().reply),
+  });
+  await press('Yes, change it');
+  await enter({ Status: 'disabled', 'Reason for the status': evidence });
+  await submit('Change the status');
+  expect(button('Go back').disabled).toBe(false);
+  await press('Yes, change it');
+  expect(patches()).toHaveLength(2);
+});
+
+test('a new name for the provider does not hide that disabling was refused', async () => {
+  const disabling = later();
+  signedIn();
+  serve({
+    [`GET ${providerPath}`]: () => ok(provider()),
+    'GET /admin/v1/routes': () => list([modelRoute()]),
+    [`PATCH ${providerPath}`]: ({ body }) =>
+      'status' in (body as object) ? disabling.reply : ok({ ...provider({ display_name: 'Other' }), stopped_routes: [] }),
+  });
+  await open(`#/providers/${id('10')}`);
+  await submit('Disable the provider');
+  await press('Yes, disable the provider');
+  await enter({ Name: 'Other' });
+  await submit('Save the name');
+  expect(page()).toContain('The provider is changed.');
+  await disabling.arrive(problem(503, 'service_unavailable'));
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('Title of service_unavailable');
 });
 
 test('nobody can go back while a change of a provider model runs, and its refusal is seen', async () => {

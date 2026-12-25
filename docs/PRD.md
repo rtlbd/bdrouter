@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | Phases 1 to 3 are built and await the owner's review |
-| **Date** | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24 |
+| **Phase** | Phases 1 to 4 are built and await the owner's review |
+| **Date** | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24, on Phase 4 2026-12-25 |
 | **Related** | [ARCHITECTURE.md](./ARCHITECTURE.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [API_SPECIFICATION.md](./API_SPECIFICATION.md) · [BILLING_DESIGN.md](./BILLING_DESIGN.md) · [SECURITY.md](./SECURITY.md) · [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,15 +16,17 @@ list of owner decisions (OD-01 to OD-17) that every other document refers to. It
 system is built: the design lives in the six sibling documents linked above, and this document summarises
 and links to them instead of repeating them.
 
-BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 to 3 are built: the repository
-holds a development environment, continuous-integration workflows, contract tests of the gateway and a backend that bills
-chat requests, with and without streaming, against a mock provider, and settles them after crashes and outages too. Since
+BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 to 4 are built: the repository holds a
+development environment, continuous-integration workflows, contract tests of the gateway and a backend that bills chat
+requests, with and without streaming, against a mock provider, and settles them after crashes and outages too. Since
 Phase 3 it has customer accounts, API keys, limits, staff accounts with approvals and an audit log, and a first staff
-console. The customer console is still a placeholder. The rules on who pays in which case (OD-02, OD-03) and every number
-of Phase 3 are working defaults. Nothing is deployed, so no customer can use it, and the owner has not reviewed the
-three phases yet; the state is in [PHASE3_REPORT.md](./PHASE3_REPORT.md). There is no licence file, no production server, no domain, no
-hosting environment, no payment gateway, no merchant account, no AI provider account and no email provider.
-Nothing in this document assumes that any of them exists.
+console. Since Phase 4 staff maintain the catalog, prices and exchange rates, probe routes and switch drain mode, and
+the catalog can be read without signing in. The customer console is still a placeholder. The rules on who pays in
+which case (OD-02, OD-03) and every number of Phases 3 and 4 are working defaults. The only provider and model are
+those of the development seed on the mock provider. Nothing is deployed, so no customer can use it, and the owner has
+not reviewed the four phases yet; the state is in [PHASE4_REPORT.md](./PHASE4_REPORT.md). There is no licence file, no
+production server, no domain, no hosting environment, no payment gateway, no merchant account, no AI provider account
+and no email provider. Nothing in this document assumes that any of them exists.
 
 Conventions used throughout:
 
@@ -238,7 +240,7 @@ oversight.
 | Area | v1 | Later | Not offered |
 |---|---|---|---|
 | **Inference endpoints** | `POST /v1/chat/completions` (streaming and non-streaming), `POST /v1/embeddings`, `GET /v1/models`, `GET /v1/models/{model...}` | `/v1/responses`, `/v1/completions`, images, audio, an Anthropic-compatible `/v1/messages`, an `Idempotency-Key` for inference calls | Files, batches, stored responses, realtime, asynchronous jobs, provider passthrough |
-| **Request features** | Text chat; images only as `data:` URIs and only for models with vision; function tools; JSON output modes where the model supports them; one choice per request (`n` = 1); a hard output cap on every request | — | Content fetched from http(s) URLs in v1; more than one choice per request; non-function tools; provider service tiers |
+| **Request features** | Text chat; images only as `data:` URIs and only for models with vision; function tools (a forced tool choice is closed for now, see FR-INF-05); JSON output modes where the model supports them; one choice per request (`n` = 1); a hard output cap on every request | — | Content fetched from http(s) URLs in v1; more than one choice per request; non-function tools; provider service tiers |
 | **Customer accounts** | Email and password, email verification (enforcement is a setting), optional TOTP with recovery codes, session management, personal organization; account deletion on request, carried out by staff (no self-service endpoint) | Team organizations, members, roles, invitations; SMS or phone sign-up only if the owner decides so (OD-12); self-service email change and self-service account deletion | — |
 | **API keys** | Live keys only (there is no test key environment in v1): create, list, rename, rotate, revoke; optional per-key model allow-list, IP allow-list, expiry, request and token rate limits | Per-key spend limits | — |
 | **Catalog and marketplace** | A public catalog of models with capabilities and list prices, operated by BDRouter only | Third-party provider listings, reviews, revenue share, if the owner wants a broader marketplace (OD-09) | — |
@@ -257,8 +259,8 @@ The detailed parameter lists, error codes and endpoint tables are in
 
 ### 5.3 Roadmap phases referenced by the requirements
 
-Phases are ordered by risk and dependency. There are no dates. Phases 1 to 3 are built and await the owner's review;
-their state is in sections 4, 5.1 and 5.2 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
+Phases are ordered by risk and dependency. There are no dates. Phases 1 to 4 are built and await the owner's review;
+their state is in sections 4 and 5.1 to 5.3 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Phase | Name | What it delivers, in product terms |
 |---|---|---|
@@ -266,7 +268,7 @@ their state is in sections 4, 5.1 and 5.2 of [DEVELOPMENT_ROADMAP.md](./DEVELOPM
 | 1 | Foundation, verification and a walking skeleton | Repository scaffold, development environment, the Bifrost contract tests, and one non-streaming chat request through Core and the gateway to a mock provider with a reserve and a settle. Needs nothing from outside. |
 | 2 | Money core hardening | The full wallet, ledger and reservation model; streaming; disconnect handling; deferred settlement; reconciliation R1 and R2. Milestone, not reached: first staging deployment, which needs the hosting decision (OD-11). |
 | 3 | Identity and access | Customer accounts, sessions, optional TOTP, personal organizations, API keys, rate limits; staff users, fixed roles, audit log, approvals; minimal staff screens. |
-| 4 | Catalog and pricing | Providers, provider models, models, routes with probe, price versions, exchange rates with guard rails, drift check, drain mode, public catalog API. |
+| 4 | Catalog and pricing | Providers, provider models, models, routes with probe, price versions, exchange rates with guard rails, drift check, drain mode, provider spend alarm, public catalog API. |
 | 5 | Top-ups, console, analytics | Manual top-up claims and review, the customer console, usage rollups, the embeddings endpoint, the staff-run account-deletion procedure. A private beta is possible here, given real provider accounts (OD-07, OD-13). |
 | 6 | Reconciliation and admin console | Reconciliation R3 (with R3b) and R6, the reconciliation items workflow, refunds, goodwill credits, wallet adjustments, the full staff console. |
 | 7 | Payment gateway | An adapter for the gateway the owner selects; webhooks; reconciliation R5. Blocked on OD-04 and its prerequisites. |
@@ -348,17 +350,20 @@ profiles are declared only in the gateway's configuration file with environment 
 changes the gateway at run time. A change to that file needs a gateway restart, which is done under a
 drain mode. This restart is an accepted operational limit of v1.
 
+**State after Phase 4:** FR-PROV-01, -02, -04 to -06 and -08 to -10 are built and tested against the mock provider on
+the pinned gateway image. No real provider has been configured, and FR-PROV-07 is open.
+
 | ID | Requirement | Release | Phase |
 |---|---|---|---|
 | FR-PROV-01 | Staff with the catalog or owner role must be able to create and edit providers in Core's catalog: slug, display name, the provider's name in the gateway, kind (built-in or custom), status (active or disabled) and whether BYOK is supported. | v1 | 4 |
-| FR-PROV-02 | Staff must be able to create and edit provider models: upstream model identifier, modality (chat or embedding), context window, maximum output tokens, default output cap, capabilities (streaming, tools, vision, JSON mode, reasoning, prompt caching), usage reliability (verified or unverified), whether the output cap is verified, the disconnect policy (drain or cancel) and status. | v1 | 4 |
+| FR-PROV-02 | Staff must be able to create and edit provider models: upstream model identifier, modality (chat or embedding), context window, maximum output tokens, default output cap, capabilities (streaming, tools, vision, JSON mode, reasoning, prompt caching), usage reliability (verified or unverified), whether the output cap is verified, the disconnect policy (drain or cancel) and status. *Phase 4:* staff mark usage reliability and the output cap as verified in a request of its own, with a reason; a change of a value that the mark rests on takes it back. The disconnect policy is always drain and cannot be set, because cancel is not built. | v1 | 4 |
 | FR-PROV-03 | Platform provider keys must exist only in the gateway's configuration as environment references. They must never be stored in Core's database, committed to the repository, or shown in any console. | v1 | 1 |
-| FR-PROV-04 | A route to a provider model must not become active without a successful probe through the gateway. Staff must be able to trigger a probe and see its time, status and error. | v1 | 4 |
-| FR-PROV-05 | A background drift check must verify that every active route stays routable and must alert staff when one does not. | v1 | 4 |
-| FR-PROV-06 | Staff with the owner role must be able to switch on a drain mode: new inference requests receive HTTP 503 with `retry-after`, in-flight requests are allowed to finish, the operator restarts the gateway, probes pass, and drain ends. | v1 | 4 |
+| FR-PROV-04 | A route to a provider model must not become active without a successful probe through the gateway. Staff must be able to trigger a probe and see its time, status and error. *Phase 4:* the database refuses to start a route without a passed probe. The migration of Phase 4 stops every route that was active before it, until it is probed. | v1 | 4 |
+| FR-PROV-05 | A background drift check must verify that every active route stays routable and must alert staff when one does not. *Phase 4:* every 15 minutes (working default). A failed check raises an alert and does not stop the route, except when it shows that the output cap does not hold. Alerts are counters and log lines; nothing sends them yet. | v1 | 4 |
+| FR-PROV-06 | Staff with the owner role must be able to switch on a drain mode: new inference requests receive HTTP 503 with `retry-after`, in-flight requests are allowed to finish, the operator restarts the gateway, probes pass, and drain ends. *Phase 4:* the staff console shows when no request runs any more and the gateway can be restarted. The restart itself is a manual step. | v1 | 4 |
 | FR-PROV-07 | Before any model is made active, a real-provider smoke test for that model (contract test CT-17) must confirm usage reporting on streaming and non-streaming calls, cached-token and reasoning-token conventions, and that a small output cap is honoured. Its result sets the usage-reliability and cap-verified flags. This needs owner-provided provider accounts (OD-07, OD-13). | v1 | 5 |
 | FR-PROV-08 | Staff must be able to see gateway health: the authenticated canary for each gateway credential profile, the drift check result and the gateway's dropped-log counter. | v1 | 4 |
-| FR-PROV-09 | The system must raise an alarm when the spend rate at one provider, computed from Core's own usage records (provider cost plus absorbed cost) plus the cost of the platform's own probe, canary and drift-check calls, exceeds a configured level. This is the main guard against a runaway cost at a provider. | v1 | 4 |
+| FR-PROV-09 | The system must raise an alarm when the spend rate at one provider, computed from Core's own usage records (provider cost plus absorbed cost) plus the cost of the platform's own probe, canary and drift-check calls, exceeds a configured level. This is the main guard against a runaway cost at a provider. *Phase 4:* 20 USD for one provider in one hour (working default, awaiting the owner). It also counts the worst case of requests whose cost is not known yet. The alarm only alerts; it stops nothing ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 15.4). | v1 | 4 |
 | FR-PROV-10 | Disabling a provider or a provider model must stop its routes from serving; affected models answer HTTP 503 `model_unavailable`. | v1 | 4 |
 | FR-PROV-11 | Data-plane high availability (more than one gateway instance, or another data plane). | Later | Later, unscheduled |
 
@@ -371,12 +376,15 @@ A public model has a slug that customers use as the `model` value, for example `
 of the slug format, not a commitment to list that model; launch models are OD-07). The slug is BDRouter's
 public identifier; it is mapped to an upstream provider model through a route.
 
+**State after Phase 4:** FR-CAT-01 to -04 and -06 to -08 are built. The catalog pages of the customer console
+(FR-CAT-05) come in Phase 5.
+
 | ID | Requirement | Release | Phase |
 |---|---|---|---|
 | FR-CAT-01 | Staff must be able to create and edit public models: slug, display name, description, family, modality, status (draft, active, deprecated or disabled) and visibility (public or private). | v1 | 4 |
 | FR-CAT-02 | Each model must have exactly one active route in v1, to one provider model through one gateway credential profile. | v1 | 4 |
-| FR-CAT-03 | A model may be active only if its route is active and probed and its provider model has verified usage reliability and a verified output cap. | v1 | 4 |
-| FR-CAT-04 | The catalog must be readable without signing in and must be cacheable: list of models, one model by slug, list of providers. Each model shows its capabilities, context window and list prices. | v1 | 4 |
+| FR-CAT-03 | A model may be active only if its route is active and probed and its provider model has verified usage reliability and a verified output cap. *Phase 4:* the database enforces this. When an output cap turns out not to hold, all routes of the provider model stop, until a person verifies the cap again and the route passes a new probe. A route of a model with a list price also needs a list price that was approved for it (FR-PRICE-07). | v1 | 4 |
+| FR-CAT-04 | The catalog must be readable without signing in and must be cacheable: list of models, one model by slug, list of providers. Each model shows its capabilities, context window and list prices. *Phase 4:* the public catalog is part of the Management API and lists active models only. A deprecated model leaves the list, but requests for it still work. | v1 | 4 |
 | FR-CAT-05 | The customer web application must present the public catalog as marketplace pages: browse models, see capabilities and prices, and see the slug to use in the API. | v1 | 5 |
 | FR-CAT-06 | The Inference API must list models (`GET /v1/models`) and return one model (`GET /v1/models/{model...}`) from Core's catalog, filtered to active models that the calling key may use. Slugs contain a slash, so the path accepts both a literal slash and `%2F`. | v1 | 4 |
 | FR-CAT-07 | A request that uses a capability the model does not have (for example an image part sent to a model without vision) must be rejected with HTTP 400 before any money is reserved. | v1 | 4 |
@@ -390,16 +398,18 @@ Core prices every request itself (ADR-07): from the token counts of the request 
 book. It never uses a cost figure computed by the gateway or reported by a provider. Formulas, rounding and
 the worked example are in [BILLING_DESIGN.md](./BILLING_DESIGN.md).
 
+**State after Phase 4:** FR-PRICE-01 to -09 are built. No real price and no real exchange rate has been entered.
+
 | ID | Requirement | Release | Phase |
 |---|---|---|---|
 | FR-PRICE-01 | The system must keep two separate price books: **provider prices** (what BDRouter pays; cost of goods sold) per provider model, and **list prices** (what customers are charged before currency conversion) per public model. Both are in USD per 1,000,000 tokens, as exact decimals. | v1 | 4 (seeded prices in Phase 1) |
 | FR-PRICE-02 | v1 price dimensions are exactly: input, output (which includes reasoning tokens), cached read, cached write and a per-request fee. | v1 | 4 |
 | FR-PRICE-03 | A list price is either **fixed** (its own five price values) or **cost-plus** (provider cost multiplied by one plus a markup in basis points). | v1 | 4 |
-| FR-PRICE-04 | Prices are immutable versions with an effective period. A change inserts a new version and closes the previous one; effective periods for the same model must not overlap; history is never edited. | v1 | 4 |
+| FR-PRICE-04 | Prices are immutable versions with an effective period. A change inserts a new version and closes the previous one; effective periods for the same model must not overlap; history is never edited. A planned version can be withdrawn before it begins. | v1 | 4 |
 | FR-PRICE-05 | The system must keep a versioned, staff-managed exchange rate from USD to the wallet currency, made of a mid rate and a spread in basis points. The resulting rate is the one customers are charged at. Who sets the rate and the spread is an owner decision (OD-01). | v1 | 4 |
 | FR-PRICE-06 | The price versions and the exchange rate that apply to a request are pinned when its hold is placed, and the request is settled with exactly those versions, even if a price changes while the request is running. | v1 | 2 |
-| FR-PRICE-07 | Every price version and exchange-rate version requires an approved approval request. A change beyond the configured percentage (a system setting) can never be approved under the single-operator exception; it needs a second, different staff user. | v1 | 4 |
-| FR-PRICE-08 | The system must fail closed: when no valid price version or exchange rate exists, or the exchange rate is older than a configured maximum age, inference requests are refused with HTTP 503 `pricing_unavailable`. | v1 | 4 |
+| FR-PRICE-07 | Every price version and exchange-rate version requires an approved approval request. A change beyond the configured percentage (a system setting) can never be approved under the single-operator exception; it needs a second, different staff user. *Phase 4:* the percentage is 5 % (working default, awaiting the owner). A second person is also needed for a first version, a change of the pricing mode, an amount that appears, goes away or is zero, small steps that add up to more than the percentage, a change that replaces a planned version, and a list price or rate with which a model sells below cost. One person can withdraw a planned version (working default). The rules are in [BILLING_DESIGN.md](./BILLING_DESIGN.md) section 3.6. | v1 | 4 |
+| FR-PRICE-08 | The system must fail closed: when no valid price version or exchange rate exists, or the exchange rate is older than a configured maximum age, inference requests are refused with HTTP 503 `pricing_unavailable`. *Phase 4:* the maximum age is 168 hours (working default, awaiting the owner). No alert comes before the limit is reached. | v1 | 4 |
 | FR-PRICE-09 | All price arithmetic must use arbitrary-precision decimals, never binary floating point, with exactly one rounding per request: the customer charge is rounded up to the next micro-unit. | v1 | 1 |
 | FR-PRICE-10 | The customer must be able to see, for each charged request, the list price and the exchange rate that were applied (proposed; the usage record stores the identifiers of both versions). | v1 | 5 |
 | FR-PRICE-11 | Tiered prices, per-organization price overrides (discounts) and BYOK platform fee rules. | Later | Later, unscheduled (fee rules with Phase 8) |
@@ -454,7 +464,7 @@ stateDiagram-v2
 |---|---|---|---|
 | FR-RES-01 | Before a request is sent to the gateway, the system must place a hold on the wallet. If the available amount is less than the hold, the request is refused with HTTP 402 `insufficient_balance`, stating the required and the available amount. | v1 | 1 |
 | FR-RES-02 | The admission check and the hold must be one atomic database operation, so that concurrent requests cannot spend the same balance twice. There is no read-then-write. | v1 | 1 |
-| FR-RES-03 | The hold must be an upper bound: an upper-bound estimate of input tokens, the effective output cap, worst-case rates (for example the higher of the input and cached-write rate when the model has prompt caching), the pinned exchange rate and a configurable safety margin. For embeddings the hold covers estimated input only. | v1 | 2 (simple form in Phase 1) |
+| FR-RES-03 | The hold must be an upper bound: an upper-bound estimate of input tokens, the effective output cap, worst-case rates (the highest of the input, cached-read and cached-write rate), the pinned exchange rate and a configurable safety margin. For embeddings the hold covers estimated input only. *Phase 4:* the estimate also covers tools, JSON schemas and images. Its numbers have not been measured against a real provider. | v1 | 2 (simple form in Phase 1), 4 (tools and images) |
 | FR-RES-04 | The effective output cap is the smallest of the customer's own limit (if given), the model's maximum output and a platform cap; if the customer gave none, the model's default output cap applies. The system never lowers the cap silently to make a request affordable. The applied cap is returned in the response header `x-bdrouter-max-output-tokens`. *Observed by CT-20:* the gateway cannot enforce a cap below 16. Core raises a smaller customer limit to 16; the alternative is to refuse it. The owner decides (proposal P1-01, question Q9). | v1 | 2 |
 | FR-RES-05 | After the response, the system must settle: charge the actual usage, release the unused part of the hold, write the usage record and post the ledger transaction, all in one database transaction. | v1 | 1 |
 | FR-RES-06 | One request must lead to at most one capture, whatever combination of retries, crashes and background workers occurs. | v1 | 2 |
@@ -492,7 +502,7 @@ below zero), and output tokens include reasoning tokens.
 | FR-COST-05 | The system must report margin (reconciliation level R6): requests or days where the customer charge, converted at the mid exchange rate, is below the total provider cost of the request, that is the provider cost of the charged usage plus any absorbed cost. | v1 | 6 |
 | FR-COST-06 | The gateway's cost figure and token counts must be compared with Core's records in bulk by time window (reconciliation level R3), and gateway log records with no matching Core request must be reported (R3b); calls the platform itself makes through the gateway (route probes, readiness canaries, drift checks) have no request record and no usage record, are marked by Core in the gateway's log metadata, are excluded from R3b, and their cost is summed per provider as a platform expense. Missing gateway evidence means "unverified", not "error". | v1 | 6 |
 | FR-COST-07 | Provider cost must be reconciled against provider invoices or usage exports (reconciliation level R4), starting with a manual import. It arrives in Phase 9, after the levels of Phases 2 and 6 (R1, R2, R3 with R3b, R6). | v1 | 9 |
-| FR-COST-08 | When a provider changes its prices, staff record a new provider price version with its effective time; earlier requests keep the version they were settled with. | v1 | 4 |
+| FR-COST-08 | When a provider changes its prices, staff record a new provider price version with its effective time; earlier requests keep the version they were settled with. The change is approved like any other price; when a model then sells below cost, an alert is raised, but the price is not refused. | v1 | 4 |
 
 ### 6.9 Customer usage billing
 
@@ -607,15 +617,15 @@ write is audited.
 | FR-ADM-02 | Every staff user must use TOTP; a staff session without a completed second factor has no access. | v1 | 3 |
 | FR-ADM-03 | The first staff user must be created with an operator command (`bdrouter staff create`), not through a public sign-up. Only the owner role can manage staff users and their roles afterwards. | v1 | 3 |
 | FR-ADM-04 | Staff roles are fixed: owner, finance, support, catalog and readonly, with a fixed permission matrix. | v1 | 3 |
-| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change and organization limit change. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 (the mechanism and organization limit changes), 4 (prices, exchange rates), 5 (manual top-up), 6 (the others) |
-| FR-ADM-06 | Single-operator mode: while exactly one active staff user exists, that user may approve their own request, under a per-day amount cap, and every such approval appears in a daily review list. This is a temporary exception (OD-17). It never applies to a price or exchange-rate change beyond the configured percentage (FR-PRICE-07). | v1 | 3 |
+| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change, organization limit change and the raise of one of the two settings named in FR-ADM-13. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 (the mechanism and organization limit changes), 4 (prices, exchange rates, settings), 5 (manual top-up), 6 (the others) |
+| FR-ADM-06 | Single-operator mode: while exactly one active staff user exists, that user may approve their own request, under a per-day amount cap, and every such approval appears in a daily review list. This is a temporary exception (OD-17). It never applies to a price or exchange-rate change beyond the configured percentage (FR-PRICE-07), nor to a raise of the two settings of FR-ADM-13. | v1 | 3 |
 | FR-ADM-07 | Every staff write and every security-relevant customer action must be recorded in an append-only, hash-chained audit log with actor, action, target, and the redacted state before and after. The chain head is exported periodically outside the database. A scheduled job verifies the chain against the exported heads and raises an alert on a mismatch. Export and verification are delivered in Phase 3, with the audit log. | v1 | 3 |
 | FR-ADM-08 | Staff must be able to view organizations and users, suspend an organization, disable a user and change an organization's limits, according to their role. | v1 | 3 |
 | FR-ADM-09 | Staff must be able to view wallets and their ledger, according to their role. | v1 | 3 (minimal), 6 (full) |
 | FR-ADM-10 | Staff must be able to list payments, review manual top-up claims and process refunds. | v1 | 5 (top-ups), 6 (refunds) |
 | FR-ADM-11 | Staff must be able to manage the catalog, routes and probes, provider prices, list prices and exchange rates (see 6.3 to 6.5). | v1 | 4 |
 | FR-ADM-12 | Staff must be able to see reconciliation runs and work reconciliation items: each item shows what was expected and what was observed, has a severity, and is resolved or ignored with a record of who did it. A money correction is always a new ledger transaction. | v1 | 2 (runs), 6 (item workflow) |
-| FR-ADM-13 | The owner role must be able to change system settings, including drain mode, the maximum exchange-rate age, the reservation safety margin, the platform output cap, the maximum request duration, the single-operator daily cap and the email verification requirement. The percentage of FR-PRICE-07 and the single-operator daily cap are themselves settings, so in single-operator mode the one operator could change them and then approve their own request. In v1 every change of these two settings is audited, shown in the daily review list and raises an alert; a stronger control (putting such changes under approval themselves) is an open design question tied to OD-17. | v1 | 4 |
+| FR-ADM-13 | The owner role must be able to change system settings, including drain mode, the maximum exchange-rate age, the reservation safety margin, the platform output cap, the maximum request duration, the single-operator daily cap and the email verification requirement. The percentage of FR-PRICE-07 and the single-operator daily cap are themselves settings, so that one operator could widen them and then approve their own request. *Phase 4:* to raise one of these two therefore needs an approval by two people, always; to lower it takes effect at once. This is a working default, awaiting the owner (OD-17), and a rule of Core, not of the database. Every change of a setting is audited and shown in the daily review, and a change of these two, of the maximum exchange-rate age or of the spend level raises an alert. | v1 | 4 |
 | FR-ADM-14 | Staff must not be able to impersonate a customer in v1. | v1 | 3 |
 | FR-ADM-15 | The staff console: minimal screens first, then the full console. | v1 | 3 (minimal), 6 (full) |
 
@@ -631,7 +641,7 @@ The Inference API is OpenAI-compatible, lives under `/v1` at `{INFERENCE_BASE_UR
 | FR-INF-02 | `POST /v1/chat/completions` with streaming (server-sent events). If the customer asks for usage in the stream, a final chunk with usage is sent before `data: [DONE]`. On a failure in mid-stream, one error event written by Core is sent and the stream closes without `[DONE]`. | v1 | 2 |
 | FR-INF-03 | `POST /v1/embeddings` with string or array-of-strings input. | v1 | 5 |
 | FR-INF-04 | `GET /v1/models` and `GET /v1/models/{model...}` (see FR-CAT-06). | v1 | 4 |
-| FR-INF-05 | Requests are validated against a positive allow-list of parameters per endpoint (ADR-13). An unknown or unsupported parameter is rejected with HTTP 400 `unsupported_parameter`; it is not passed on and not silently ignored, with the exception of a short documented list of fields that are dropped (`user`, `safety_identifier`, `metadata`). | v1 | 1 (minimal allow-list), 4 (full) |
+| FR-INF-05 | Requests are validated against a positive allow-list of parameters per endpoint (ADR-13). An unknown or unsupported parameter is rejected with HTTP 400 `unsupported_parameter`; it is not passed on and not silently ignored, with the exception of a short documented list of fields that are dropped (`user`, `safety_identifier`, `metadata`). *Phase 4:* a form of a request is accepted only when a contract test has shown that the gateway passes it on unchanged. For now this refuses, for every model, the values `required` and a named function of `tool_choice`, and the values `none`, `minimal`, `xhigh` and `max` of `reasoning_effort` (CT-29). | v1 | 1 (minimal allow-list), 4 (full) |
 | FR-INF-06 | Errors use the OpenAI error shape (`error.message`, `error.type`, `error.code`, `error.param`) and the documented codes. All error messages are written by Core; no gateway or provider error text is passed through. | v1 | 1 |
 | FR-INF-07 | An insufficient balance returns HTTP 402 `insufficient_balance`. This is a deliberate deviation from OpenAI, which answers HTTP 429 for an exhausted quota, so that client libraries do not retry automatically. | v1 | 1 |
 | FR-INF-08 | No customer header is forwarded to the gateway and no gateway or provider header or internal field reaches the customer: Core builds the upstream request from scratch and re-encodes every response. | v1 | 1 |
@@ -717,7 +727,7 @@ secrets inventory and the risk register. The product-level requirements are:
 |---|---|
 | NFR-OBS-01 | Every inference request has a customer-visible `request_id` (returned as `x-request-id`) and a separate internal identifier for the upstream call, so that one request can be traced from the customer's report to the gateway's evidence. |
 | NFR-OBS-02 | Each process exposes health, readiness and metrics endpoints on an internal interface only. Readiness of the inference path includes an authenticated canary request through the gateway for each gateway credential profile. |
-| NFR-OBS-03 | Alerts exist at least for: a failed ledger invariant, a hold past its expiry, a settlement overage, a negative balance, a model returning success with zero usage, a tripped gateway guard, a gateway misconfiguration, a route that stopped being routable, a stale exchange rate, a rising dropped-log counter at the gateway, and a provider spend rate above its alarm level. |
+| NFR-OBS-03 | Alerts exist at least for: a failed ledger invariant, a hold past its expiry, a settlement overage, a negative balance, a model returning success with zero usage, a tripped gateway guard, a gateway misconfiguration, a route that stopped being routable, a stale exchange rate, a rising dropped-log counter at the gateway, and a provider spend rate above its alarm level. State after Phase 4: Core counts and logs these alerts, with two gaps: a negative balance has no alert of its own (the overage has one), and the exchange rate raises one only when requests are already refused. Nothing evaluates or sends them, because no operating environment exists. |
 | NFR-OBS-04 | Security-relevant events (failed sign-ins, failed second factor, bursts of failed key authentication, revoked sessions, staff sign-ins, permission denials) are recorded separately from the audit log. |
 | NFR-OBS-05 | Staff can answer "what happened to this request and what was charged" from the staff console with the `request_id` alone. |
 
@@ -740,7 +750,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | NFR-MAINT-02 | All knowledge of the gateway lives in one adapter package behind one port (ADR-04, the anti-corruption layer). No other part of Core may mention gateway header names, gateway credentials or gateway response fields. Replacing the gateway means writing another adapter. |
 | NFR-MAINT-03 | Core integrates with the gateway over HTTP only (ADR-03): the stock, unmodified image; no fork, no custom plugin, no embedded gateway library, no SQL against the gateway's database. |
 | NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest was recorded in Phase 1 in `deploy/bifrost/VERSION` when the image was first pulled. The image is not mirrored yet: the proposed location awaits the owner's confirmation. An upgrade is a deliberate change that must pass the contract tests. |
-| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). 25 of the 28 tests have run: 14 passed and 11 failed in Phase 1; 15 pass and 10 fail since a change of the gateway configuration in Phase 2. Each failure has a consequence; most of these await the owner's approval. |
+| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-30) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). 25 of the first 28 tests have run: 14 passed and 11 failed in Phase 1; 15 pass and 10 fail since a change of the gateway configuration in Phase 2. Phase 4 added CT-29, which fails, and CT-30, which passes. CT-17, with a real provider, is open. Each failure has a consequence; most of these await the owner's approval. |
 | NFR-MAINT-06 | The three API surfaces are described in OpenAPI 3.1, and the TypeScript client used by the web applications is generated from those descriptions. |
 | NFR-MAINT-07 | The data model keeps room for later features without migration of existing data where that is cheap (organization membership, billing mode, currency-agnostic amounts) and defers everything else explicitly. |
 
@@ -883,16 +893,19 @@ Exercises: FR-PAY-03 to FR-PAY-05, FR-ADM-02, FR-ADM-05 to FR-ADM-07, FR-ADM-10.
 
 ### 8.8 Staff changes a price
 
-1. A staff member with the catalog, finance or owner role opens a model's price history and requests a new
-   list price (or a new provider price, or a new exchange rate) with an effective time and a reason.
+1. A staff member with the catalog, finance or owner role opens a model's price history and requests a new list price
+   (or a new provider price) with an effective time and a reason. An exchange rate is requested in the same way.
 2. The request is an approval request. A staff member with the finance or owner role approves it; a change
-   beyond the configured percentage always needs a second, different staff member, even while
-   single-operator mode is in use.
+   beyond the configured percentage, and the other cases of FR-PRICE-07, always need a second, different staff member,
+   even while single-operator mode is in use. The approver sees the change in percent, the margin and whether a model
+   would sell below cost.
 3. On approval the system inserts a new price version and closes the previous one. History is not edited.
 4. Requests that already hold a reservation are settled at the price pinned when their hold was placed;
    requests that arrive after the effective time use the new version.
-5. The public catalog shows the new price. The margin report (R6) shows whether any model is now sold below
-   its provider cost.
+5. The public catalog shows the new price after a short time. An alert is raised when a model now sells below its
+   provider cost. The margin report (R6, Phase 6) will show it from the real requests.
+
+Built in Phase 4, in the Admin API and the staff console.
 
 Exercises: FR-PRICE-04 to FR-PRICE-07, FR-ADM-05, FR-ADM-07, FR-ADM-11, FR-COST-05.
 
@@ -950,7 +963,7 @@ basis for one yet; targets are set after the private beta produces a baseline an
 ### 10.1 What does not exist today
 
 Nothing in the following list exists. No requirement in this document may be read as assuming otherwise, and
-Phases 1 to 3 were built without it.
+Phases 1 to 4 were built without it.
 
 | Does not exist | Consequence for the plan | Decision |
 |---|---|---|
@@ -966,8 +979,8 @@ Phases 1 to 3 were built without it.
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
 
 Phase 1 took one entry off this list: the first application code with its configuration, `.gitignore` and README. It is not
-a usable service, also after Phase 3. The continuous-integration workflows exist too and have passed on GitHub for
-the pull request with Phases 1 and 2; they have not run for Phase 3, and `ci.yml` has not run on `main` yet.
+a usable service, also after Phase 4. The continuous-integration workflows exist too and have passed on GitHub on
+`main` for the state after Phase 3 (run 51767722659 of `ci.yml`); `ci.yml` has not run for Phase 4 yet.
 
 ### 10.2 Fixed constraints
 
@@ -1052,8 +1065,8 @@ results of the contract tests against the same digest. A note does not change a 
 | The gateway releases often, and a patch release has contained breaking changes | Pin by version and digest; upgrade only through the contract tests (ADR-26) | Docs-only |
 | An unreleased version 3.0.0 on the main branch changes interfaces and defaults | HTTP-only integration behind one adapter limits the impact (ADR-03, ADR-04) | Verified (main) |
 | The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change. Observed by CT-01: the gateway starts from copies mounted as files, without internet access. The copies are the vendor's five-model sample; the full data sheets must be pinned before a real model is configured | Verified (main; identifier present at tag) |
-| A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag). Observed by CT-20, which failed: with all switches off, a limit below 16 still becomes 16, and some reasoning models lose sampling parameters, both without a report |
-| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-28) run against the pinned image before implementation relies on a fact. Of the 25 tests of Phase 1, 11 deviated from the reading, and 10 do so since Phase 2; the consequences are in DEVELOPMENT_ROADMAP.md section 7.5. Every upgrade repeats the tests | — |
+| A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag). Observed by CT-20, which failed: with all switches off, a limit below 16 still becomes 16, and some reasoning models lose sampling parameters, both without a report. Observed by CT-29: a forced tool choice and some values of the reasoning effort are changed for some model names without a report, so Core refuses them |
+| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-30) run against the pinned image before implementation relies on a fact. Of the 25 tests of Phase 1, 11 deviated from the reading, and 10 do so since Phase 2; of the two tests that Phase 4 added, one deviates. The consequences are in DEVELOPMENT_ROADMAP.md section 7.5. Every upgrade repeats the tests | — |
 | One faulty provider answer (a negative token count) can stop the gateway for all customers | Since Phase 2 the gateway plugin that fails is switched off (P1-05, working default), and the gateway restarts by itself. Core never charges an impossible count as reported; it uses an estimate (working default, OD-03) | Observed by CT-13, which failed in Phase 1 and passes with the plugin off |
 | One provider-native route of the gateway ignores the lock-down once a built-in OpenAI provider is configured | The gateway gets a path-filtering proxy in front of it before such a provider is configured | Observed by CT-14, which failed |
 | The name "Bifrost" is the vendor's; the Apache-2.0 licence grants no trademark rights | Owner decision on any use of the name in marketing (OD-16) | Verified (main; identifier present at tag) |
@@ -1072,15 +1085,15 @@ proposal derived from the phase contents in section 5.3.
 
 | ID | Decision needed | Options the design supports | Recommendation | Needed before |
 |---|---|---|---|---|
-| **OD-01** | The wallet currency, and who sets the exchange rate and its spread. | (a) A BDT wallet; model prices stay in USD and are converted at request time with a versioned, staff-managed rate (mid rate plus spread). (b) Another wallet currency; the schema is currency-agnostic. | (a) BDT (ADR-11). The rate and spread are proposed and approved by staff through the approval workflow. Needs confirmation from finance and legal advisers. | Phase 4 (exchange rates) and any real top-up in Phase 5. Does not block Phases 1 to 3. |
+| **OD-01** | The wallet currency, and who sets the exchange rate and its spread. | (a) A BDT wallet; model prices stay in USD and are converted at request time with a versioned, staff-managed rate (mid rate plus spread). (b) Another wallet currency; the schema is currency-agnostic. | (a) BDT (ADR-11). The rate and spread are proposed and approved by staff through the approval workflow. Needs confirmation from finance and legal advisers. | Any real price, exchange rate or top-up. Phase 4 is built on (a) as a working default: any rate needs an approval, one person may move it by at most 5 %, and a rate older than 168 hours stops inference. These two numbers await the owner. |
 | **OD-02** | What happens to the charge when a customer disconnects during a request. | (a) **Drain**: the provider call finishes and the customer pays for the exact usage, including output they did not receive, bounded by the output cap. (b) **Cancel**, per model: the upstream call is stopped and the customer pays an estimate; allowed only for models whose cancel billing is verified. | Drain as the default everywhere; cancel as an explicit per-model opt-in after verification (ADR-16). | Phase 2 exit for the default (Phase 2 builds drain meanwhile); before any model is switched to cancel; before customer-facing terms are written. |
 | **OD-03** | The charging policy: confirm each row (success, zero usage, provider error, platform error, timeouts, disconnects, truncated streams, retries, content-filter refusals, invalid BYOK credential). | Accept the recommended defaults, or change individual rows. | The defaults in BILLING_DESIGN.md: charge reported or evidenced usage of correctly dispatched requests; never charge platform faults; estimates only where permitted and always flagged. | Phase 2 (settlement behaviour) for the rows it implements; all rows before the private beta in Phase 5. |
 | **OD-04** | The payment gateway or gateways for BDT, merchant onboarding, and the minimum top-up amount. | Stay on manual top-ups; or integrate one or more gateways. Candidates to **evaluate**, with nothing verified or assumed about any of them: SSLCommerz, bKash, Nagad, aamarPay, ShurjoPay, PortWallet. | Launch on the manual top-up claim. No particular gateway is recommended; the choice needs an evaluation of fees, settlement, interfaces and onboarding that has not been done. | Phase 7 (gateway). The minimum amount is needed before the first real top-up in Phase 5, together with the receiving account and instructions for manual top-ups (open question Q2 in section 15). |
 | **OD-05** | VAT or other tax treatment of top-ups and usage, and the format of invoices and receipts. | The amount model supports a tax component on a payment (paid = credited + tax) or none. | Obtain an accountant's or lawyer's opinion. Until decided, tax is recorded as zero and no invoice feature is built. | Accepting real payments (Phase 5 private beta); any invoice or receipt feature. |
 | **OD-06** | The refund policy, promotional or sign-up credit, and credit expiry. | Refunds: the mechanism supports refunds against a single payment up to the refundable balance; the policy (when, how much, how fast) is open. Promotional credit: none, or granted by rule. Expiry: none, or time-based. | No automatic sign-up or promotional credit and no expiry in v1; goodwill credits by staff approval; a goodwill credit or credit-direction adjustment is non-refundable unless its approval payload explicitly marks it refundable. The refund policy is written by the owner. | Phase 6 start (refunds and goodwill credits); the customer-facing policy text before the private beta. |
-| **OD-07** | Launch providers and models. | Any provider and model for which a real account exists (OD-13), whose billing dimensions v1 can price, and which passes the per-model smoke test CT-17. | Start with a small set. Gateway behaviour is best verified for providers that speak the OpenAI wire format; other provider families are Unverified until CT-17 passes for them. | Activating any model; the private beta in Phase 5. Phases 1 to 4 use a mock provider. |
+| **OD-07** | Launch providers and models. | Any provider and model for which a real account exists (OD-13), whose billing dimensions v1 can price, and which passes the per-model smoke test CT-17. | Start with a small set. Gateway behaviour is best verified for providers that speak the OpenAI wire format; other provider families are Unverified until CT-17 passes for them. | Activating any real model; the private beta in Phase 5. Phases 1 to 4 use a mock provider. |
 | **OD-08** | Whether to offer BYOK, and its fee model. | Do not offer it; offer it without a fee; offer it with a platform fee defined by fee rules. | Managed credits first; decide on BYOK after v1 is proven. The design (a separate gateway instance, an encrypted credential vault) is agreed in outline so that the decision is not blocked by architecture. | Phase 8. |
-| **OD-09** | What "marketplace" means beyond a public model catalog. | (a) A public catalog of models with prices, operated by BDRouter only. (b) Additionally third-party provider listings, reviews, or revenue share. | (a) for v1; this is what every document assumes. | Confirmation of (a) before Phase 4 exits. If (b), the catalog phases (4 and 5) and the data model must be re-planned first. |
+| **OD-09** | What "marketplace" means beyond a public model catalog. | (a) A public catalog of models with prices, operated by BDRouter only. (b) Additionally third-party provider listings, reviews, or revenue share. | (a) for v1; this is what every document assumes. | Confirmation of (a) before Phase 4 is closed; Phase 4 is built on (a) as a working default. If (b), the catalog phases (4 and 5) and the data model must be re-planned first. |
 | **OD-10** | The licence for this public repository, and whether the code should stay public. | An open-source licence, a source-available licence, or a private repository with no public licence. | No specific licence is recommended; it is a business and legal choice. Decide before or during Phase 1, because the repository is already public and code published without a licence is "all rights reserved" by default. Core does not copy gateway code (integration is over HTTP), so the gateway's licence does not dictate the choice; confirm with a lawyer. | Does not block Phase 1 work. The `LICENSE` file is added as soon as the owner decides; until then its absence is listed as outstanding in each phase report. |
 | **OD-11** | The hosting target, region and deployment model. | Open. The design assumes only Docker; the first deployment is a single host with Compose. | No vendor is recommended. Decide once the target scale (OD-15) and any data-location requirements (OD-14) are known. | The first staging deployment (milestone of Phase 2); a public HTTPS origin for Phase 7; the production plan in Phase 9. |
 | **OD-12** | The transactional email provider and sender domain; whether to offer SMS or phone sign-up. | Any provider behind the mail port; SMS or phone sign-up only if decided. | Build against the mail port with the development adapter; choose a provider before real customers sign up. SMS and phone sign-up are not in v1 unless the owner decides otherwise. | Real customer email (private beta in Phase 5). Phase 3 works with the development adapter. |
@@ -1088,7 +1101,7 @@ proposal derived from the phase contents in section 5.3.
 | **OD-14** | Data-retention periods, the privacy policy, and whether any customer identity verification (KYC) is required. | Accept the proposed retention defaults in SECURITY.md or set others; KYC: none, or as required. | Obtain a legal review; nothing is asserted about the applicable rules. Content is not retained in any option. | Real customers (private beta in Phase 5); launch readiness in Phase 9. |
 | **OD-15** | The target scale: requests per second and number of tenants. | Open. | Give a first estimate early, even a rough one, so that latency and capacity targets (NFR-PERF-01) can be set; refine after the private beta. | The load test in Phase 9 (CT-15); sizing for OD-11. |
 | **OD-16** | Use of the Bifrost name in marketing. | No use of the name; a factual mention; a use agreed with the vendor. | Do not use the name or logo in marketing until a lawyer has confirmed what is permissible: the Apache-2.0 licence grants no trademark rights. | Public launch material. No engineering phase is blocked. |
-| **OD-17** | Staffing for maker-checker: who the approvers are. | Two or more staff with approving roles; or single-operator mode with a daily amount cap and a daily review. | At least two approvers before real money is handled. Single-operator mode is a temporary exception. | Real-money operations in Phase 5. Phase 3 builds both modes. |
+| **OD-17** | Staffing for maker-checker: who the approvers are. | Two or more staff with approving roles; or single-operator mode with a daily amount cap and a daily review. | At least two approvers before real money is handled. Single-operator mode is a temporary exception. | Real-money operations in Phase 5. Phase 3 built both modes. Since Phase 4 some changes of prices, rates and two settings cannot be approved by a single operator at all (FR-PRICE-07, FR-ADM-13; working defaults), so with one staff member no first price can be approved. |
 
 ## 13. Out of scope
 
@@ -1128,7 +1141,7 @@ or outside the product altogether.
 | **Cancel** | A disconnect policy: the upstream call is stopped when the customer disconnects, and an estimate is charged. Opt-in per model. |
 | **Capture** | Turning all or part of a hold into a charge: a ledger transaction that debits the customer's wallet. |
 | **Catalog** | Core's list of providers, provider models, public models and routes. Its public part is the marketplace. |
-| **Contract test (CT)** | A test that runs the pinned gateway image against a mock provider to confirm a behaviour the design relies on. CT-01 to CT-28. |
+| **Contract test (CT)** | A test that runs the pinned gateway image against a mock provider to confirm a behaviour the design relies on. CT-01 to CT-30. |
 | **Core** | BDRouter Core, the Go service that owns all business logic and is the public entry point for inference. |
 | **Cost-plus** | A list-price mode: provider cost multiplied by one plus a markup. |
 | **Data plane** | The component that carries requests to providers: the gateway. |
@@ -1163,7 +1176,7 @@ or outside the product altogether.
 | **`request_id`** | The customer-visible identifier of an inference request, returned as `x-request-id`. |
 | **Route** | The mapping of a public model to one provider model through one gateway credential profile. Exactly one active route per model in v1. |
 | **Settlement** | Closing a hold after a request: charge actual usage, release the rest, write the usage record and the ledger transaction. |
-| **Single-operator mode** | A temporary exception to maker-checker while exactly one active staff user exists, with a daily amount cap and a daily review. It never covers a price or exchange-rate change beyond the configured percentage. |
+| **Single-operator mode** | A temporary exception to maker-checker while exactly one active staff user exists, with a daily amount cap and a daily review. It never covers a price or exchange-rate change beyond the configured percentage, nor the other cases of FR-PRICE-07. |
 | **Spread** | The margin added to the mid exchange rate, in basis points. |
 | **TOTP** | Time-based one-time password, the second factor used for sign-in. Optional for customers, mandatory for staff. |
 | **Usage record** | The per-request system of record: tokens, usage source, provider cost, list price, charge. |
@@ -1185,7 +1198,7 @@ from are:
 | OD-11 (hosting target) | Needed for the first staging deployment, the milestone of Phase 2, which is carried forward until then. |
 | OD-03 (charging policy) and OD-02 (disconnect policy) | Shape the settlement behaviour. Phase 2 is built with the recommendations as working defaults and cannot be closed before the owner confirms or changes them. |
 | OD-13 (provider procurement) and OD-07 (launch providers and models) | Have long lead times outside engineering and gate the private beta. |
-| OD-01 (wallet currency) | BDT is the recommendation used as the working basis throughout (ADR-11); the owner decides, and confirmation is needed before prices and exchange rates are configured. |
+| OD-01 (wallet currency) | BDT is the recommendation used as the working basis throughout (ADR-11); the owner decides, and confirmation is needed before real prices and exchange rates are configured. Phase 4 built the functions for them without waiting. |
 | OD-17 (staffing for approvals) | Decides whether real-money operations start with two approvers or with the single-operator exception. |
 
 **Further open questions.** These are not owner-decision identifiers; they are product questions that this
@@ -1196,10 +1209,10 @@ marked "Settled" has been decided by the design; it is kept so that the question
 |---|---|---|
 | Q1 | Settled: v1 is the scope of Phases 1 to 6, hardened in Phase 9. The v1 launch gate is the review at the end of Phase 9, which can follow Phase 6 directly. A private beta, possible from Phase 5, is a milestone before that gate. Phases 7 and 8 may come before or after it. | The conventions at the top of this document and section 5.3; [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 2.2. Passing each gate remains the owner's decision. |
 | Q2 | What exactly do customers see for a manual top-up: the receiving account, the instructions, the minimum amount, and the expected time to credit? The receiving account is not covered by any owner-decision identifier yet; it belongs with OD-04. | Owner; before Phase 5 |
-| Q3 | Settled: every price and exchange-rate version needs an approved request; a small change may be approved under the single-operator exception while it applies, and a change beyond the configured percentage can never be: it needs a second, different staff user (FR-PRICE-07). | BILLING_DESIGN.md section 3.6 |
+| Q3 | Settled: every price and exchange-rate version needs an approved request; a small change may be approved under the single-operator exception while it applies, and a change beyond the configured percentage can never be: it needs a second, different staff user (FR-PRICE-07). Built in Phase 4; the percentage of 5 % is a working default. | BILLING_DESIGN.md section 3.6 |
 | Q4 | Should the public catalog show an indicative BDT price next to the USD list price? The charge is always computed from the USD price and the exchange rate in force at the time of the request, so a displayed BDT price can only be indicative. | Before Phase 5 |
 | Q5 | Who writes the customer-facing terms: terms of service, acceptable-use policy, privacy policy, refund policy, and the disclosure that prompts are sent to providers? | OD-06, OD-14; before the private beta |
 | Q6 | Are hypotheses H1 to H8 in section 2 true? None has been validated. | Owner; before and during the private beta |
 | Q7 | Which target values apply to the proposed success metrics in section 9? | After the private beta produces a baseline; OD-15 |
 | Q8 | Settled: v1 has no self-service endpoint for email change or account deletion. Account deletion is a staff-run procedure (SECURITY.md section 12.6) available from Phase 5, before any private beta; the self-service versions are Later (FR-AUTH-14, FR-AUTH-15). | Only the sufficiency of the procedure remains, under OD-14 |
-| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09) and the working defaults of Phase 3 (P3-01 to P3-17)? All choices of Phase 3 and some of the proposals of Phase 1 are built as working defaults. Of the proposals, customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. The open questions are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md) and in sections 7 and 8 of [PHASE3_REPORT.md](./PHASE3_REPORT.md) |
+| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09), the working defaults of Phase 3 (P3-01 to P3-17) and those of Phase 4? All choices of Phases 3 and 4 and some of the proposals of Phase 1 are built as working defaults. Of the proposals, customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. The open questions are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md), in sections 7 and 8 of [PHASE3_REPORT.md](./PHASE3_REPORT.md) and in [PHASE4_REPORT.md](./PHASE4_REPORT.md) |

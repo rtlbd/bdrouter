@@ -2025,7 +2025,9 @@ export interface components {
             /**
              * Format: int64
              * @description The lowest margin after the change, over the amounts and the models with an active route that
-             *     the change concerns, in hundredths of a percent and rounded down. It can be negative. `null`
+             *     the change concerns, in hundredths of a percent and rounded down. It can be negative. It counts
+             *     from the beginning of the change on, or from that of a planned version that the change takes away
+             *     when that is earlier: what is in force goes on in between. `null`
              *     with a `margin_model`: an amount is free for customers, and the provider charges for it. `null`
              *     without one: no route is active, or a price or the rate is missing.
              */
@@ -2037,16 +2039,15 @@ export interface components {
             margin_model: string | null;
             /**
              * @description Whether customers would pay less than the provider charges: on an active route after the change,
-             *     or on a stopped one because of the change, from its beginning or from a planned version on. A
-             *     warning for two people, no refusal.
+             *     or on a stopped one because of the change, over the same time as `margin_bps`. A warning for two
+             *     people, no refusal. A stopped route that is the cause is in `other_routes`.
              */
             below_cost: boolean;
             /**
-             * @description Not for a rate. The routes that are not active. For a list price those of the model that were
-             *     made before the request: the approval confirms the price for them as well. For a provider price
-             *     all of the provider model: the approval confirms nothing for them.
+             * @description Routes that are not active. For a list price those of the model, and for a provider price those of
+             *     the provider model. For a rate only those that lose, or lose more, because of the change.
              */
-            other_routes?: components["schemas"]["ReviewedRoute"][];
+            other_routes: components["schemas"]["ReviewedRoute"][];
         };
         ReplacedVersion: {
             /** Format: uuid */
@@ -2075,7 +2076,7 @@ export interface components {
             provider_model_id: string;
             provider_slug: string;
             upstream_model_id: string;
-            /** @description What customers would pay on this route, or `null` without a provider price. */
+            /** @description What customers would pay on this route once the change begins, or `null` without a provider price. */
             list_price: components["schemas"]["ListPrice"] | null;
             /**
              * Format: int64
@@ -2084,10 +2085,17 @@ export interface components {
              */
             margin_bps: number | null;
             /**
-             * @description Whether customers would pay less than the provider charges on this route, from the beginning of
-             *     the change or from a planned version on.
+             * @description Whether customers would pay less than the provider charges on this route, over the same time as
+             *     `margin_bps` of the review.
              */
             below_cost: boolean;
+            /**
+             * @description Whether the approval of a second person confirms the list price for this route, so that one person
+             *     can start it once the price is in force. Never for a provider price or a rate. Not for a list price
+             *     either when the route is younger than the request, or a provider price at which it would sell below
+             *     cost.
+             */
+            price_confirmed: boolean;
         };
         ListPrice: {
             input_usd_per_mtok: components["schemas"]["ListAmount"];

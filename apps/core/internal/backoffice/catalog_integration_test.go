@@ -131,7 +131,7 @@ func (f *catalogFixture) finish(id uuid.UUID, failure string) {
 	                                          WHERE route_id = $1 AND status = 'queued'`, id, attempt); err != nil {
 		f.Fatal(err)
 	}
-	if _, err := f.worker.Exec(f.Context(), "SELECT finish_route_probe(id, attempt_id, nullif($2, '')) FROM route_probes WHERE attempt_id = $1", attempt, failure); err != nil {
+	if _, err := f.worker.Exec(f.Context(), "SELECT finish_route_probe(id, attempt_id, now(), nullif($2, '')) FROM route_probes WHERE attempt_id = $1", attempt, failure); err != nil {
 		f.Fatal(err)
 	}
 }
@@ -831,7 +831,7 @@ func TestRequestProbe(t *testing.T) {
 	f.want(f.one("SELECT count(*) FROM route_probes"), "1", "probes")
 	f.want(f.recorded(), "null", "audit of nothing")
 
-	f.exec("SELECT finish_route_probe(id, attempt_id, 'timeout') FROM route_probes")
+	f.exec("SELECT finish_route_probe(id, attempt_id, now(), 'timeout') FROM route_probes")
 	seen, err := f.Route(t.Context(), r.ID)
 	f.wantErr(err, nil, "one")
 	f.want(seen.Probe.Status+" "+*seen.Probe.Error+" "+*seen.LastProbeStatus+" "+*seen.LastProbeError, "failed timeout failed timeout", "the result")
@@ -926,7 +926,7 @@ func TestTheWayBackAfterAWithdrawnCap(t *testing.T) {
 			f.wantErr(err, nil, "request")
 			f.exec("UPDATE route_probes SET status = 'running', attempt_id = id, locked_until = now() + interval '1 minute' WHERE status = 'queued'")
 			withdraw()
-			f.exec("SELECT finish_route_probe(id, attempt_id, NULL) FROM route_probes ORDER BY created_at DESC LIMIT 1")
+			f.exec("SELECT finish_route_probe(id, attempt_id, now(), NULL) FROM route_probes ORDER BY created_at DESC LIMIT 1")
 		},
 		"after staff stopped the route": func() { f.wantErr(f.setRoute(r.ID, "disabled"), nil, "stop"); withdraw() },
 	} {

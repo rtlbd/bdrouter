@@ -366,7 +366,7 @@ check_migrated_schema() {
   check 'control: bdrouter_worker reads the findings' sql bdrouter_worker bdrouter 'SELECT code FROM reconciliation_items'
   for statement in 'SELECT action FROM audit_logs' 'SELECT code FROM reconciliation_items' \
     "UPDATE reconciliation_runs SET status = 'succeeded'" 'DELETE FROM outbox_events' \
-    'SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), NULL)' 'SELECT record_route_check(gen_random_uuid(), now(), NULL)' \
+    'SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), now(), NULL)' 'SELECT record_route_check(gen_random_uuid(), now(), NULL)' \
     "UPDATE model_routes SET last_probe_status = 'passed'" "UPDATE route_probes SET status = 'passed'" \
     "UPDATE gateway_observations SET status = 'ok'"; do
     refused "bdrouter_app cannot: $statement" 'permission denied' sql bdrouter_app bdrouter "$statement"

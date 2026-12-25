@@ -7,6 +7,7 @@
 | Date | 2026-12-24 |
 | Code | Commit `c5d3784`. The documents were updated after it |
 | Later change | 2026-12-24: Phase 3 is built and closes some limits of section 9. This report is kept as it was; the current state is in the [Phase 3 report](./PHASE3_REPORT.md) |
+| Later change | 2026-12-25: `ci.yml` has passed on `main`. Phase 4 is built: staff change settings, the exchange rate has a maximum age, and a proven output above the limit now also stops all routes of the provider model. See the [Phase 4 report](./PHASE4_REPORT.md) |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) · [PHASE1_REPORT](./PHASE1_REPORT.md) |
 
 ## Summary

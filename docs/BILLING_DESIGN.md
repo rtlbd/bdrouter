@@ -3,28 +3,29 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning). The parts of Phases 1 to 3 are built, except the staging milestone of Phase 2; nothing is deployed |
-| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24, of the database role for staff 2026-12-25 |
+| **Phase** | 0 (architecture planning). The parts of Phases 1 to 4 are built, except the staging milestone of Phase 2; nothing is deployed |
+| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24, of the database role for staff and of Phase 4 2026-12-25 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
 
-This document is the home of every money rule in BDRouter: how prices and exchange rates are stored, how a
-request is priced, how a wallet balance is reserved before a request is sent to an AI provider, how the final
-charge is settled exactly once, how the ledger records it, how customers add money, and how the platform
-proves afterwards that its books agree with what actually happened. It is a design document. Phase 1 created the
-database tables that pricing, holds, the ledger and usage need, with their constraints
-([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), a development seed, and the inline path: estimate,
-hold, settlement and release of non-streaming chat requests. Phase 2 added streaming, deferred settlement from
-evidence, the sweeper, late capture, the outbox and reconciliation levels R1 and R2. Phase 3 changed no rule of
-pricing, holds or settlement. It added the wallet that every new organization gets (section 9.1), the auth cache
-with its early look at the balance (section 5.6), and limits on requests, tokens and concurrency (section 5.8).
-Payments, refunds, staff functions that move money, levels R3 to R6 and the `cancel` policy are not built.
-Paragraphs marked **Phase 1**, **Phase 2** or **Phase 3** say what the code does today. Where the owner has not
-decided, the code follows a **working default**: the recommendation of this document, which awaits the owner and can be
-changed. No customer money exists, no payment gateway has
-been chosen, no provider account exists, and every price, exchange rate and amount shown is marked
-ILLUSTRATIVE.
+This document is the home of every money rule in BDRouter: how prices and exchange rates are stored, how a request is
+priced, how a wallet balance is reserved before a request is sent to an AI provider, how the final charge is settled
+exactly once, how the ledger records it, how customers add money, and how the platform proves afterwards that its
+books agree with what actually happened. It is a design document. Phase 1 created the database tables that pricing,
+holds, the ledger and usage need, with their constraints ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 10.3), a
+development seed, and the inline path: estimate, hold, settlement and release of non-streaming chat requests. Phase 2
+added streaming, deferred settlement from evidence, the sweeper, late capture, the outbox and reconciliation levels R1
+and R2. Phase 3 changed no rule of pricing, holds or settlement. It added the wallet that every new organization gets
+(section 9.1), the auth cache with its early look at the balance (section 5.6), and limits on requests, tokens and
+concurrency (section 5.8). Phase 4 added the changes of prices and rates by staff with their guard rail (section 3.6),
+the maximum age of the exchange rate, the estimate for tools and images (section 5.1), drain mode, the rule for an
+output cap that does not hold (section 6.7), the provider spend alarm (section 15.4) and a database role of its own
+for the worker. Payments, refunds, staff functions that move money, levels R3 to R6 and the `cancel` policy are not
+built. Paragraphs marked **Phase 1** to **Phase 4** say what the code does today. Where the owner has not decided, the
+code follows a **working default**: the recommendation of this document, which awaits the owner and can be changed. No
+customer money exists, no payment gateway has been chosen, no provider account exists, and every price, exchange rate
+and amount shown is marked ILLUSTRATIVE.
 
 Topics that belong to other documents are summarised in two or three sentences and linked: the component
 design and the full request lifecycle are in [ARCHITECTURE.md](./ARCHITECTURE.md), table definitions are in
@@ -267,8 +268,10 @@ The price book consists of three kinds of immutable, versioned rows. Table defin
 
 Rules common to all three:
 
-- **Immutable versions.** A change never updates a row. It inserts a new version with its own
-  `effective_from` and closes the previous one by setting its `effective_to`.
+- **Immutable versions.** A change never updates a price or a rate. It inserts a new version with its own
+  `effective_from` and closes the previous one by setting its `effective_to`. Since Phase 4 the end of a version that
+  has not ended can move or be taken away, but never into the past. A planned version that is withdrawn ends at the
+  moment it would have begun, so it was never in force (migration `0019`).
 - **No overlaps.** For one key there is at most one version in force at any instant. This is enforced by the
   database, not by application code.
 
@@ -290,7 +293,8 @@ Rules common to all three:
 - **Cached by version id.** Version rows never change, so Core may cache their content by id. Which version
   is current is always decided against the database clock.
 - **Approved.** Every version row references the approved approval request that authorised it
-  (`approval_request_id`, NOT NULL on all three tables) and the staff member who created it (`created_by`).
+  (`approval_request_id`, NOT NULL on all three tables) and the staff member who created it (`created_by`). One
+  approval makes one version (unique index, migration `0019`).
   See section 3.6.
 
 ### 3.2 Provider cost versions
@@ -393,19 +397,83 @@ agrees with the wrong price. The controls are therefore placed on the change its
    nobody can log in as it and it does not count as an active staff user.
 2. **Guard rails.** A change that moves a price or the FX rate by more than the configured percentage (a
    `system_settings` value) relative to the version it replaces can never be approved under the
-   single-operator exception; it needs a second, different staff user. The residual risk that remains while
-   one operator can also change that setting is stated in section 11.2.
+   single-operator exception; it needs a second, different staff user. Who may change that setting is in
+   section 11.2.
 3. **Fail closed.** Core refuses a request with HTTP 503 and code `pricing_unavailable` when, for the model
    being called, no valid provider price version, model price version or FX rate is in force, or when the FX
    rate in force is older than `system_settings.fx_max_age`. An FX rate therefore cannot silently stay in
-   force for ever; somebody has to renew it. **Phase 1** refuses when a version is missing and raises an alert.
-   The code does not check the age yet: no value has been chosen, so `system_settings` has no key `fx_max_age` (Q20 in
-   section 18.2).
+   force for ever; somebody has to renew it. The age counts from `effective_from`. **Phase 4** checks it, with 168 hours
+   as working default (Q20 in section 18.2).
 4. **Detection.** Reconciliation level R6 flags requests and days whose charge, at the mid rate, is below
    total provider cost (charged plus absorbed). R4 compares the same total with provider invoices.
 
-Recommended, in addition: the approval screen shows the resulting margin of the new version against the
-current provider price and the current FX rate, so that a below-cost price is visible before it is approved.
+The approval shows the resulting margin of the new version against the prices and the FX rate that will apply with it,
+so that a below-cost price is visible before it is approved.
+
+**Phase 4** built all of this except point 4. Every number is a working default, awaiting the owner.
+
+**How a change is made.** Staff ask for a provider price, a list price or a rate through the Admin API with a reason.
+The version is made in the transaction of the approval. A price can be planned up to 90 full days ahead, a rate up to
+24 hours. A new version takes the place of a planned one of the same subject. The approval is refused with 409, and the
+request stays pending, when the versions changed since the request, when the planned time has passed, when a planned
+version begins within a minute, or when a rate would begin more than 24 hours after its request. Core refuses a price
+above 10,000 USD per 1,000,000 tokens or 100 USD per request, a mark-up above 100,000 bps, a spread above 5,000 bps, a
+mid rate that is not above 0 or is above 1,000,000, and every pair other than USD to BDT.
+
+**What one person may not approve alone.** The guard rail is the setting `price_guard_rail_bps`, 500 (5 %). The approval
+of one person is refused with 403 `guard_rail_exceeded`, and the request stays pending, in these cases:
+
+| Reason | Meaning |
+|---|---|
+| `first_version` | There is no version in force to compare with |
+| `pricing_mode_changed` | From `fixed` to `cost_plus`, or back |
+| `amount_added_or_removed` | An optional amount appears or goes away |
+| `zero_amount` | An amount becomes zero or was zero |
+| `change_above_guard_rail` | One value moves by more than the guard rail, up or down. Exactly 5 % is within. For `cost_plus` the factor is compared, for a rate the mid rate and the customer rate |
+| `drift_above_guard_rail` | The same, measured from the baseline: the last version that has begun and that two people approved, otherwise the first. Small steps therefore do not add up |
+| `withdraws_planned_version` | The change takes the place of a planned version |
+| `below_cost` | A list price or a rate with which a route sells below cost, or further below it than before. Not for a provider price, which only records what the provider asks |
+
+- **Below cost** is judged amount by amount, at the customer rate against the mid rate, for every route that the change
+  concerns, active or stopped. A missing cached price counts as the input price, a missing fee as 0. The mid rate falls
+  out of the comparison, so a wrong mid rate is not seen here.
+- **From when on.** The judgement starts where the change begins, or where the planned version begins that the change
+  takes away, whichever is earlier, and is repeated at each later beginning of a planned price or rate. What would be
+  sold without the change (with that plan) is compared with what is sold with it. When a plan is put off, the version in
+  force goes on in between, so that time is judged as well. An amount that is free for customers before and after counts
+  as a larger loss when it costs more.
+- **Mark and alert.** When two people approve such a change, or when it is a provider price, it takes effect. The audit
+  row then has `below_cost: true` and the alert `below_cost` is raised: for an active route with any loss, for a stopped
+  route only when this change makes the loss or makes it larger.
+- **Withdrawal of a plan.** One person with the role owner or finance can withdraw a planned version until a minute
+  before it begins (working default). The version before it goes on. The alert is `plan_withdrawn`. When what goes on
+  sells below cost, by the same rule as above, the audit row has `below_cost: true` and the alert `below_cost` comes as
+  well. Withdrawals wait for each other, so of two at the same moment the second one sees the first.
+- **A route needs a price that was approved for it.** A route starts only when the list price in the baseline was
+  requested after the route was made, and after the last provider price with which the route would sell below cost,
+  now or by a plan. Otherwise its activation is refused with the reason `price_not_confirmed`. The way back is to
+  request the list price again and have two people approve it. One operator alone therefore cannot move a model with a
+  price to another provider model.
+- **What the approver sees**: the version that is replaced, the largest move, the reasons above, what stands in the
+  way of the approval, the lowest margin over the active routes with its model, whether anything sells below cost, and
+  stopped routes: for a list price those of the model, for a provider price those of the provider model, for a rate only
+  those that lose, or lose more, because of the change. For a list price each of them says whether the approval confirms
+  the price for it.
+
+**What the guard rail does not stop.** The three kinds are measured apart. One person can move the provider price, the
+mark-up factor and the rate by 5 % each, which moves a `cost_plus` charge by up to 15.8 % (1.05³). A mid rate that is
+wrong by less than 5 % is not visible before R6 (Phase 6). That two people decided, and the guard rail, are rules of
+Core. The database requires an approved request of the right kind, and a decision by another account unless the
+request is marked `single_operator`; it does not compare the content of the request with the version.
+
+Tests in `apps/core/internal/pricebook`: `TestTheGuardRailOfOnePerson`, `TestSmallStepsDoNotAddUp`,
+`TestWhatAlwaysNeedsASecondPerson`, `TestBelowCost`, `TestAPlannedLossNeedsASecondPerson`,
+`TestAWithdrawalThatLeavesALoss`, `TestTwoWithdrawalsAtOnce`, `TestAPlanThatIsPutOff`,
+`TestAChangeThatReplacesThePlanOfAStoppedRoute`, `TestAFreeAmountThatCostsMore`, `TestTheReviewNamesTheRouteThatLoses`,
+`TestThePriceOfAStoppedRouteWhenAPlanIsPutOff`, `TestApplyRefuses` and
+`TestAModelMovesOnlyWithAPriceThatTwoPeopleApprovedAgain`; in `apps/core/migrations`:
+`TestARouteNeedsAPriceThatWasApprovedForIt` and `TestARouteThatLosesNeedsItsPriceAgain`; in
+`apps/core/internal/inference`: `TestWithoutAPriceNothingIsHeld` and `TestARateGetsTooOldWhileARequestRuns`.
 
 ---
 
@@ -546,8 +614,8 @@ Setup: a model with prompt caching and `fixed` pricing.
 The customer sends `max_tokens` 1,000, which is below the model and platform limits, so the effective output
 cap is 1,000. The input upper bound is estimated at 6,000 tokens.
 
-**Hold.** The model has prompt caching, so the input is reserved at the worse of the input and cached-write
-rates: `in_rate` = max(3.00, 3.75) = 3.75.
+**Hold.** The model has prompt caching, so the input is reserved at the highest of the input, cached-read and
+cached-write rates: `in_rate` = max(3.00, 0.30, 3.75) = 3.75.
 
 | Step | Calculation | Result |
 |---|---|---|
@@ -701,7 +769,7 @@ real input token count:
 est_input = ceil(ascii_bytes / 3)
           + non_ascii_codepoints × k_family          (k_family defaults to 2)
           + per-message overhead
-          + ceil(tool_and_schema_bytes / 2)
+          + tool_and_schema_bytes
           + Σ worst-case image tokens                 (from a per-model-family table)
 ```
 
@@ -710,7 +778,7 @@ est_input = ceil(ascii_bytes / 3)
 | `ceil(ascii_bytes / 3)` | Assumption to be measured: English-like text is expected to average more than three bytes per token on common tokenizers, so dividing by three should over-estimate. |
 | `non_ascii_codepoints × k_family` | Assumption to be measured: Bangla and other non-Latin scripts take three bytes per character in UTF-8 and may take one or more tokens per character, so a bytes-per-token ratio calibrated on English could under-reserve Bangla prompts substantially, which matters for a product aimed first at Bangladesh. Counting code points with a per-family factor addresses this directly. `k_family` is set per model family from measurements against the real provider before a model is listed (the calibration described below, which can be run alongside the real-provider test CT-17); the default of 2 is a starting value, not a measured one. |
 | Per-message overhead | Chat formats add a few tokens per message and per role. |
-| `ceil(tool_and_schema_bytes / 2)` | Tool definitions and JSON schemas are dense in punctuation and tokenise worse than prose. |
+| `tool_and_schema_bytes` | Tool definitions and JSON schemas are dense in punctuation and tokenise worse than prose. Phase 4 counts one token for each byte. |
 | Worst-case image tokens | The byte size of an image says nothing about its token count, so a per-family worst case per image is used. |
 
 The inputs of the estimate are stored in `wallet_reservations.price_snapshot` so that estimate quality can be
@@ -720,10 +788,31 @@ mixed and code prompts so that under-estimation is rare. An under-estimate does 
 (section 6.7), but it can push a wallet negative.
 
 **Phase 1** computes `ceil(ascii_bytes / 3) + 2 × non_ascii_codepoints + 8 × text_parts` for every model. A message
-whose content is a string counts as one text part. Tools and images are refused, so their terms do not exist yet.
-The three numbers are starting values that nobody has measured. Text that is mostly digits, punctuation or rare
-characters may take several times more tokens than the formula gives. The snapshot keeps the three counts, so that
-the values can be calibrated from real requests (Q21 in section 18.2).
+whose content is a string counts as one text part. The three numbers are starting values that nobody has measured.
+Text that is mostly digits, punctuation or rare characters may take several times more tokens than the formula gives.
+The snapshot keeps the three counts, so that the values can be calibrated from real requests (Q21 in section 18.2).
+
+**Phase 4** accepts tools, JSON output and images for models that have the capability, and adds four terms:
+
+```
++ dense_bytes                      one token for each UTF-8 byte
++ 16 × tools                       definitions of tools and tool calls
++ 512 × instructions               1 when the request has tools or a response format, otherwise 0
++ images × tokens_per_image        from the catalog entry of the provider model
+```
+
+- **Dense bytes** are the names, descriptions and parameters of tools, the name, description and schema of a response
+  format, tool calls with their arguments and ids, a named tool choice, and the content of messages with the role
+  `tool`.
+- **Numbers** in `parameters` are written in the form that the gateway gives them (CT-29) before they are counted and
+  sent, so the count covers what arrives. A number that has no exact value there is refused with 400.
+- **Images.** `tokens_per_image` is `image_input_tokens` of the provider model. Staff enter it with a reason that names
+  the source. Without it the model does not take images.
+- JSON that a customer writes into ordinary text still counts as prose. This is the shortfall of the paragraph above.
+
+All these numbers are working defaults that nobody has measured. The tests show that the hold covers the constructed
+cases (`TestTheHoldCoversDenseInput`, `TestTheHoldCoversImages` and `TestTheHoldCoversTheNumbersThatTheGatewayWrites` in
+`apps/core/internal/inference`). They cannot show that a real tokenizer stays below the estimate.
 
 For embeddings the same estimate is applied to the input strings; inputs given as token arrays are rejected,
 and the number of items and bytes per request is limited.
@@ -756,7 +845,7 @@ One Bifrost behaviour could silently defeat the cap, so it is closed off explici
 
 | Fact | What Bifrost does | Label | Design response |
 |---|---|---|---|
-| BF-63 | The compat plugin, which is on by default when its flags are omitted, may convert chat requests to another API shape, drop parameters that the vendor's model-parameters sheet marks unsupported (including `max_completion_tokens`) and rewrite parameter values. Drops and conversions are reported in the response metadata. | Verified (tag); behaviour not executed | The deployment profile sets every compat flag to false. In addition, if the gateway ever reports a dropped token-limit parameter or a converted request type, Core treats the attempt as a gateway fault: the hold is released, the customer is not charged, an alert fires and the route is disabled. CT-20 tests that the cap reaches the upstream unchanged. |
+| BF-63 | The compat plugin, which is on by default when its flags are omitted, may convert chat requests to another API shape, drop parameters that the vendor's model-parameters sheet marks unsupported (including `max_completion_tokens`) and rewrite parameter values. Drops and conversions are reported in the response metadata. | Verified (tag); behaviour not executed | The deployment profile sets every compat flag to false. In addition, if the gateway ever reports a dropped token-limit parameter or a converted request type, Core treats the attempt as a gateway fault: the hold is released, the customer is not charged, an alert fires and the cap counts as not verified, so all routes of the provider model stop (section 6.7). CT-20 tests that the cap reaches the upstream unchanged. |
 
 Observed on the pinned image (CT-20): with every flag off the plugin changes nothing. BF-63 is incomplete in two
 points. The minimum of 16 is applied outside the plugin; and for a reasoning model that Bifrost knows by name
@@ -773,7 +862,7 @@ receives exactly the effective cap, which is never below 16. It awaits the owner
 ### 5.3 Hold formula
 
 ```
-in_rate   = max(input, cached_write)   when the model has prompt caching, otherwise input
+in_rate   = max(input, cached_read, cached_write)   of the prices that the version has
 out_rate  = output
 
 hold_micros = ceil( ( (est_input × in_rate + cap × out_rate) / 1,000,000 + per_request )
@@ -785,10 +874,13 @@ hold_micros = ceil( ( (est_input × in_rate + cap × out_rate) / 1,000,000 + per
 - The rates are **list** rates from the pinned model price version (for `cost_plus`, the pinned provider rates
   multiplied by `1 + markup_bps / 10000`, as in example C of section 4.4).
 - The rates are worst-case: a customer can mark a whole prompt as cacheable, and cache writes can cost more
-  than plain input, so the input is reserved at the higher of the two.
+  than plain input, so the input is reserved at the highest rate that an input token can have. Phase 4 added the
+  cached-read rate, because nothing keeps staff from pricing it above the input
+  (`TestTheChargeIsNeverAboveTheHold` in `apps/core/internal/pricing`).
 - `reservation_safety_bps` is a system setting; it adds a margin on top of the upper-bound estimate. **Phase 2** reads
   it, `platform_output_cap` and `max_request_duration` from `system_settings` (working values 500, 32,768 and 300 s).
-  Core remembers them for at most 30 s and refuses with 503 when it cannot read them.
+  Core remembers them for at most 30 s and refuses with 503 when it cannot read them. Since Phase 4 the role owner can
+  change them in the Admin API.
 - Embeddings have no output: the hold is the input term (plus a per-request fee, if any).
 - The estimate inputs, the cap, the price version ids and the FX rate id are stored in
   `wallet_reservations.price_snapshot`; `original_amount_micros` and `amount_micros` both start at
@@ -1263,7 +1355,7 @@ working defaults of Phase 2 limit that. Both belong to OD-03 and await the owner
   cannot report it. The request is parked with the rule `manual_review`; an alert (`output_above_cap` inline,
   `usage_above_cap` from evidence) and a `critical` item with the reported counts ask for a person. The customer has the
   answer and sees the reported usage. The hold ends by its expiry, and the platform bears the cost unless staff
-  post an `adjustment`. No staff function for that exists yet.
+  post an `adjustment`. No staff function for that exists yet. **Phase 4** also stops serving the model: see below.
 - **Impossible counts (Q22)** are those that no request can have: a negative one, or one above 2,147,483,647. They
   count as unknown usage: evidence first, then an estimate, flagged and at most the hold; alert `usage_invalid`. In an
   answer without streaming the check sees them. In a stream the pinned gateway replaces a negative count by zero
@@ -1273,6 +1365,15 @@ working defaults of Phase 2 limit that. Both belong to OD-03 and await the owner
 A wrong **input** count below that limit is still captured in full. 2,147,483,647 input tokens at the ILLUSTRATIVE
 price and rate of section 4.3 come to about 0.67 million BDT. The alert is `overage`; the correction is an approved
 `adjustment`.
+
+**A cap that does not hold (Phase 4).** An output above the cap, or a report of the gateway that it dropped the cap,
+shows that a hold is no upper bound for this provider model. Whoever finds it (the inference path, the settlement
+worker, a probe or the drift check) then does the same: the mark `cap_verified` is withdrawn, all routes of the
+provider model stop, their checks count no longer, and the audit log gets the row `provider_model.cap_withdrawn`. The
+alert is `route_stopped`, or `route_not_disabled` when this could not be stored. Requests for the models concerned get
+503 `model_unavailable`. A person must verify the cap again with a reason, probe the route and activate it. Only
+counts of the provider do this, never an estimate. Tests: `TestOutputAboveTheCap`, `TestManyAnswersAboveTheCap` and
+`TestWhatIsNoProofAgainstTheCap` in `apps/core/internal/inference`, `TestWithdrawCap` in `apps/core/internal/catalog`.
 
 ### 6.8 How every dispatched request ends
 
@@ -1288,13 +1389,13 @@ the money view.
 | Gateway unreachable, or gateway fault before any upstream work | Release | Inline |
 | Provider error with no usage | Release | Inline |
 | Gateway policy refusal (a Bifrost guard tripped or is misconfigured) | Release; alert | Inline |
-| Gateway reports a dropped cap parameter or a converted request type | Release; alert; route disabled | Inline |
+| Gateway reports a dropped cap parameter or a converted request type | Release; alert; all routes of the provider model stop | Inline |
 | Stream ended by Bifrost's idle timeout (error event with inline billed usage; no status, CT-09) | Capture that usage (flagged if the gateway marks it estimated) | Inline |
 | Stream ended by Bifrost's request timeout, or silent before its first chunk (504 or 500 without usage, CT-09) | Release; nothing was delivered; provider cost, if any, absorbed and visible only in R4 | Inline |
 | Bifrost-side timeout on a non-streaming request (no usage recorded) | Release; provider cost, if any, absorbed and visible only in R4 | Inline |
 | Success with zero or absent usage | Park in `settling`; evidence, then Core estimate (flagged); model alerted for delisting | Deferred |
 | Success with an impossible count (negative, or above 2,147,483,647) | As zero or absent usage; alert `usage_invalid` (working default, Q22) | Deferred |
-| Success with an output above the cap | Not captured: park for a person with a `critical` item and an alert; the hold ends by its expiry (working default, section 6.7; Q19) | Sweeper |
+| Success with an output above the cap | Not captured: park for a person with a `critical` item and an alert; all routes of the provider model stop; the hold ends by its expiry (working default, section 6.7; Q19) | Sweeper |
 | The gateway's answer was lost or unreadable after dispatch | Park in `settling` with cause `gateway_connection_lost`; the customer gets 502, or an error event in a stream that has begun. Settled like a Core backstop timeout | Deferred |
 | Customer disconnect, drain | Core keeps reading; capture exact usage; outcome `client_cancelled` | Inline |
 | Customer disconnect, cancel (opted-in models only) | Shrink the hold, park in `settling`; capture from evidence or estimate, never above the shrunken hold | Deferred |
@@ -1390,11 +1491,13 @@ usage that the provider reports arrives, and missing usage can be recognised.
 | A count that is negative or above 2,147,483,647 | `usage_invalid` |
 | Output above the cap: rule `manual_review` (section 6.7) | `output_above_cap` |
 
-In the first three cases the customer gets the answer without a `usage` object. Core does not check
-`usage_reliability` when it chooses a route yet; only `cap_verified` is checked.
+In the first three cases the customer gets the answer without a `usage` object. Since Phase 4 a route starts and
+serves only when `cap_verified` is set and `usage_reliability` is `verified`. Staff set both with a reason. No real
+provider has been measured (CT-17 is open), so today they rest on the mock.
 
 A `core_estimate` is the input estimate of the reservation plus an upper bound of the output, computed from the text
-that Core received with the formula of section 5.1, at most the output cap. `estimation_detail` records the method
+that Core received with the formula of section 5.1, at most the output cap. The tool calls that Core received count as
+dense bytes. `estimation_detail` records the method
 (`gateway_tokenizer` or `core_upper_bound`), the estimated fields and the charge before it was limited to the hold.
 
 ### 7.2 What Bifrost does when a caller disconnects
@@ -1734,16 +1837,17 @@ from a gateway dispute, are authorised.
 
 ### 9.4 Immutability and corrections
 
-- The database roles of the running processes (`bdrouter_app` for `edge`, `api` and `worker`, `bdrouter_staff` for `admin`
-  and the operator commands) have no `UPDATE` or `DELETE` privilege on `ledger_transactions`
-  and `ledger_entries`, and a trigger blocks such statements as a second barrier. The trigger also blocks
-  `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`). Migration `0006`
-  protects `ledger_accounts` in the same way.
+- The database roles of the running processes (`bdrouter_app` for `edge` and `api`, `bdrouter_worker` for `worker`,
+  `bdrouter_staff` for `admin` and the operator commands) have no `UPDATE` or `DELETE` privilege on
+  `ledger_transactions` and `ledger_entries`, and a trigger blocks such statements as a second barrier. The trigger
+  also blocks `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`). Migration
+  `0006` protects `ledger_accounts` in the same way.
 - Since migration `0017` a process of customers can only take money out of a wallet through the ledger: the database lets
   `bdrouter_app` post the type `usage_capture` alone, refuses it a credit of a `customer_wallet` account, and takes from
   it neither an approval nor the name of a staff user. `bdrouter_staff` cannot post at all yet. The development seed posts
   its goodwill credit as the owner role. The phase that builds another posting (top-ups in Phase 5, adjustments and refunds
-  in Phase 6) has to grant it to the role that makes it. The test is `TestTheRoleOfCustomersCreditsNoWallet` in
+  in Phase 6) has to grant it to the role that makes it. The same limits hold for `bdrouter_worker`, which exists since
+  Phase 4 (migration `0018`). The test for both roles is `TestOnlyStaffCreditAWallet` in
   `apps/core/migrations`.
 - `ledger_transactions.idempotency_key` is unique, so replaying an operation cannot post twice.
 - A mistake is never edited away. It is corrected by a new `reversal` or `adjustment` transaction that
@@ -1768,12 +1872,13 @@ that touches the account.
   The incremental check is then cheap: from the last checkpoint on, the entries must add up to the wallet's balance,
   and their balance-after values must form one unbroken chain. The check does not depend on the order of the ids,
   because the ids of two processes need not follow the order of the postings.
-- **Known gap.** I2 is a rule of Core and not of the database: `bdrouter_app` may update `wallets.balance_micros` without a
-  ledger entry. R1 finds such a change by a defect. It does not reliably find one by an attacker who has taken over `edge`
-  or `api`, because the worker shares the role with them, so the attacker can also write a false checkpoint, a false
-  successful run, or an open item of low severity that takes the place of the real finding. A database role of its own for
-  the worker is planned as the first step of Phase 4 and is not built ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section
-  2.3).
+- **Known gap.** I2 is a rule of Core and not of the database: `bdrouter_app` may update `wallets.balance_micros`
+  without a ledger entry. The change can be made today, and R1 finds it afterwards (`TestTheEdgeCannotHideABalance` in
+  `apps/core/internal/reconciliation`). Since Phase 4 the worker has the role
+  `bdrouter_worker` ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.3). `bdrouter_app` can no longer write a
+  checkpoint or a run, and the one item that it may open (`usage_above_cap`) never takes the place of a finding of the
+  worker (`TestTheRoleOfCustomersCannotHideWhatTheJobsFind` and `TestAFindingOfTheEdgeStopsNoFindingOfTheWorker` in
+  `apps/core/migrations`). An attacker who has taken over the worker itself can still hide such a change.
 - `ledger_balance_checkpoints` stores periodic per-account balances so that the full daily verification does
   not have to sum the whole history every time. **Phase 2** sets a checkpoint only at an entry older than 10 minutes
   whose balance-after equals the sum up to it. The full run does not rely on checkpoints: it sums the whole history and
@@ -1963,11 +2068,11 @@ rule.
 
 | Aspect | Design |
 |---|---|
-| Kinds | `manual_topup`, `wallet_adjustment`, `goodwill_credit`, `refund`, `price_change`, `fx_change`, `org_limit_change`. `manual_topup` is the kind of a staff-entered top-up without a customer claim. `wallet_adjustment` also carries staff-initiated `writeoff`, `reversal` and `chargeback` postings, with the ledger type named in the payload; the kind list is unchanged. |
+| Kinds | `manual_topup`, `wallet_adjustment`, `goodwill_credit`, `refund`, `price_change`, `fx_change`, `org_limit_change`, `setting_change` (Phase 4). `manual_topup` is the kind of a staff-entered top-up without a customer claim. `wallet_adjustment` also carries staff-initiated `writeoff`, `reversal` and `chargeback` postings, with the ledger type named in the payload. |
 | Content | The exact change as a payload, the amount and its currency where there is one (`amount_micros`, `currency`), and a mandatory reason |
 | States | `pending` → `approved`, `rejected`, `cancelled` or `expired` |
-| Two-person rule | The deciding staff member must differ from the requesting one. This is a database constraint, not only application logic. |
-| Who may request and approve | Fixed role matrix: for staff-entered top-ups, adjustments and refunds, owner and finance may request and approve, support may only request; for prices and FX, owner and finance may do both, catalog may only request. The full staff permission matrix is part of the staff model ([SECURITY.md](./SECURITY.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)). |
+| Two-person rule | The deciding staff member must differ from the requesting one, unless the request is marked `single_operator`. This is a database constraint. When the mark is allowed is a rule of Core, so a process that uses the staff role of the database wrongly could set it. |
+| Who may request and approve | Fixed role matrix: for staff-entered top-ups, adjustments and refunds, owner and finance may request and approve, support may only request; for prices and FX, owner and finance may do both, catalog may only request; for a setting, owner requests, owner and finance may approve. The full staff permission matrix is part of the staff model ([SECURITY.md](./SECURITY.md), [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)). |
 | Link to the ledger | Every ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal` or `chargeback`, and every staff-entered `topup`, references an approved request (**invariant I9**), checked by R1. Customer-claim top-ups are covered by I6. |
 | Audit | Every request and decision is written to the hash-chained audit log |
 
@@ -1985,22 +2090,25 @@ period only, an approval may be decided by its requester, under these conditions
 - it never applies to a price or FX change beyond the guard-rail percentage (section 3.6), which always needs
   a second, different staff user.
 
-Residual risk: the guard-rail percentage and `single_operator_daily_cap_micros` are themselves system
-settings, so in single-operator mode the one operator could change them and then approve their own request.
-In v1 every change of these two settings is audited, shown in the daily review list and raises an alert. A
-stronger control (putting such changes under approval themselves) is an open design question tied to OD-17
-(Q17 in section 18.2; [SECURITY.md](./SECURITY.md) section 5.5).
+The guard-rail percentage and `single_operator_daily_cap_micros` are themselves system settings, so the one operator
+could widen them and then approve their own request. **Phase 4** closes this in Core: to raise either of them is an
+approval request of the kind `setting_change`, which two people decide, always. To lower them takes effect at once.
+Every change is audited, appears in the daily review and raises the alert `money_guard_changed`. Residual risk: this is
+a rule of Core and not of the database, whose role for staff may update the value. To raise `fx_max_age` or the level of
+the spend alarm takes one person. All of this is a working default, awaiting the owner (OD-17; Q17 in section 18.2;
+[SECURITY.md](./SECURITY.md) section 5.5). Tests in `apps/core/internal/control`: `TestARaiseNeedsTwoPeople` and
+`TestADirectChangeThatBecameARaise`.
 
 Reviews of customer-filed top-up claims appear in the same daily review list.
 
-**Phase 3** built requests, decisions, cancellation and expiry, but offers only the kind `org_limit_change`, which has no
-amount. No staff function moves money yet. The daily cap is `0`, so no request with an amount can be approved alone, and
-only a migration or the owner role of the database can change it. Two more rules are working defaults of 7 days: an
-account that was made or changed in the Admin API takes no part in an approval between two people, and nobody approves
-alone after another staff user was disabled there ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 4.2). Undecided
-requests expire after 168 hours, also a working default. The database accepts one posting of each type for one
-approval. That the posting matches the payload is not checked by any code yet, and must be before the first staff
-posting.
+**Phase 3** built requests, decisions, cancellation and expiry with the kind `org_limit_change`. **Phase 4** added
+`price_change`, `fx_change` and `setting_change`. None of the four has an amount of money, and no staff function moves
+money yet. The daily cap is `0`, so no request with an amount can be approved alone; two people can raise it in the
+Admin API. Two more rules are working defaults of 7 days: an account that was made or changed in the Admin API takes
+no part in an approval between two people, and nobody approves alone after another staff user was disabled there
+([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 4.2). Undecided requests expire after 168 hours, also a working
+default. The database accepts one posting of each type for one approval. That the posting matches the payload is not
+checked by any code yet, and must be before the first staff posting.
 
 Single-operator mode is a temporary exception, not a second operating model. When a second staff member is
 added, the two-person rule applies automatically. Staffing for maker-checker is owner decision OD-17.
@@ -2155,9 +2263,9 @@ never rests on them alone, and never on Valkey.
 | Receive a payment webhook (later) | `(provider, dedupe_key)` | Unique constraint on `payment_events` | The duplicate event is discarded before processing. |
 | Refund | Refund row; the intent's amount columns | Unique ledger key per refund; `refunded_micros + charged_back_micros <= credit_micros`; conditional wallet update | No second debit; no refund beyond what was paid. |
 | Decide an approval request | Approval id | Conditional status change from `pending`; the resulting ledger key is derived from the approval id | A second decision is refused; the posting cannot repeat. |
-| Create a price or FX version | Approval id | The version row references its approval; the exclusion constraint forbids overlapping ranges | A repeat cannot create a second overlapping version. |
+| Create a price or FX version | Approval id | Unique index on the approval of a version; the exclusion constraint forbids overlapping ranges | A repeat cannot create a second version. |
 | Other management and admin `POST` requests | `Idempotency-Key` header | `idempotency_keys`, primary key `(scope, key)` | See below. |
-| Open a reconciliation item | Code, subject type and subject id | Partial unique index over open items | One open item for each finding; an automatic repeat adds nothing. |
+| Open a reconciliation item | Code, subject type, subject id and the database role that opened it | Partial unique index over open items | One open item for each finding; an automatic repeat adds nothing. |
 | Outbox delivery | Event id | Delivery is at least once; consumers are idempotent by construction | Roll-ups are **recomputed** from the source rows for the affected bucket, never incremented; low-balance notices are de-duplicated by `low_balance_last_sent_at`. |
 | Inference `Idempotency-Key` | — | **Not in v1** | v1 does not de-duplicate client retries of inference calls; documented to customers. |
 
@@ -2271,9 +2379,9 @@ exit criterion of the money-core phase in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT
 | T15 | Clock skew | An application host clock that is wrong by minutes changes no expiry and no price selection. |
 | T16 | Hot-wallet load | Latency and throughput of reserve and settle for one wallet at the target concurrency. |
 
-**Status after Phase 3.** Paths are below `apps/core/internal`, except `tests/e2e`. The end-to-end tests use the pinned
+**Status after Phase 4.** Paths are below `apps/core/internal`, except `tests/e2e`. The end-to-end tests use the pinned
 gateway and a mock provider; no real provider has been called. The results of the last runs are in the
-[Phase 3 report](./PHASE3_REPORT.md).
+[Phase 4 report](./PHASE4_REPORT.md).
 
 | # | State | Where, and what is not covered |
 |---|---|---|
@@ -2286,8 +2394,8 @@ gateway and a mock provider; no real provider has been called. The results of th
 | T10 | Covered | `settlement`: `TestCrashAtEveryStatement`, `TestCrashDuringReservation`. `tests/e2e`: `TestFaults` kills the processes at chosen steps |
 | T11 | Covered | `settlement`: `TestDatabaseOutageAtSettlement`. `inference`: `TestDatabaseFailureAtSettlement`. `tests/e2e`: `TestFaults` |
 | T12 | In part | `inference`: `TestRequestsWithoutValkey`. `tests/e2e`: `TestWithoutValkey` stops Valkey, refuses a frozen wallet at the next request, sends 40 requests at once that the wallet cannot all cover, and then checks the balance, the holds and reconciliation. No test stops or empties Valkey while many requests are running |
-| T13 | Covered | `settlement`: `TestPriceChangeDuringTheRequest` |
-| T14 | In part | `pricing`: `TestCharge`, `TestChargeIsTheExactAmountRoundedUp`, `TestQuote`. No test of its own shows that the charge never falls when a count rises |
+| T13 | Covered | `settlement`: `TestPriceChangeDuringTheRequest`. `tests/e2e`: `TestPricesChangeDuringAStream`. `inference`: `TestARateGetsTooOldWhileARequestRuns` |
+| T14 | In part | `pricing`: `TestCharge`, `TestChargeIsTheExactAmountRoundedUp`, `TestQuote`, `TestTheChargeIsNeverAboveTheHold`. No test of its own shows that the charge never falls when a count rises |
 | T15 | Covered | `billing`: `TestNoHostTimeReachesTheDatabase`. `settlement`: `TestHostClockIsYearsOff`. Ids still carry the time of the host (section 8, known limit 5) |
 | T16 | Measured, no pass mark | `billing`: `TestMeasureHotWallet`, run by `make measure-wallet`. It needs a target (OD-15). The numbers are in the [Phase 2 report](./PHASE2_REPORT.md#5-one-busy-wallet-t16) |
 
@@ -2343,8 +2451,8 @@ daily review, until R5 automates it.
   `ignored`).
 - **Corrections are made only through new ledger transactions**, never by editing rows: an approved
   `adjustment` or `reversal`, linked from the item (`resolution_ledger_transaction_id`).
-- Staff with the owner or finance role work the items; other roles can read them. The functions for that come with
-  the Admin API. Today Core can only add and read items.
+- Staff with the owner or finance role work the items; other roles can read them. The functions for that come in
+  Phase 6. Today Core can only add and read items.
 
 **Phase 2** runs R1 and R2 in the worker process. Every 5 minutes (configuration, a working value; first after one
 interval) an incremental run looks at the ids since the last successful run, reaching back 10 minutes further. The
@@ -2375,8 +2483,9 @@ All of them are `critical`. Settlement opens items of its own, in the transactio
 | `released_after_platform_fault` | `warning` | The worker released a dispatched request without a charge |
 | `usage_above_cap` | `critical` | The reported output is above the cap (section 6.7) |
 
-- **One open item for each code and subject.** A repeated run adds nothing. A finding whose item was resolved, but whose
-  cause remains, opens a new item in the next run that looks at it.
+- **One open item for each code and subject**, and since Phase 4 for each database role that opens it. A repeated run
+  adds nothing. A finding whose item was resolved, but whose cause remains, opens a new item in the next run that
+  looks at it.
 - One check reports at most 1,000 findings in a run; the summary of the run names the checks that reached the limit.
 - **Outbox.** Its consumer checks each closed request for `request_without_usage`, `unexpected_usage`,
   `hold_request_mismatch` and `usage_without_capture`. An event that fails comes back after 1 minute, then later each
@@ -2390,12 +2499,16 @@ needs an operating environment.
 
 | Metric | Values of `event` |
 |---|---|
-| `bdrouter_settlement_alerts_total` | `settlement_failed`, `evidence_unavailable`, `hold_expired`, `late_capture`, `uncharged_after_fault`, `usage_above_cap`, `overage` |
+| `bdrouter_settlement_alerts_total` | `settlement_failed`, `evidence_unavailable`, `hold_expired`, `late_capture`, `uncharged_after_fault`, `usage_above_cap`, `overage`; since Phase 4 `route_stopped`, `route_not_disabled` |
 | `bdrouter_reconciliation_alerts_total` | `item_opened` (once for each new item of a run or of the outbox check), `run_failed`, `outbox_stuck` (an event older than 15 minutes), `evidence_incomplete` |
-| `bdrouter_inference_alerts_total` | The alerts of the serving process, among them `overage`, `usage_unknown`, `usage_invalid`, `usage_anomaly`, `output_above_cap`, `outcome_unknown`, `lease_lost` and `settlement_failed` |
+| `bdrouter_inference_alerts_total` | The alerts of the serving process, among them `overage`, `usage_unknown`, `usage_invalid`, `usage_anomaly`, `output_above_cap`, `outcome_unknown`, `lease_lost`, `settlement_failed` and `pricing_unavailable` (since Phase 4 the log line says whether a version is missing or the rate is too old); since Phase 4 also `route_stopped`, `route_not_disabled` |
+| `bdrouter_pricing_alerts_total` (Phase 4) | `below_cost`, `plan_withdrawn` (section 3.6) |
+| `bdrouter_settings_alerts_total` (Phase 4) | `money_guard_changed`, `drain_on`, `drain_off` |
+| `bdrouter_gateway_alerts_total` (Phase 4) | The alerts of the worker about the gateway. Those about money: `provider_spend_rate`, `platform_call_unpriced`, `spend_evidence_unavailable` (section 15.4), `route_stopped`, `route_not_disabled` |
 
 Gauges show the backlog: `bdrouter_settlement_queue_depth` and `bdrouter_settlement_oldest_seconds` for each queue,
-`bdrouter_reconciliation_open_items` for each severity, `bdrouter_outbox_pending` and `bdrouter_outbox_oldest_seconds`.
+`bdrouter_reconciliation_open_items` for each severity, `bdrouter_outbox_pending` and
+`bdrouter_outbox_oldest_seconds`. `bdrouter_provider_spend_usd` shows the parts of the spend alarm for each provider.
 
 ### 14.4 What reconciliation can and cannot show
 
@@ -2448,7 +2561,7 @@ estimates from evidence, to have been incurred for a request that was not charge
 | Failed attempts retried inside Bifrost | The customer pays for the serving attempt only | Not known per request at settlement time; visible in R3 evidence and in R4 |
 | Hold expired with no evidence | Nobody knows what the provider billed | Reconciliation item; R4 |
 | Estimated charge below the provider's real bill (cancel policy) | Estimate blind spots | R4 |
-| Probes, canaries and drift checks | Platform-initiated calls through the gateway with no customer, and therefore no request row and no usage record. Where such a call reaches a real provider, its cost is a platform expense. | Each call carries the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (BF-55, Verified (main; identifier present at tag); its presence in the log row was observed by CT-22). The canary of Phase 1 never reaches a provider and costs nothing (Q15). R3b excludes these rows; their evidence is summed per provider as platform expense, included in the spend-rate alarm (section 15.4) and expected in R4 |
+| Probes, canaries and drift checks | Platform-initiated calls through the gateway with no customer, and therefore no request row and no usage record. Where such a call reaches a real provider, its cost is a platform expense. | Each call carries the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (BF-55, Verified (main; identifier present at tag); its presence in the log row was observed by CT-22). The canary never reaches a provider and costs nothing (Q15). Probes and drift checks exist since Phase 4: a short request with an output cap of 16, at most 60 probes an hour, and a check of every active route every 15 minutes (working defaults). R3b excludes these rows; their evidence is summed per provider as platform expense, included in the spend-rate alarm (section 15.4) and expected in R4 |
 
 The two cost columns of a usage record are disjoint. `provider_cost_usd` is the provider cost of the usage
 that was charged to the customer; `absorbed_cost_usd` is provider cost known or evidenced for the request and
@@ -2494,6 +2607,29 @@ Probes, canaries and drift checks have no request row and no usage record (secti
 not see them. Probe, canary and drift-check volume is therefore rate-limited by Core and included in the
 alarm from evidence: Core finds their evidence rows by the `x-bf-lh-purpose` value and prices their tokens
 with its own provider price versions, as it does for any request.
+
+**Phase 4** built the alarm in the worker. Every minute it adds up, for each provider, the cost of the last hour from
+three parts:
+
+| Part | What it is |
+|---|---|
+| `recorded` | `provider_cost_usd` and `absorbed_cost_usd` of the usage records of the hour |
+| `unsettled` | The worst case of the dispatched requests of the hour whose cost is not recorded, or is recorded only by Core's own estimate that nobody was charged: requests in settlement, requests whose process has died, and requests that ended with a timeout or that the worker released without usage. What was absorbed is subtracted, because it is in `recorded`. The input is priced at the dearest of input, cached read and cached write, the output at the cap. When the provider reported more output than the cap, the usage that it reported is priced instead |
+| `platform` | Probes and drift checks, from the evidence of the gateway, at the provider price of their time |
+
+- **Level**: `provider_spend_alarm_usd_micros`, 20 USD for one provider in one hour (working default, awaiting the
+  owner). Above it the alert `provider_spend_rate` comes at once and then every hour. **The alarm only alerts. It
+  stops nothing**, and nothing sends the alert to a person yet (section 14.3).
+- **How to read it.** A large `unsettled` part after timeouts or a crash of the gateway means that the cost is not
+  known, not that it was billed. It leaves the sum one hour after the requests.
+- **What it does not see.** Requests that still run under a live lease, attempts repeated inside the gateway, and
+  calls that did not come through Core and so carry no purpose. Without the evidence of the gateway the first two
+  parts are still judged, with the alert `spend_evidence_unavailable`. A platform call of a provider model without a
+  price counts nothing and raises `platform_call_unpriced`.
+- **Tests** in `apps/core/internal/gatewaywatch`: `TestTheSpendAlarm`,
+  `TestChargedAndAbsorbedCostTogetherAreAboveTheLevel`, `TestCostThatWaitsForSettlement`,
+  `TestReleasedRequestsStayInTheAlarm`, `TestTheWorstCaseOfTheAlarm` and `TestTheSpendAlarmWithoutTheGateway`. Budgets
+  of the gateway are not configured.
 
 ### 15.5 Provider invoices (R4)
 
@@ -2554,15 +2690,15 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 | F2 | **Double settlement**: a request charged twice, or released and then charged with a double decrement of the reserved amount | Reservation compare-and-set as the single gate; `usage_records` primary key; ledger key `usage:<request_id>` | R1 (I7); property test T2 | Low. Three independent barriers. |
 | F3 | **Lost settlement**: a dispatched request is never closed (crash, database outage) | Lease, deferred worker, sweeper; outbox inside the transaction | R2 (I4, I5) | Low. A hold may stay in place until expiry, which temporarily reduces the customer's available balance. The worker and the sweeper are built (Phase 2); without a running worker process such a hold stays for good. |
 | F4 | **Unbilled dispatch**: the provider billed, Core charged nothing (expiry without evidence, release on a fault) | Evidence lookup before release or expiry; late capture; drain policy | R3 and R3b items; R4 | Medium until R4 exists. Bounded by the output cap, and by the rate and concurrency limits of Phase 3 (working defaults). Under the working defaults usage that is lost after a platform fault is absorbed (section 8, known limits). |
-| F5 | **Estimator shortfall**: real input tokens exceed the estimate, the charge exceeds the hold, the balance goes negative | Upper-bound estimate; worst-case rates; safety margin; block while available ≤ 0 | `overage_micros` metric and alert | Medium for Bangla and mixed-script prompts, and for prompts of digits, punctuation or rare characters, until the estimator is calibrated per model family (Q21). Loss per request is bounded by the context window. |
+| F5 | **Estimator shortfall**: real input tokens exceed the estimate, the charge exceeds the hold, the balance goes negative | Upper-bound estimate, with tool and schema text at one token per byte; worst-case rates; safety margin; block while available ≤ 0 | `overage_micros` metric and alert | Medium for Bangla and mixed-script prompts, for prompts of digits, punctuation, JSON or rare characters, and for images (one number per provider model, entered by staff), until the estimator is calibrated per model family (Q21). Loss per request is bounded by the context window. |
 | F6 | **Missing or zero usage**: a successful response without usage is treated as free | `usage_reliability` gate before listing; "usage unknown" predicate; deferred settlement; flagged estimate | R3; delisting alert | Low to medium. CT-05 passed with the mock; what remains depends on per-provider verification (CT-17). |
-| F7 | **Output cap not honoured**: the provider generates beyond the cap and the hold is exceeded | `cap_verified` before listing; all compat flags off; gateway fault if a cap parameter is reported dropped; never a cap below 16, which the gateway would raise without a report (CT-20, provisional, Q18) | R6; overage metric; alert `output_above_cap` | Low for verified models. Converters for providers outside the OpenAI wire format are unverified until CT-17 runs for each. |
+| F7 | **Output cap not honoured**: the provider generates beyond the cap and the hold is exceeded | `cap_verified` before listing; all compat flags off; gateway fault if a cap parameter is reported dropped; never a cap below 16, which the gateway would raise without a report (CT-20, provisional, Q18) | R6; overage metric; alert `output_above_cap`. The first proof stops all routes of the provider model (Phase 4, section 6.7) | Low for verified models. Converters for providers outside the OpenAI wire format are unverified until CT-17 runs for each. |
 | F8 | **Disconnect abuse**: a customer disconnects to avoid the charge while the provider still bills | Drain by default; non-streaming and pre-first-chunk always drained; cancel only per verified model, with estimates capped and flagged | Absorbed-cost trend; ratio of cancelled requests per organization (recommended metric) | Low under drain. Under cancel: the difference between estimate and provider bill. |
 | F9 | **Forged or replayed payment callback** (later) | Status only from server-side `Query`; events stored and de-duplicated; browser return never credits | R5 | Low once implemented. Depends on the capabilities of the gateway chosen, which are not yet evaluated. |
 | F10 | **Manual top-up fraud**: a false claim, or one bank or MFS transaction claimed twice or by another organization | Unique transaction reference; staff verification against the statement; rate-limited claims | Daily review; I6; matching `gateway_clearing` (`manual`) to the bank statement | Medium. Rests on the diligence of the reviewer; a statement can be misread. |
-| F11 | **Insider adjustment**: staff create balance for themselves or others | Maker-checker with a database constraint; fixed roles; mandatory reasons; hash-chained audit log | R1 (I9); daily review of credit-creating postings | Medium in single-operator mode (cap and daily review only, and the one operator can change the cap and the guard-rail percentage; section 11.2); low with two or more staff. |
-| F12 | **Wrong price or FX rate** (slipped decimal, wrong column) | Approval; guard rails on the size of a change; fail closed when no valid version exists | R6 | Medium. A plausible but wrong value within the guard rail is found only by R6 or R4, after the fact. |
-| F13 | **Stale FX rate** | `fx_max_age`: requests are refused when the rate is too old | Alert before the limit is reached (recommended) | Low. The failure mode is an outage of inference, not a loss; someone must renew the rate. |
+| F11 | **Insider adjustment**: staff create balance for themselves or others | Maker-checker with a database constraint; fixed roles; mandatory reasons; hash-chained audit log | R1 (I9); daily review of credit-creating postings | Medium in single-operator mode (cap and daily review only; to raise the cap or the guard-rail percentage takes two people since Phase 4, by a rule of Core; section 11.2); low with two or more staff. |
+| F12 | **Wrong price or FX rate** (slipped decimal, wrong column) | Approval; guard rail on the size of a change and on a sale below cost (Phase 4, section 3.6); fail closed when no valid version exists | Alert `below_cost`; R6 (Phase 6) | Medium. A plausible but wrong value within the guard rail is found only by R6 or R4, after the fact, and neither is built. One person can move a `cost_plus` charge by up to 15.8 % within it. |
+| F13 | **Stale FX rate** | `fx_max_age`, 168 hours (Phase 4, working default): requests are refused when the rate is too old | Alert `pricing_unavailable` when it has happened. An alert before the limit is recommended and not built | Low. The failure mode is an outage of inference, not a loss; someone must renew the rate. |
 | F14 | **Rounding drift** | Decimal arithmetic; exactly one rounding per request, upward | `rounding` account stays at zero; test T14 | Negligible: under one micro per request, in the platform's favour. |
 | F15 | **Provider price change not reflected** | Versioned provider prices with a `source`; a review routine for provider price announcements | R4; R6 | Medium until R4 exists. Margin erodes silently in between. |
 | F16 | **Billing dimension not in the price book** (tiers, modalities, tools, service tiers) | Five fixed dimensions; request allow-list; models whose bill cannot be reproduced are not listed | R4 | Low to medium. A provider can introduce a new dimension for an already listed model. |
@@ -2576,11 +2712,11 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 | F24 | **Clock skew** expires holds early or selects the wrong price version | Database clock for every deadline and effective date | Test T15 | Negligible for deadlines and prices. Ids carry the time of the host: a clock more than 10 minutes behind can cause false findings of R1 (section 8, known limit 5). |
 | F25 | **Customer retries charged twice** (no inference idempotency in v1) | Documented to customers; Core never retries a dispatched request on its own | Support cases | Accepted in v1. Removed when inference `Idempotency-Key` is built. |
 | F26 | **Hot-wallet contention** slows or fails settlement for a busy organization | Short transactions; one wallet update per settlement; lowered fill factor | Load test T16; settlement latency metric | Measured once on a development machine (T16), not at a target scale (OD-15). Scale path documented, not built. |
-| F27 | **Traffic reaches the gateway without Core** (leaked gateway credential): provider cost with no customer | Gateway never exposed; credentials restricted ([SECURITY.md](./SECURITY.md)) | R3b; provider spend-rate alarm | Low. |
+| F27 | **Traffic reaches the gateway without Core** (leaked gateway credential): provider cost with no customer | Gateway never exposed; credentials restricted ([SECURITY.md](./SECURITY.md)) | R3b (not built). The spend alarm of Phase 4 sees only calls of Core | Low. |
 | F28 | **Tax treatment decided late** | Tax fields and account present from the start | — | Open (OD-05). Tax at consumption would need a schema change. |
-| F29 | **Absurd usage**: a provider reports a count that is possible but wrong by orders of magnitude, and the wallet is charged for it | Impossible counts are never charged; output above the cap is parked instead of charged (working default, Q19); new requests are blocked while available ≤ 0 | Alerts `output_above_cap` and `overage`; R4 | Medium: a wrong input count is still charged in full. The charge can be corrected by an approved `adjustment`, but the customer is blocked until then. |
+| F29 | **Absurd usage**: a provider reports a count that is possible but wrong by orders of magnitude, and the wallet is charged for it | Impossible counts are never charged; output above the cap is parked instead of charged (working default, Q19); all routes of the provider model stop after an output above the cap (Phase 4); new requests are blocked while available ≤ 0 | Alerts `output_above_cap`, `route_stopped` and `overage`; R4 | Medium: a wrong input count is still charged in full. The charge can be corrected by an approved `adjustment`, but the customer is blocked until then. |
 | F30 | **One bad answer stops the gateway**: a non-streamed answer with a negative token count ends the Bifrost process (CT-13), and every request in flight loses its answer while its provider may bill it | Core keeps the holds of requests whose outcome is unknown; the gateway is restarted. The plugin that fails is switched off in the gateway's template (working default, P1-05 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3) | Alert when the process ends; R3, R4 | Low while the plugin is off. After any other crash of the gateway, the cost of the interrupted requests is absorbed when no evidence was written. |
-| F31 | **Balance changed outside the ledger**: somebody who has taken over `edge` or `api` writes `wallets.balance_micros` and hides it from reconciliation (section 9.5) | Parameterised SQL and the custody of the database password. The ledger itself accepts no credit from that role (migration `0017`) | R1 (I2), but not reliably against an attacker, because the worker shares the database role | Open until the worker has a role of its own, which is planned as the first step of Phase 4 (SR-32 in [SECURITY.md](./SECURITY.md)). After that the change can still be made, and R1 should find it. |
+| F31 | **Balance changed outside the ledger**: somebody who has taken over `edge` or `api` writes `wallets.balance_micros` (section 9.5) | Parameterised SQL and the custody of the database password. The ledger itself accepts no credit from that role (migration `0017`) | R1 (I2). Since Phase 4 the worker has a database role of its own, so `edge` and `api` cannot write its runs, checkpoints or findings | Medium. The change can still be made, and requests can use the money until R1 finds it (SR-32 in [SECURITY.md](./SECURITY.md)). An attacker who has taken over the worker can still hide it. |
 
 ---
 
@@ -2589,12 +2725,12 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 ### 18.1 Owner decisions that affect billing
 
 [PRD.md](./PRD.md) is the home of the full list. None of these is resolved by this document; each row states
-the recommendation and what depends on the decision. For OD-02 and OD-03 the code follows the recommendation as a
-working default.
+the recommendation and what depends on the decision. For OD-01, OD-02 and OD-03 the code follows the recommendation as
+a working default.
 
 | Id | Decision | Recommendation | What in this document depends on it |
 |---|---|---|---|
-| OD-01 | Wallet currency, and who sets the FX rate and spread | BDT wallets; list prices in USD; a staff-managed, approved FX version (mid rate plus spread). Needs finance and legal confirmation. | Sections 2.4, 3.5, 15.6; every amount in micros |
+| OD-01 | Wallet currency, and who sets the FX rate and spread | BDT wallets; list prices in USD; a staff-managed, approved FX version (mid rate plus spread). Needs finance and legal confirmation. | Sections 2.4, 3.5, 3.6, 15.6; every amount in micros; the guard rail and `fx_max_age` (Q20) |
 | OD-02 | Disconnect policy: drain or cancel per model | Drain everywhere at launch; cancel only per model after verification | Section 7; customer terms must say that a stopped request is charged up to the cap |
 | OD-03 | Charging policy table | The defaults in section 8 | Section 8, row by row; in particular truncated streams, timeouts with estimated usage, estimated charges, Q19, Q22 to Q24 and the known limits in section 8 |
 | OD-04 | Payment gateway or gateways for BDT; merchant onboarding; minimum top-up amount | None; manual top-up first. Candidates are listed unevaluated in section 11.3. | Sections 11.3, 11.5; R5 |
@@ -2623,11 +2759,11 @@ that references to them stay valid.
 | Q11 | Handling of cached tokens reported for a model that has no cached prices, and of the uncached-input clamp firing | Record as a usage anomaly for R3; review the model's listing. Phase 1 raises an alert and charges cached tokens without a price as ordinary input (sections 4.1 and 4.2). To confirm: that this price is right for the customer, and whether such a model must be taken off the list at once. |
 | Q13 | Frequencies of R2 and R3, and tolerances for R3, R4 and R6 | R2 runs every 5 minutes and in full once a day, as working values. Set the rest when volume data exists; R3 windows must stay within Bifrost's log retention. |
 | Q16 | How a manual refund payout made before a gateway exists (`refund_payout`), and a system-caused `reversal` after a failed payout or a `chargeback` recorded by the system from a gateway dispute, are authorised | `payout` and `refund_payout` are bookkeeping of the gateway phase (R5) and their approval path is decided then. For the time before a gateway exists, recommended: finance staff record the payout against the approved refund with the bank or MFS reference of the outgoing transfer, and it appears in the daily review list. Invariant I9 lists `reversal` and `chargeback`, so such a system posting must either reference an approval or be excluded from I9 explicitly. Fix both before refunds are built. |
-| Q17 | Whether a change of the guard-rail percentage or of `single_operator_daily_cap_micros` must itself go through approval, so that a single operator cannot widen a limit and then approve their own request (section 11.2) | v1: every change of these two settings is audited, shown in the daily review list and raises an alert. The stronger control is tied to OD-17 and is tracked in [SECURITY.md](./SECURITY.md) section 20.2. |
+| Q17 | Whether a change of the guard-rail percentage or of `single_operator_daily_cap_micros` must itself go through approval, so that a single operator cannot widen a limit and then approve their own request (section 11.2) | Built in Phase 4 as a working default: to raise either of them takes two people. It is a rule of Core and not of the database. Open for the owner (OD-17): whether this is wanted, and whether raising `fx_max_age` or the level of the spend alarm needs two people as well. Tracked in [SECURITY.md](./SECURITY.md) section 20.2. |
 | Q18 | **Owner:** what happens to an output cap below 16, which the gateway raises to 16 without a report (CT-20, section 5.2) | Raise it to 16 and show the effective cap in the response header, as Phase 1 does. The alternative, 400 for a value below 16, is stricter but refuses clients that send a very small value, for example as a test call. The same question is P1-01 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3. |
-| Q19 | **Owner:** whether reported usage that contradicts the request is charged, in particular an output above the cap (section 6.7) | Do not capture it; park the request and raise an alert, so that staff decide. Phase 2 does this as a working default; until staff functions exist, the hold ends uncharged by its expiry. Relates to OD-03. |
-| Q20 | The value of `fx_max_age`, and the phase that enforces it (section 3.6) | Enforce it at the latest before the first real price. `system_settings` exists since Phase 2, without this key. The value follows from how often the rate is renewed, so it belongs to OD-01. |
-| Q21 | Calibration of the input estimate: `k_family`, the ASCII divisor and the overhead per text part (section 5.1) | Measure against a corpus and the first real provider (CT-17), then store the values per model family. Needed before a customer uses the platform. |
+| Q19 | **Owner:** whether reported usage that contradicts the request is charged, in particular an output above the cap (section 6.7) | Do not capture it; park the request and raise an alert, so that staff decide. Phase 2 does this as a working default, and since Phase 4 all routes of the provider model stop as well (section 6.7); until staff functions exist, the hold ends uncharged by its expiry. Relates to OD-03. |
+| Q20 | The value of `fx_max_age`, and the phase that enforces it (section 3.6) | Enforced since Phase 4 with 168 hours, a working default that awaits the owner. The value follows from how often the rate is renewed, so it belongs to OD-01. |
+| Q21 | Calibration of the input estimate: `k_family`, the ASCII divisor, the overhead per text part and, since Phase 4, the numbers for tools, schemas and images (section 5.1) | Measure against a corpus and the first real provider (CT-17), then store the values per model family. Needed before a customer uses the platform. |
 | Q22 | How a request with impossible counts is settled after it was parked (section 7.1). Its evidence row, if there is one, comes from the same answer and has the same counts. | Treat it as usage unknown: Core estimate, flagged and at most the hold, if the owner accepts that under OD-03; otherwise release and absorb the cost. Phase 2 follows the first as a working default. |
 | Q23 | **Owner:** whether a broken stream is charged by one rule, inline and by the worker (section 8, known limit 2) | Free in both cases, because the customer received a partial answer through no fault of their own. Not built; to be decided with the row "Stream truncated by the provider" of OD-03 (P2-05 in the [Phase 2 report](./PHASE2_REPORT.md)). |
 | Q24 | **Owner:** whether the sweeper leaves a success without usable usage to the worker for one more round, so that the estimate can still be charged (section 8, known limit 3) | Yes. Not built (P2-06 in the [Phase 2 report](./PHASE2_REPORT.md)). It matters only after an outage that lasts until the hold expires. |
@@ -2638,13 +2774,13 @@ that references to them stay valid.
 | # | Point | Decision |
 |---|---|---|
 | Q1 | Whether a credit-direction `adjustment` increases `non_refundable_micros` | Settled: a credit-direction adjustment or goodwill credit increases `non_refundable_micros` unless the approval payload explicitly marks it refundable (sections 9.3, 10.2). |
-| Q2 | Which approval kind covers staff-initiated `writeoff` and `reversal` postings | Settled: staff-initiated `writeoff`, `reversal` and `chargeback` use approval kind `wallet_adjustment` with the ledger type named in the payload; the kind list is unchanged. |
+| Q2 | Which approval kind covers staff-initiated `writeoff` and `reversal` postings | Settled: staff-initiated `writeoff`, `reversal` and `chargeback` use approval kind `wallet_adjustment` with the ledger type named in the payload. |
 | Q3 | How a manual claim is handled when the statement shows a different amount than claimed | Settled: the claim is rejected and the customer files a corrected claim. |
 | Q4 | Whether a rejected manual claim keeps blocking its transaction reference | Settled: no; the uniqueness applies to intents that are not `rejected`, `cancelled` or `expired` (partial unique index). |
 | Q5 | How the two-person rule applies to a customer-filed claim that one finance staff member verifies | Settled: one staff user with the finance capability decides; no `approval_requests` row; recorded on the intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log; shown in the daily review list; covered by I6, not I9. |
 | Q6 | Which error a customer receives when the wallet is frozen rather than short of funds | Settled (section 5.6): HTTP 403, type `permission_error`, code `wallet_inactive`, not retryable; Core reads the wallet status after a zero-row admission to choose between 402 and 403. Wallet status takes precedence over the balance block evaluated at authentication: a frozen or closed wallet answers 403 there too, also when its balance is negative. |
 | Q9 | Request status on expiry and late capture | Settled (section 6.3): an expired hold makes the request `released` with outcome `abandoned`; a late capture moves it `released → settled`, the only way out of `released`; `reserved → released` is allowed. Exercised by tests T2 and T4. |
 | Q10 | Rounding of the stored USD reporting columns and of `fx_rates.rate` | Settled. `fx_rates.rate` is rounded half up to ten decimal places once, when the version is created (section 3.5); the three USD reporting columns are stored rounded half up to ten decimal places and never feed a charge (section 2.3). |
-| Q12 | Whether a guard-rail breach on a price or FX change can ever be approved in single-operator mode | Settled (section 3.6): never; a change beyond the configured percentage needs a second, different staff user. That a single operator could change the percentage itself is the separate open point Q17. |
+| Q12 | Whether a guard-rail breach on a price or FX change can ever be approved in single-operator mode | Settled (section 3.6): never; a change beyond the configured percentage needs a second, different staff user. Built in Phase 4. Who may change the percentage itself is the separate point Q17. |
 | Q14 | Charging a Bifrost-ended stream timeout whose inline `billed_usage` is marked estimated | Settled: it is charged, flagged estimated, as the third case in which an estimate may be charged (section 7.1, rule 1). After a Core crash or a Core backstop timeout an estimate is never charged. The charging-policy row itself is confirmed by the owner under OD-03. |
 | Q15 | The marker that identifies platform-initiated gateway calls in gateway evidence | Settled: the log-metadata header `x-bf-lh-purpose` with the value `probe`, `canary` or `drift-check` (section 15.2). These calls have no request row and no usage record. The value is present on the log row (observed: CT-22; BF-55, Verified (main; identifier present at tag)). Phase 1 chose the route of the per-profile canary: a chat request, sent with the profile key, for a model that the key does not allow. Only the refusal of that model counts as success. The request never reaches a provider and costs nothing. |

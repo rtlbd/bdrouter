@@ -35,7 +35,7 @@ const create = useAction(async () => {
   created.value = await send(api.POST('/admin/v1/models', { params: { header: intention.header(body) }, body }));
   intention.done();
   Object.assign(form, empty());
-  await list.reload();
+  void list.reload();
 });
 </script>
 

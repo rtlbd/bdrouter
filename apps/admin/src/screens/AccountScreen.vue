@@ -31,7 +31,7 @@ const changePassword = useAction(async () => {
   );
   current.value = next.value = repeated.value = '';
   outcome.value = 'The password is changed, and every other session is signed out.';
-  await sessions.reload();
+  void sessions.reload();
 });
 
 // Recovery codes
@@ -71,7 +71,7 @@ const revoke = useAction(async (id: string, isCurrent: boolean) => {
   if (isCurrent) {
     signedOutHere();
   } else {
-    await sessions.reload();
+    void sessions.reload();
   }
 });
 </script>

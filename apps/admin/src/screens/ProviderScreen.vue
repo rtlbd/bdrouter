@@ -36,10 +36,6 @@ async function change(body: Schemas['UpdateProviderRequest']) {
   const changed = await send(api.PATCH('/admin/v1/providers/{id}', { params, body }));
   set(changed);
   stopped.value = changed.stopped_routes;
-  if (concerned.value) {
-    concerned.value = undefined;
-    void focusOn(status);
-  }
   outcome.value = 'The provider is changed.';
 }
 
@@ -57,7 +53,12 @@ const ask = useAction(async () => {
   );
   concerned.value = active.filter((route) => route.provider_slug === provider.value?.slug);
 });
-const disable = useAction(() => change({ status: 'disabled' }));
+/** Only this answer closes the question: a new name that is saved meanwhile must not take its refusal away. */
+const disable = useAction(async () => {
+  await change({ status: 'disabled' });
+  concerned.value = undefined;
+  void focusOn(status);
+});
 watch(concerned, () => {
   disable.refusal = undefined; // it is about the question before
 });

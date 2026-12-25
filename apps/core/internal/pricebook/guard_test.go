@@ -134,6 +134,7 @@ func TestMargin(t *testing.T) {
 	}{
 		"still good": {good, good, false}, "becomes bad": {good, bad, true}, "gets worse": {bad, worse, true}, "gets better": {worse, bad, false},
 		"stays bad": {bad, bad, false}, "becomes free": {worse, free, true}, "stays free": {free, free, false}, "is no longer free": {free, worse, false},
+		"free, and costs more": {free, offer(listed("0", "2"), cost("1.05", "1"), 0), true}, "free, and costs less": {free, offer(listed("0", "2"), cost("0.95", "1"), 0), false},
 		"was free on both sides": {nothing, bad, true}, "the first price": {sale{}, bad, true}, "a good first price": {sale{}, good, false},
 		// The market rate moves and the ten decimal places of the rate with it. That is no lower margin.
 		"a renewed rate": {bad.with(fxRates, rate("125.0000000003", 333)), bad.with(fxRates, rate("125.0000000004", 333)), false},

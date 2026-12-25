@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,7 +20,7 @@ func (s *Service) probe(ctx context.Context) error {
 		return err
 	}
 	for ctx.Err() == nil {
-		id, attempt, r, err := s.claimProbe(ctx)
+		id, attempt, begun, r, err := s.claimProbe(ctx)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -28,13 +29,13 @@ func (s *Service) probe(ctx context.Context) error {
 		}
 		failure := s.try(ctx, r, attempt, aigateway.PurposeProbe)
 		// When this fails, the probe ends as lost after its lease.
-		ended, err := s.store(ctx, "finish_route_probe($2, $3, $4)", r, attempt, failure, id, attempt)
+		counts, err := s.store(ctx, "finish_route_probe($2, $3, $4, $5)", r, attempt, failure, id, attempt, begun)
 		if err != nil {
 			return fmt.Errorf("store the result of a probe: %w", err)
 		}
 		switch {
-		case !ended:
-			s.log.Warn("the probe had ended before its result", "probe_id", id.String(), "attempt_id", attempt.String())
+		case !counts:
+			s.log.Warn("the result of a probe does not count: the probe had ended, or the route has a newer result", "probe_id", id.String(), "attempt_id", attempt.String())
 		case failure == "":
 			s.alerts.clear(routeFailed, r.id.String())
 		}
@@ -48,7 +49,7 @@ func (s *Service) endLostProbes(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	tag, err := s.pool.Exec(ctx,
-		"SELECT finish_route_probe(id, attempt_id, $1) FROM route_probes WHERE status = 'running' AND locked_until < now()", workerLost)
+		"SELECT finish_route_probe(id, attempt_id, now(), $1) FROM route_probes WHERE status = 'running' AND locked_until < now()", workerLost)
 	if err != nil {
 		return fmt.Errorf("end lost probes: %w", err)
 	}
@@ -58,8 +59,9 @@ func (s *Service) endLostProbes(ctx context.Context) error {
 	return nil
 }
 
-// claimProbe is one statement, and so a transaction of its own: none is open during the call.
-func (s *Service) claimProbe(ctx context.Context) (id, attempt uuid.UUID, r route, err error) {
+// claimProbe is one statement, and so a transaction of its own: none is open during the call. It also returns
+// when the probe begins, as nextRoute does for a check.
+func (s *Service) claimProbe(ctx context.Context) (id, attempt uuid.UUID, begun time.Time, r route, err error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	attempt = ids.New()
@@ -69,7 +71,7 @@ func (s *Service) claimProbe(ctx context.Context) (id, attempt uuid.UUID, r rout
 		     WHERE id = (SELECT id FROM route_probes WHERE status = 'queued' ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
 		    RETURNING id, route_id
 		)
-		SELECT c.id, r.id,`+routeColumns+" FROM claimed c JOIN model_routes r ON r.id = c.route_id"+routeTables,
-		attempt, probeLease).Scan(append([]any{&id, &r.id}, r.columns()...)...)
-	return id, attempt, r, err
+		SELECT c.id, clock_timestamp(), r.id,`+routeColumns+" FROM claimed c JOIN model_routes r ON r.id = c.route_id"+routeTables,
+		attempt, probeLease).Scan(append([]any{&id, &begun, &r.id}, r.columns()...)...)
+	return id, attempt, begun, r, err
 }

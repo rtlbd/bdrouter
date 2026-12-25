@@ -53,7 +53,7 @@ const create = useAction(async () => {
   created.value = await send(api.POST('/admin/v1/routes', { params: { header: intention.header(body) }, body }));
   intention.done();
   form.provider_model_id = '';
-  await list.reload();
+  void list.reload();
 });
 </script>
 

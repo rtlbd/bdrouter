@@ -42,8 +42,9 @@ watch(subject, (id) => may('prices.request') && present.read(id), { immediate: t
 const values = () => ({ provider_model_id: subject.value, ...amountsOf(form.value), source: source.value });
 
 const { plan: withdrawing, outcome, open: openWithdrawal, close: closeWithdrawal } = useWithdrawal<Schemas['ProviderPrice']>();
-async function changed() {
-  await Promise.all([list.reload(), present.read(subject.value)]);
+function changed() {
+  void list.reload();
+  void present.read(subject.value);
 }
 </script>
 
@@ -69,7 +70,7 @@ async function changed() {
     :withdraw="async (body, header) => {
       if (withdrawing) {
         await send(api.POST('/admin/v1/provider-prices/{id}/withdraw', { params: { path: { id: withdrawing.id }, header }, body }));
-        await changed();
+        changed();
       }
     }"
     @close="closeWithdrawal"

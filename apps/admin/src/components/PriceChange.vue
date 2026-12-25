@@ -137,7 +137,7 @@ const lowestMargin = computed(() => {
       class="notice"
     >
       <strong>Below cost.</strong> Customers would pay less than the provider charges. This can also be about a
-      route that is not active, or about the time from a planned version on.
+      route that is not active, or about the time from or until a planned version.
     </p>
     <dl>
       <dt>Largest change of a value</dt>
@@ -145,15 +145,20 @@ const lowestMargin = computed(() => {
       <dt>Lowest margin of the active routes</dt>
       <dd>{{ lowestMargin }}</dd>
     </dl>
-    <template v-if="review.other_routes && review.other_routes.length > 0">
+    <template v-if="review.other_routes.length > 0">
       <h3>Other routes</h3>
       <p v-if="approval.subject_type === 'provider_model'">
         These routes are not active. One that would sell below cost starts only after two people approved the list
         price again.
       </p>
+      <p v-else-if="isRate">
+        These routes are not active. With this change they would sell below cost, or further below it. The approval
+        confirms no price for them, but it may let one person start them.
+      </p>
       <p v-else>
-        These routes of the model are not active. The approval confirms the price for them as well, so one person can
-        start them afterwards.
+        These routes of the model are not active. The approval of a second person confirms the price for them as well,
+        so one person can start them once it is in force. This does not hold where the table says so: the route, or a
+        provider price above the list price, is newer than the request.
       </p>
       <div class="scroll">
         <table>
@@ -195,6 +200,9 @@ const lowestMargin = computed(() => {
                 {{ route.margin_bps === null ? (route.below_cost ? 'none' : 'not known') : formatBps(route.margin_bps) }}
                 <template v-if="route.below_cost">
                   <br><strong>Below cost</strong>
+                </template>
+                <template v-if="approval.subject_type === 'model' && !route.price_confirmed">
+                  <br><strong>Price not confirmed</strong>
                 </template>
               </td>
             </tr>

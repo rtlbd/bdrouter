@@ -116,7 +116,7 @@ async function decide(decision: () => Promise<Schemas['ApprovalDetail']>) {
   try {
     set(await decision());
   } catch (error) {
-    await renew();
+    void renew();
     throw error;
   }
 }

@@ -134,13 +134,18 @@ export function useItem<T>(load: () => Promise<T>) {
       run++;
       value.value = changed;
     },
-    /** Reads it again after a write was refused, also while an older read is on its way. */
-    async renew() {
+    /**
+     * Reads it again after a write was refused, also while an older read is on its way. False when that failed.
+     * A write does not wait for it: a reading that hangs would keep the next one from starting.
+     */
+    async renew(): Promise<boolean> {
       action.refusal = undefined;
       try {
         await read();
+        return true;
       } catch (error) {
         action.refusal = asRefusal(error);
+        return false;
       }
     },
   };

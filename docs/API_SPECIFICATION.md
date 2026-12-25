@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
-| Date | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24; the database role of staff (P3-16) added 2026-12-25 |
+| Phase | 0 (architecture planning); updated in Phases 1, 2, 3 and 4 |
+| Date | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24; the database role of staff (P3-16) and notes of Phase 4 added 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -17,9 +17,10 @@ formats, headers, idempotency rules and compatibility notes.
 
 It is a design, not an implementation. The machine-readable OpenAPI 3.1 files are the source of truth (section 8).
 They fix shared conventions and error formats, and each endpoint is added to them together with its handler.
-Section 1.5 says which endpoints exist. Paragraphs marked **Phase 1**, **Phase 2** or **Phase 3** say what the code
-does today; the choices they describe await the owner's review. Every number chosen in Phase 3 is a working
-default, awaiting the owner. Nothing is deployed. No production domain, server, hosting environment, email provider
+Section 1.5 says which endpoints exist. Paragraphs marked **Phase 1**, **Phase 2**, **Phase 3** or **Phase 4** say
+what the code does today; the choices they describe await the owner's review. Every number chosen in Phases 3 and 4
+is a working default, awaiting the owner. Nothing is deployed. The gateway has only been tried against a mock
+provider, never against a real one (CT-17 is open). No production domain, server, hosting environment, email provider
 or payment gateway exists, so every base URL is a placeholder such as `{INFERENCE_BASE_URL}`. All JSON examples are
 minimal and illustrative; every price, exchange rate and volume in an example is ILLUSTRATIVE and is not a real
 BDRouter price or rate.
@@ -157,13 +158,13 @@ change the version; breaking changes need a new major version. The rules are in 
 | Management API | auth, profile, personal organizations, notification settings, API keys, wallet and transactions, manual top-up claims, usage, request history, public catalog | organization creation, members, invitations, bring-your-own-key (BYOK) credentials and provider settings, self-service email change and account deletion | — |
 | Admin API | staff auth, staff users, catalog (providers, provider models, models, routes and probe), prices, FX rates, organizations, users, wallets, approvals, payments and manual top-up review, refunds, request and usage search, reconciliation, audit log, system settings and drain mode, gateway health | BYOK administration, payment gateway operations | customer impersonation (ADR-31) |
 
-**What is built after Phase 3.** Every other endpoint of this document is a design.
+**What is built after Phase 4.** Every other endpoint of this document is a design.
 
 | Surface | Endpoints that exist | Specified here, not built |
 |---|---|---|
-| Inference API | `POST /v1/chat/completions` for text | Embeddings and model listing (section 3.8), tools, images and structured output (section 3.3) |
-| Management API | Sections 4.4 (auth), 4.5 (profile, organizations, notification settings) and 4.6 (API keys) | Wallet, top-ups, usage, requests and the public catalog (sections 4.7 to 4.10) |
-| Admin API | Sections 5.4 (auth), 5.5 (staff), 5.11 (organizations), 5.12 (users), 5.13 (wallets, read only), 5.14 (approvals; one kind can be requested), 5.16 (requests, without `GET /usage`) and 5.18 (audit log) | Catalog, routes, prices, rates, payments, refunds, reconciliation, system settings and gateway health (sections 5.6 to 5.10, 5.15, 5.17, 5.19, 5.20) |
+| Inference API | `POST /v1/chat/completions`: text and, as far as the model can, tools, images, structured output and reasoning effort (section 3.3); `GET /v1/models` and `GET /v1/models/{model...}` (section 3.8) | Embeddings (section 3.8.1) |
+| Management API | Sections 4.4 (auth), 4.5 (profile, organizations, notification settings), 4.6 (API keys) and 4.10 (public catalog) | Wallet, top-ups, usage and requests (sections 4.7 to 4.9) |
+| Admin API | Sections 5.4 (auth), 5.5 (staff), 5.6 to 5.10 (catalog, routes with probes, prices and rates), 5.11 (organizations), 5.12 (users), 5.13 (wallets, read only), 5.14 (approvals; four kinds can be requested), 5.16 (requests, without `GET /usage`), 5.18 (audit log), 5.19 (system settings) and 5.20 (gateway health) | Payments, refunds and reconciliation (sections 5.15 and 5.17), `GET /usage` |
 
 The staff console (`apps/admin`) has screens for the endpoints of the Admin API. The customer console (`apps/web`) has
 none yet, so the Management API is used by tests only.
@@ -228,14 +229,16 @@ BDRouter never uses binary floating point for money (ADR-10). JSON follows the s
 | Kind of value | JSON representation | Example (ILLUSTRATIVE) |
 |---|---|---|
 | Wallet and ledger amounts | An integer field ending in `_micros` plus a sibling `currency` field holding a three-letter currency code. 1 currency unit = 1,000,000 micros. | `"balance_micros": 250000000, "currency": "BDT"` means 250 BDT |
-| Model prices and provider costs | A decimal string in USD per 1,000,000 tokens, field names ending in `_usd_per_mtok`; per-request fees in `per_request_usd`. | `"input_usd_per_mtok": "2.5000000000"` |
-| Exchange rates | A decimal string, quote currency per one unit of base currency. | `"rate": "125.0000000000"` (BDT per USD) |
+| Model prices and provider costs | A decimal string in USD per 1,000,000 tokens, field names ending in `_usd_per_mtok`; per-request fees in `per_request_usd`. | `"input_usd_per_mtok": "2.5"` |
+| Exchange rates | A decimal string, quote currency per one unit of base currency. | `"mid_rate": "125"` (BDT per USD) |
 | Token counts | Integers. | `"input_tokens": 1000` |
 
 Rules:
 
 - Amounts are integers, never decimals and never strings. A balance can be negative (a settlement overage, a
   late capture or a chargeback can make it so), so amounts are signed.
+- A decimal string has at most 10 digits before and at most 10 after the point. More digits in a request are refused
+  with 422 `validation_failed` and never rounded. Answers leave out trailing zeros.
 - Values stay far inside the range that JSON parsers handle exactly (2^53 micros is about 9 billion currency
   units).
 - The wallet currency is recommended to be BDT, and the schema is currency-agnostic (ADR-11); the choice is an
@@ -264,7 +267,9 @@ List endpoints on the Management and Admin APIs use cursor pagination.
 | Wrong `limit` or `cursor` | 422 `validation_failed` |
 | Totals | No total count is returned |
 
-The Inference API does not paginate: `GET /v1/models` returns the complete list.
+The Inference API does not paginate: `GET /v1/models` returns the complete list. `GET /catalog/providers` and
+`GET /admin/v1/system-settings` take no `limit` and no `cursor`; they answer with one page, whose `next_cursor` is
+always `null`.
 
 ### 2.7 Idempotency
 
@@ -304,8 +309,9 @@ Different operations are made safe against repetition by different keys. The com
    (`x-bdrouter-idempotency`: `stored-response` or `resource-only`). The allow-list contains only responses that hold
    no secret.
 8. `GET`, `PATCH`, `PUT` and `DELETE` requests do not use the header: reads are safe, and the writes are
-   defined so that repeating them yields the same state. The one exception is
-   `PUT /admin/v1/orgs/{org_id}/limits`, because it creates an approval request.
+   defined so that repeating them yields the same state. The two exceptions are
+   `PUT /admin/v1/orgs/{org_id}/limits`, because it creates an approval request, and
+   `PUT /admin/v1/system-settings/{key}`, because it can create one.
 
 The operations that take the header today. Any other operation ignores it:
 
@@ -316,6 +322,13 @@ The operations that take the header today. Any other operation ignores it:
 | Management | `POST /orgs/{org_id}/api-keys`, `POST /orgs/{org_id}/api-keys/{key_id}/rotate` | 409 `idempotency_replay`, `resource_type` `api_key`; after a rotation the id is that of the new key |
 | Admin | `POST /auth/mfa/totp/enroll`, `POST /auth/mfa/recovery-codes`, `POST /staff` | 409 `idempotency_replay`, `resource_type` `staff_user` |
 | Admin | `PUT /orgs/{org_id}/limits` | The stored response: the approval as it was created |
+| Admin | `POST /providers`, `POST /provider-models`, `POST /models`, `POST /routes` | The stored response: the object as it was created |
+| Admin | `POST /provider-prices`, `POST /model-prices`, `POST /fx-rates` | The stored response: the approval as it was created |
+| Admin | `POST /provider-prices/{id}/withdraw`, `POST /model-prices/{id}/withdraw`, `POST /fx-rates/{id}/withdraw` | The stored response: the withdrawn version |
+| Admin | `PUT /system-settings/{key}` | The stored response: the setting (200) or the approval (202) |
+
+`POST /routes/{id}/probe` does not take the header: while a probe of the route is open, a repetition gets the same
+answer and starts nothing (section 5.9).
 
 Tests: `apps/core/internal/idempotency/integration_test.go`, `TestARepetitionNeverShowsASecret` in
 `apps/core/cmd/bdrouter/access_integration_test.go` and `TestARepetitionShowsNoSecret` in
@@ -398,11 +411,14 @@ Rules:
   3. the scope, and the client IP inside the key's `allowed_ips` when that list is set; otherwise 403
      `permission_denied`;
   4. the organization status; otherwise 403 `account_suspended`;
-  5. the wallet status; otherwise 403 `wallet_inactive`, whatever the balance (section 3.9.3);
-  6. an available balance that is zero or negative: 402 `insufficient_balance`. The message says that nothing is
-     available and names no amount, because the state may come from the cache.
+  5. for the scope `inference` only: the wallet status; otherwise 403 `wallet_inactive`, whatever the balance
+     (section 3.9.3);
+  6. for the scope `inference` only: an available balance that is zero or negative: 402 `insufficient_balance`. The
+     message says that nothing is available and names no amount, because the state may come from the cache.
 
-  All of this happens before the body is read. The model list of the key (`allowed_models`) is checked once the
+  All of this happens before the body is read. The model endpoints of section 3.8 need no money, so an empty or frozen
+  wallet does not stop them. For chat completions one check comes before all of these: drain mode (section 3.9.3). The
+  model list of the key (`allowed_models`) is checked once the
   body is known. The refusals of steps 4 to 6 can only refuse early, never admit; the reserve statement stays the
   authority.
 - **Revocation latency.** Authentication results are cached for at most 30 seconds (ADR-18) and the cache is
@@ -431,7 +447,7 @@ Rules:
 | `GET /v1/models` | List the models this key may use | No | `models.read` |
 | `GET /v1/models/{model...}` | Retrieve one model by slug | No | `models.read` |
 
-Only the first one is built. The other paths answer 404 `not_found`.
+All are built except `POST /v1/embeddings`, which answers 404 `not_found`.
 
 ### 3.3 `POST /v1/chat/completions`: parameter handling
 
@@ -442,9 +458,9 @@ on another dimension is either excluded by this allow-list or the model is not l
 
 | Handling | Parameters |
 |---|---|
-| **Forwarded** | `model`, `messages` (text parts; image parts only as `data:` URIs and only when the model has the vision capability), `stream`, `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `response_format` (`json_object` or `json_schema`, when the model is capable), `tools` (type `function` only), `tool_choice`, `parallel_tool_calls`, `reasoning_effort` (when the model is capable) |
+| **Forwarded** | `model`, `messages` (text parts; image parts only as `data:` URIs and only when the model has the vision capability), `stream`, `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `response_format` (`json_object` or `json_schema`, when the model is capable), `tools` (type `function` only), `tool_choice`, `parallel_tool_calls`, `reasoning_effort` (when the model is capable) |
 | **Normalised by Core** | `max_tokens` and `max_completion_tokens` become one effective output cap that is sent upstream as `max_completion_tokens` (section 3.4). `stream_options.include_usage` is recorded and controls whether Core emits the usage chunk to the client; the gateway always collects usage (section 3.6). |
-| **Rejected with 400 `unsupported_parameter`** | `n` greater than 1, `service_tier`, `store`, `audio`, `modalities` other than `["text"]`, non-function tools, `web_search_options`, `prediction`, `prompt_cache_retention`, `fallbacks`, http(s) content URLs, and any unknown field |
+| **Rejected with 400 `unsupported_parameter`** | `n` greater than 1, `service_tier`, `store`, `audio`, `modalities` other than `["text"]`, non-function tools, `web_search_options`, `prediction`, `prompt_cache_retention`, `fallbacks`, `logprobs`, `top_logprobs`, http(s) content URLs, and any unknown field |
 | **Dropped silently** | `user`, `safety_identifier`, `metadata` |
 
 Notes on the table:
@@ -452,15 +468,16 @@ Notes on the table:
 - **`model`** is a BDRouter model slug (section 2.2). Core resolves it to the single active route of that model
   and always sends an explicit provider and model upstream, with no fallback list (ADR-14). The first release
   has exactly one active route per model.
-- **Capabilities.** Each model declares capabilities (streaming, tools, vision, JSON mode, reasoning, prompt
-  caching) in the catalog. A request that uses a capability the model lacks is rejected with 400
-  `unsupported_parameter`, with `param` naming the field.
+- **Capabilities.** Each provider model declares its capabilities in the catalog (section 5.7). A request that uses a
+  capability the model lacks is rejected with 400 `unsupported_parameter`, with `param` naming the field. The
+  capabilities of Phase 4 are below.
 - **`n`** must be absent or 1. More than one choice would multiply output beyond the hold.
 - **Image content.** Only `data:` URIs are accepted, and only for vision-capable models. An `http://` or
   `https://` content URL is rejected because the gateway can fetch customer-supplied URLs from its own network
   position (BF-66, Verified (main; identifier present at tag)), which would be a server-side request forgery
   surface and would make request cost independent of request size. The size of inline images counts towards the
-  request body limit, and each image is priced into the hold at a worst-case token count.
+  request body limit, and each image is priced into the hold at a worst-case token count
+  that staff set for the model (`image_input_tokens`).
 - **`fallbacks`** is a gateway body field that makes the gateway try other providers (BF-47, BF-55; presence of
   the field Verified (main; identifier present at tag)). It is rejected so that a customer cannot steer routing.
 - **`service_tier`, `web_search_options`, `audio`, `prediction`, `prompt_cache_retention`, non-function tools**
@@ -475,27 +492,64 @@ Notes on the table:
   extras that some SDKs let callers add to the body.
 - **Reasoning models.** Observed on the pinned image (CT-20): for a reasoning model that the gateway knows by name
   (seen for `o3`), it removes `temperature`, `top_p`, `logprobs` and `top_logprobs` without a report. A customer would
-  not learn that the setting had no effect. Proposed: the catalog marks such models, and Core refuses these
-  parameters for them with 400 `unsupported_parameter` (API-Q28).
+  not learn that the setting had no effect. Since Phase 4 the catalog marks this: without the capability `sampling`,
+  Core refuses `temperature` and `top_p` with 400 `unsupported_parameter`. It refuses `logprobs` and `top_logprobs` for
+  every model (API-Q28). Core cannot check by itself that staff leave the capability away for such a model.
 
-**Phase 2** accepts a subset, which `inference.yaml` describes in full:
+**What the code accepts.** Phase 2 began with text, and Phase 4 added the rest. `inference.yaml` describes it in full:
 
-| Handling | Phase 2 |
+| Handling | Today |
 |---|---|
-| Forwarded | `model`, `messages` with the roles `system`, `developer`, `user` and `assistant` and with a string or text parts as content, `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `seed`, `stop` (at most 4 sequences) |
+| Forwarded for every model | `model`, `messages` with the roles `system`, `developer`, `user` and `assistant` and with a string or text parts as content, a `refusal` in an assistant message, `frequency_penalty`, `presence_penalty`, `seed`, `stop` (at most 4 sequences), `logit_bias` (at most 64 ids of tokens in digits, each with a whole number from -100 to 100) |
+| Forwarded when the model has the capability (next table) | `temperature`, `top_p`, `tools`, `tool_choice`, `parallel_tool_calls`, messages with `tool_calls` and with the role `tool`, `response_format`, image parts, `reasoning_effort` |
 | Normalised | `max_tokens`, `max_completion_tokens` |
 | Handled by Core | `stream`, and `stream_options.include_usage` together with `stream` = true (section 3.6) |
-| Accepted with one value | `n` = 1 |
+| Accepted with one value | `n` = 1, `modalities` = `["text"]` (not forwarded) |
 | Dropped silently | `user`, `safety_identifier`, `metadata` |
-| Rejected with 400 `unsupported_parameter` | Everything else, including any other member of `stream_options`, `tools`, `tool_choice`, `response_format`, `logprobs`, `logit_bias`, `reasoning_effort` and image parts |
+| Rejected with 400 `unsupported_parameter` | Everything else, including any other member of `stream_options`, `logprobs` and `top_logprobs` |
 
 An optional field that is null counts as absent. A field that appears twice, a name in another letter case, invalid
 UTF-8 and text after the JSON value are refused as well. `stream_options` without `"stream": true` is refused with 400
-`invalid_request`. The `streaming` capability of a model is not checked yet.
+`invalid_request`.
+
+**Phase 4** accepts a form of request on two conditions: the model of the active route has the capability, and a
+contract test has shown on the wire that the pinned gateway delivers the form unchanged. The list of these forms is
+`apps/core/internal/catalog/shapes.go`. Whatever fails one of the conditions is refused with 400
+`unsupported_parameter`, before a price is read and before a hold is placed.
+
+| Capability of the model | What it allows | Closed for every model today |
+|---|---|---|
+| `streaming` | `"stream": true` | - |
+| `sampling` | `temperature`, `top_p` | - |
+| `tools` | `tools`, `tool_choice` with `none` or `auto`, `parallel_tool_calls`, `tool_calls` of an assistant message, messages with the role `tool` | - |
+| `forced_tool_choice` | `tool_choice` with `required` or with a named function | Both. The gateway drops the demand for some model names without a report (CT-29). |
+| `json_object`, `json_schema` | `response_format` with this type. The type `text` counts as no format and needs no capability. | - |
+| `vision` | Image parts in user messages | - |
+| `reasoning_efforts` (a list of words) | `reasoning_effort` with a word of the list | `none`, `minimal`, `xhigh`, `max`. The gateway replaces them by another word for some models (CT-29). Open are `low`, `medium` and `high`. |
+| `prompt_caching` | Nothing in a request; it is only shown in the catalog | - |
+
+- **Tools.** Only the type `function`. Function names have 1 to 64 letters, digits, `_` or `-` and differ from each
+  other. `tool_choice` and `parallel_tool_calls` need `tools`. The `tool_call_id` of a tool message must name a call of
+  an earlier assistant message. Anything else is 400 `invalid_request`.
+- **Parameters of a function.** The root of the schema may have `type`, `properties`, `required`,
+  `additionalProperties`, `description`, `title`, `$defs` and `definitions`; `$schema` and `$id` are accepted and
+  dropped; any other member is 400 `unsupported_parameter`, and so is a number that a 64-bit float cannot hold exactly.
+  The names in `properties` keep their order. Any other order can change, and a number can be written in a shorter form
+  with the same value.
+- **The schema of `response_format`** is forwarded as written. A `$ref`, there and in the parameters of a function, must
+  begin with `#`; the provider must have nothing to fetch.
+- **Images** are `data:` URIs of the types PNG, JPEG, WebP and GIF in base64, with `detail` `auto`, `low` or `high`.
+- **An answer can be sent back** as an assistant message of the next request. The exception is a tool call whose id is
+  empty, longer than 64 characters or not printable ASCII, or whose name is no function name: Core passes such a call on,
+  but refuses it in a request with 400 `invalid_request`. No real provider has been checked for this.
+- The limits of these fields are in section 3.11.
+- Tests: `TestParametersReachTheGateway` and `TestUnsupportedParametersLeaveNoTrace` in
+  `apps/core/internal/inference/parameters_integration_test.go`, and CT-20, CT-29 and CT-30 against the pinned gateway
+  with the mock provider. CT-29 fails for the closed forms, with proposed dispositions that await the owner.
 
 **Phase 3** bounds the lists of a body while it is read: messages and content parts, stop sequences, and names per
 object. More of them than section 3.11 allows is 400 `invalid_request`, with `param` naming `messages` or `stop`, and
-without `param` for the names.
+without `param` for the names. The tools, tool calls and images of Phase 4 are bounded in the same way.
 
 ### 3.4 Output cap and `x-bdrouter-max-output-tokens`
 
@@ -523,6 +577,11 @@ rewrite parameters, including `max_completion_tokens` (BF-63, Verified (tag) by 
 deployed with every compatibility flag off, Core treats a reported drop or conversion as a gateway fault, and a
 model can be listed only after its cap has been verified against the real provider (contract tests CT-20 and
 CT-17). Details are in [ARCHITECTURE.md](./ARCHITECTURE.md).
+
+**Phase 4:** when an answer shows that the cap does not hold, Core withdraws the verification of the provider model
+and stops all its routes. That is the case when the gateway reports that it dropped or converted the cap, and when the
+provider itself counted more output tokens than the cap allowed. The way back is a new verification by staff (section
+5.7) and a new probe (section 5.9).
 
 CT-20 failed on the pinned image: the gateway sends 16 for any cap below 16, with every flag off and without a
 report. All tested values from 16 upwards arrived unchanged. That is the reason for the minimum. A client that asks
@@ -598,12 +657,12 @@ request record in the Management API (`GET /orgs/{org_id}/requests/{id}`, sectio
 
 ### 3.6 Streaming
 
-A request with `"stream": true` is answered with `content-type: text/event-stream`. Core parses the gateway's
-stream with a specification-compliant parser, decodes each chunk into its own typed representation and
-re-encodes it. Gateway bytes are never forwarded (ADR-04). **Phase 2** does this for text; the table and the notes
-below describe it. The tests are `apps/core/internal/inference/stream_integration_test.go` against a scripted gateway
-and `TestStreaming` in `tests/e2e/relay_test.go` against the pinned gateway and the mock provider. No real provider
-has been tried.
+A request with `"stream": true` is answered with `content-type: text/event-stream`. Core parses the gateway's stream
+with a specification-compliant parser, decodes each chunk into its own typed representation and re-encodes it. Gateway
+bytes are never forwarded (ADR-04). **Phase 2** built this for text and **Phase 4** added tool calls; the table and
+the notes below describe it. The tests are `apps/core/internal/inference/stream_integration_test.go` against a
+scripted gateway, `TestStreamedToolCalls` in `apps/core/internal/inference`, and `TestStreaming` in
+`tests/e2e/relay_test.go` against the pinned gateway and the mock provider. No real provider has been tried.
 
 ```mermaid
 sequenceDiagram
@@ -624,7 +683,7 @@ sequenceDiagram
 | Aspect | Behaviour |
 |---|---|
 | Framing | Core emits only `data:` lines, each followed by a blank line. It emits no `event:`, `id:` or `retry:` fields and no comments. |
-| Chunk shape | Each event is an OpenAI-shaped `chat.completion.chunk` object: `id`, `object`, `created`, `model` (the public slug), and `choices` with one element holding `index`, `delta` and `finish_reason`. `delta` holds `role` in the first chunk only, and the text in `content` or `refusal`. `id` and `created` are the same in every chunk of one response. The finish reason has a chunk of its own with an empty `delta`; its value is the one that the gateway reports. |
+| Chunk shape | Each event is an OpenAI-shaped `chat.completion.chunk` object: `id`, `object`, `created`, `model` (the public slug), and `choices` with one element holding `index`, `delta` and `finish_reason`. `delta` holds `role` in the first chunk only, the text in `content` or `refusal`, and pieces of tool calls in `tool_calls`. Each piece has the `index` of its call; the first piece of a call also has its `id`, `type` and function name, and the arguments come in parts. `id` and `created` are the same in every chunk of one response. The finish reason has a chunk of its own with an empty `delta`; its value is the one that the gateway reports. |
 | Heartbeat comments | Not forwarded. The gateway's native streams carry a `: heartbeat` comment line about once per second (BF-42, Verified (tag)); Core's parser drops comment lines. Whether Core emits keep-alive comments of its own is open (API-Q4). |
 | Usage chunk | The gateway always collects usage: for OpenAI-wire providers it forces usage reporting upstream and emits one final synthetic chunk carrying `usage` (BF-42, Verified (tag)); for other provider families this behaviour is Unverified and is covered per launch model by CT-17. Observed by CT-05: the gateway does this whatever `include_usage` says, and sends exactly one such chunk, directly before `[DONE]`; when the provider reported no usage, its `total_tokens` is 0. That chunk also carries the finish reason. Core captures the usage for billing and relays the finish reason without it. If the client sent `stream_options.include_usage: true`, Core then emits one more chunk with `"choices": []` and the `usage` object; otherwise the client gets no usage. When the usage is unknown, the chunk is left out even if the client asked for it (API-Q5). |
 | Terminator | A normally completed stream ends with `data: [DONE]`. If the usage has arrived and only the end marker of the gateway is missing, the stream counts as complete: it ends with `[DONE]` and is charged. |
@@ -706,7 +765,7 @@ configured with this in mind (section 3.12).
 
 ### 3.8 Embeddings and model listing
 
-None of the three endpoints of this section is built.
+The two model endpoints exist since Phase 4. `POST /v1/embeddings` is not built.
 
 #### 3.8.1 `POST /v1/embeddings`
 
@@ -758,18 +817,23 @@ Returns the models this key may use, from Core's own catalog. The gateway's mode
 
 | Aspect | Rule |
 |---|---|
-| Content | Models with status `active`, filtered by the key's `allowed_models` list when that list is set |
+| Content | Public chat models with status `active` and an active route, ordered by slug, filtered by the key's `allowed_models` list when that list is set. A `deprecated` model is not listed, although chat still serves it (API-Q19). A model without a price in force stays listed; chat answers 503 `pricing_unavailable` for it. |
+| Money and limits | No wallet and no balance is looked at. The call counts as one request of the minute and carries the request headers of section 3.10, not those for tokens. It takes no slot of the concurrency limit. |
+| Refusals | 401 `invalid_api_key`; 403 `permission_denied` without the scope `models.read`; 403 `account_suspended`; 429; 503 `service_unavailable` when the catalog cannot be read. Drain mode does not stop these endpoints. |
+| Age | Each process keeps the list for 10 seconds, and for up to 60 seconds more while the database cannot be read (working defaults). A change can appear that much later. |
 | `id` | The model slug |
-| `created` | Unix seconds; taken from the catalog |
-| `owned_by` | A label authored by Core from the catalog. Its exact source is fixed in the OpenAPI file. |
+| `created` | Unix seconds; when the model was created in the catalog |
+| `owned_by` | The slug of the provider in the catalog |
 | Pagination | None; the full list is returned |
 | Richer data | Prices, capabilities and context sizes are not part of this OpenAI-shaped response. They are published by the public catalog endpoints of the Management API (section 4.10). |
 
 #### 3.8.3 `GET /v1/models/{model...}`
 
 Returns one model object in the shape above. The path parameter is the slug and may contain a slash, written
-either literally or as `%2F` (section 2.2). A slug that does not exist, is not active, or is not usable by this
-key is answered with 404 `model_not_found`, so that the endpoint reveals nothing beyond what the list shows.
+either literally or as `%2F` (section 2.2). A slug that the list of this key does not show is answered with 404
+`model_not_found`, whatever the reason, so that the endpoint reveals nothing beyond what the list shows.
+
+Tests: `apps/core/internal/inference/models_integration_test.go`.
 
 ### 3.9 Errors
 
@@ -819,7 +883,7 @@ not loop on a condition that only a top-up can fix.
 
 | Situation | Response | Stored as a request record |
 |---|---|---|
-| Drain mode is on (planned gateway restart, section 5.19; not built) | 503 `service_unavailable` with `retry-after` | No |
+| Drain mode is on (planned gateway restart, section 5.19), for chat completions only | 503 `service_unavailable` with `retry-after: 30`, normally before the key is looked at. The reserve statement decides it finally, so a request that passed the first check can still be refused there; it leaves no trace either. | No |
 | Key malformed, unknown, wrong secret, revoked or expired | 401 `invalid_api_key` | No |
 | Key lacks the required scope, or the client IP is outside the key's allow-list | 403 `permission_denied` | No |
 | Organization suspended or closed | 403 `account_suspended` | No |
@@ -827,21 +891,22 @@ not loop on a condition that only a top-up can fix.
 | Model slug unknown, for a key without `allowed_models` | 404 `model_not_found` with `param: "model"` | No |
 | The path, or the method on that path, is not an endpoint of this API; answered without authentication | 404 `not_found` | No |
 | Model exists but cannot be served now (no active route) | 503 `model_unavailable` | No |
+| Model is in the catalog but not offered: a draft, disabled or private | 404 `model_not_found`, like an unknown slug (API-Q12) | No |
 | Body is not valid JSON, a required field is missing, or a value is out of range | 400 `invalid_request` | No |
-| A rejected or unknown parameter, or a capability the model lacks | 400 `unsupported_parameter` | No |
-| Too many messages, content parts, stop sequences or names in an object (section 3.11) | 400 `invalid_request` | No |
+| A rejected or unknown parameter, a capability the model lacks, or a form that is closed for every model (section 3.3) | 400 `unsupported_parameter` with `param` | No |
+| Too many messages, content parts, stop sequences, tools, tool calls, images or names in an object (section 3.11) | 400 `invalid_request` | No |
 | Body larger than the limit | 413 `request_too_large`. A declared `content-length` above the limit is refused before the key is looked at. | No |
 | Too many requests without a valid key from one address | 429 `rate_limit_exceeded` with `retry-after`, before the key is looked at | No |
 | Requests or tokens per minute, of the key or of the organization | 429 `rate_limit_exceeded` with `retry-after` | No |
 | Per-organization concurrent request limit | 429 `concurrency_limit_exceeded` with `retry-after` | No |
-| No valid price or exchange rate, or the exchange rate is older than the configured maximum age (that check is not built) | 503 `pricing_unavailable` | No |
+| No valid price or exchange rate, or the exchange rate is older than the system setting `fx_max_age` | 503 `pricing_unavailable` | No |
 | The system settings cannot be read, and the last values are older than 30 seconds | 503 `service_unavailable`; a hold cannot be computed without them | No |
 | The hold is not affordable, or the organization is blocked because its available balance is zero or negative, and the wallet is active | 402 `insufficient_balance` | No |
 | The wallet is frozen or closed, whatever its balance | 403 `wallet_inactive`; refused before a hold is placed; not retryable. The admission update returns zero rows both for a shortage and for an inactive wallet; after a zero-row result Core reads the wallet status and answers 402 `insufficient_balance` for an active wallet and 403 `wallet_inactive` otherwise. Wallet status takes precedence over the balance block, so a frozen or closed wallet with a zero or negative balance is answered with 403, not 402. The cached entry (section 3.1) can only refuse early, never admit. A wallet that was just frozen may therefore still be answered 402 for up to 2 seconds, or pass on to the reserve statement, which refuses it. | No |
 | The gateway cannot be reached, or drops the request because its queue is full | 503 `service_unavailable`; hold released | Yes |
 | The gateway answers with a fault of its own | 502 `upstream_error`; hold released | Yes |
 | The answer of the gateway is lost or unreadable after the request was sent, so nobody knows what happened | 502 `upstream_error`, or the error event after the first chunk; the hold stays until the case is settled from gateway evidence ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 6.8) | Yes |
-| The gateway did not enforce the output cap (it reports a dropped parameter or a converted request) | 502 `upstream_error`, or the error event after the first chunk; hold released; route disabled; staff alerted | Yes |
+| The gateway did not enforce the output cap (it reports a dropped parameter or a converted request) | 502 `upstream_error`, or the error event after the first chunk; hold released; the verification of the cap is withdrawn, all routes of the provider model stop (section 3.4), and staff are alerted | Yes |
 | The gateway refuses by its own policy, or the platform's provider credential or quota fails | 503 `service_unavailable`; hold released; staff alerted. These are platform faults and are never relayed verbatim. | Yes |
 | The provider rejects the request as invalid, too long, or filtered | 400 `invalid_request`, `context_length_exceeded` (with `param: "messages"`) or `content_filter`; hold released | Yes |
 | The provider rate-limits or fails with no usage | 429 `rate_limit_exceeded` or 502 `upstream_error`; hold released. A 404 of the provider is 502 too: the customer's slug exists, so the fault is in the route. | Yes |
@@ -858,10 +923,11 @@ Requests rejected before a hold is placed (the rows marked "No") are not stored 
 per hour, organization, key and error code, and shows those counts at the usage endpoint (section 4.9). They are not
 counted yet; there are only the metrics of the process.
 
-**Order of the checks (Phase 3).** Client address; key, scope, organization and wallet (section 3.1); requests per
-minute and the concurrency limit; then the body is read and checked; the model list of the key; the model, its
-route, the output cap and the price; tokens per minute; the hold. A 429 for requests or concurrency can therefore
-come before a 400, and a request that is refused later still counts as one request.
+**Order of the checks (Phases 3 and 4).** Drain mode; client address; key, scope, organization and wallet (section
+3.1); requests per minute and the concurrency limit; then the body is read and checked; the model list of the key; the
+model and its route; the capabilities that the request needs; the output cap; the price and the rate; tokens per
+minute; the hold, which also decides about drain mode finally. A 429 for requests or concurrency can therefore come
+before a 400, and a request that is refused later still counts as one request.
 
 **Message rule.** Customer-visible messages are composed by Core from the fault domain, the status and the code.
 The gateway classifies its errors by fault domain (caller, policy, provider, gateway; BF-43, Verified (tag) for
@@ -890,7 +956,7 @@ row of the charging policy is to be confirmed by the owner (OD-03).
 | `x-bdrouter-max-output-tokens` | Chat completions for which a cap was computed, error answers included | The effective output cap (section 3.4) |
 | `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests` | Every answer, errors included, to a request whose key was accepted (section 3.1); not on a refusal of the key, the organization or the wallet | Request-rate limit, remaining requests in the current window, and the time until the window begins anew |
 | `x-ratelimit-limit-tokens`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-tokens` | The same answers, once the tokens of the request were counted | The same for the token-rate limit |
-| `retry-after` | 429 and 503 | Seconds to wait before retrying. For a rate limit of Core: until the window begins anew. For the concurrency limit, for a 503 and for a 429 of the provider: 5. Core does not pass on a value of the provider. |
+| `retry-after` | 429 and 503 | Seconds to wait before retrying. For a rate limit of Core: until the window begins anew. For the concurrency limit, for a 503 and for a 429 of the provider: 5. In drain mode: 30 (working default). Core does not pass on a value of the provider. |
 
 Notes:
 
@@ -930,9 +996,12 @@ since Phase 3.
 | Stop sequences | Constant of the code: 4 | 400 `invalid_request` with `param: "stop"` |
 | Names in one JSON object | Constant of the code: 64, for every object of the body at any depth, `metadata` and unknown fields included. A longer object costs memory out of proportion to its size. | 400 `invalid_request` |
 | Choices per request | Fixed at 1 | 400 `unsupported_parameter` |
-| Inline images | Only `data:` URIs; count and size limits are Core configuration | 400 or 413 |
+| Inline images | Constant of the code: 16 in all messages. Only `data:` URIs; their size counts towards the body. | 400 `invalid_request` with `param: "messages"`, or 413 |
+| Tools, and tool calls of one assistant message | Constants of the code: 128 each | 400 `invalid_request` with `param` `tools` or `messages` |
+| Function names, ids of tool calls, descriptions of functions and schemas | Constants of the code: 1 to 64 characters, 1 to 64 characters, 4,096 characters | 400 `invalid_request` |
+| Depth of a JSON schema | Constant of the code: 32 levels | 400 `invalid_request` |
 | Embedding inputs | Maximum items and maximum bytes are Core configuration | 400 or 413 |
-| Request duration | System setting `max_request_duration`; 5 minutes, which is also the largest value the database accepts. It covers the whole call, the wait for the first output of a stream included. The gateway's own request timeout is configured to fire first | 504 `upstream_timeout`, or the error event of a stream |
+| Request duration | System setting `max_request_duration`; 5 minutes, which is also the largest value. The Admin API accepts 270 to 300 seconds, so that a call of the gateway with its retry (at most 242 seconds in the template) ends first. It covers the whole call, the wait for the first output of a stream included. The gateway's own request timeout is configured to fire first | 504 `upstream_timeout`, or the error event of a stream |
 | Stream idle time | 60 seconds in the gateway's template, 90 seconds in Core from the first event on, so that the gateway's timeout fires first; `make bifrost-lint` checks the order | Mid-stream error event |
 | A client that does not read a stream | Constants of the code: 30 seconds for a piece of 64 KiB, and 4 MiB waiting (section 3.7) | Treated as a disconnect |
 | Parallel streams of one customer | The concurrency limit above. A stream whose client does not read can take about 8 MiB of Core's memory ([SECURITY.md](./SECURITY.md) section 20.2, item 25). | — |
@@ -945,7 +1014,7 @@ duration of a stream (BF-65, Verified (tag)).
 ### 3.12 Compatibility notes for OpenAI SDK users
 
 What works unchanged: pointing an OpenAI SDK at `{INFERENCE_BASE_URL}/v1` with a BDRouter key and calling chat
-completions (streaming or not), embeddings, and model list and retrieve. Only chat completions are built (section 3.2).
+completions (streaming or not), embeddings, and model list and retrieve. Embeddings are not built yet (section 3.2).
 
 What differs:
 
@@ -958,8 +1027,12 @@ What differs:
 | Output limit below 16 | — | Raised to 16 without error; see the header (provisional, API-Q26) |
 | `max_tokens` and `max_completion_tokens` | Either, depending on the model | Both accepted; the smaller applies |
 | `n` | Several choices possible | Must be absent or 1 |
-| Size of a request | — | Bounded numbers of messages, content parts, stop sequences and names per object, `metadata` included (section 3.11) |
+| Size of a request | — | Bounded numbers of messages, content parts, stop sequences, tools, tool calls, images and names per object, `metadata` included (section 3.11) |
 | Image input | `https` URLs or `data:` URIs | `data:` URIs only |
+| `tool_choice` with `required` or a named function | Supported | Rejected with 400 `unsupported_parameter` today (section 3.3) |
+| `reasoning_effort` | More words on some models | `low`, `medium` and `high`, as far as the model has them |
+| `logprobs`, `top_logprobs` | Supported on some models | Rejected with 400 `unsupported_parameter` |
+| Root of the parameters of a function | Any JSON schema | A closed list of members (section 3.3) |
 | `service_tier`, `store`, `audio`, non-text `modalities`, built-in tools, `web_search_options`, `prediction`, `prompt_cache_retention` | Supported on some models | Rejected with 400 `unsupported_parameter` |
 | `user`, `safety_identifier`, `metadata` | Sent to and used by the provider | Accepted, not forwarded, not stored |
 | Extra body fields | — | Rejected with 400 `unsupported_parameter` |
@@ -1006,7 +1079,7 @@ and has not run.
 | BF-46 | The gateway detects a caller disconnect and by default cancels the upstream call. | Verified (tag) | Drain-by-default rules of section 3.7 | CT-08 pass, CT-19 pass |
 | BF-51 | The gateway serves chat completions and embeddings natively; it has no moderations route. | Verified (main; identifier present at tag) | Endpoint scope | CT-04 pass; CT-18 fail: same point as CT-06 |
 | BF-55 | Caller-controlled headers and the body field `fallbacks` change gateway behaviour. | Verified (main; identifier present at tag) | No customer header is forwarded; `fallbacks` is rejected | CT-11 pass, CT-24 pass |
-| BF-63 | The compatibility plugin can drop or rewrite parameters, including the output cap, and convert request types. | Verified (tag), by reading | Compatibility flags off; cap verification before listing | CT-20 fail: a cap below 16 becomes 16, and a reasoning model loses sampling parameters, both outside the plugin and without a report |
+| BF-63 | The compatibility plugin can drop or rewrite parameters, including the output cap, and convert request types. | Verified (tag), by reading | Compatibility flags off; cap verification before listing | CT-20 fail: a cap below 16 becomes 16, and a reasoning model loses sampling parameters, both outside the plugin and without a report. CT-29 fail: a forced tool choice and some reasoning efforts are changed for some model names, also without a report. CT-30 (streamed tool calls) pass. |
 | BF-65 | Default request timeout 300 s, stream idle timeout 120 s; the request timeout does not bound a stream. | Verified (tag) | Explicit timeouts; limits of section 3.11 | CT-26 fail: the timers fire in the right order; the deviations are those of CT-09 |
 | BF-66 | The gateway can fetch customer-supplied content URLs server-side. | Verified (main; identifier present at tag) | `data:` URIs only | None dedicated; the rule is enforced and tested in Core |
 
@@ -1019,9 +1092,9 @@ API is what the customer console (`apps/web`) calls. It is a browser-session API
 server-to-server automation in the first release and does not accept API keys (API-Q22).
 
 **Phase 3** built sections 4.1 to 4.6. `management.yaml` describes every field of them; this document explains the
-rules. Sections 4.7 to 4.10 are designs without code. The API runs in development only, and emails go to the local
-mail catcher (OD-12). The pages of the customer console that the emails link to (`/verify-email` and
-`/reset-password`) do not exist yet.
+rules. **Phase 4** added section 4.10. Sections 4.7 to 4.9 are designs without code. The API runs in development only,
+and emails go to the local mail catcher (OD-12). The pages of the customer console that the emails link to
+(`/verify-email` and `/reset-password`) do not exist yet.
 
 ### 4.1 Session and CSRF model
 
@@ -1066,7 +1139,8 @@ The `type` value identifies the problem class and is not a link that clients sho
 `urn:bdrouter:problem:<code>`, chosen in Phase 1 because no domain is assumed; it is not a web address on a
 BDRouter domain unless the owner later decides so. The members `type`, `title`, `status`, `code` and `request_id` are
 always there. `detail` says more about the occurrence where there is more to say. `errors` comes with
-`validation_failed`, `resource_type` and `resource_id` with `idempotency_replay`.
+`validation_failed`, `resource_type` and `resource_id` with `idempotency_replay`, and `unmet` with
+`activation_rule_not_met`: the list of the conditions that are not met (section 5.9).
 
 The codes are the vocabulary of `management.yaml` and `admin.yaml` (API-Q21). They live in one Go package,
 `apps/core/internal/platform/problem`, for both APIs. `idempotency_replay` is also used by
@@ -1081,17 +1155,18 @@ The codes are the vocabulary of `management.yaml` and `admin.yaml` (API-Q21). Th
 | 403 | `csrf_failed` | CSRF token missing or wrong, or a request from another site |
 | 403 | `forbidden` | The principal may not perform this action. Admin API only, as long as every customer is the owner of the organization. |
 | 403 | `reauthentication_required` | An edit would give an API key more rights, and the password is missing (section 4.6) |
-| 403 | `self_approval_not_allowed`, `single_operator_cap_exceeded` | Admin API only (section 5.14) |
+| 403 | `self_approval_not_allowed`, `single_operator_cap_exceeded`, `guard_rail_exceeded` | Admin API only (section 5.14) |
 | 404 | `not_found` | The endpoint or the resource does not exist, or the resource is not visible to the caller |
 | 409 | `conflict` | The request conflicts with the current state; `detail` says how |
 | 409 | `idempotency_replay` | Replay of a completed secret-bearing request; carries `resource_type` and `resource_id` |
 | 409 | `idempotency_in_progress`, `idempotency_key_reused` | Section 2.7, rule 5 |
 | 409 | `approval_not_pending`, `approval_precondition_failed` | Admin API only (section 5.14) |
+| 409 | `activation_rule_not_met` | Admin API only: a model or a route does not start (sections 5.8 and 5.9); carries `unmet` |
 | 413 | `request_too_large` | The request body is larger than the limit (section 2.1) |
 | 422 | `validation_failed` | A field, a query parameter or a header failed validation; see `errors` |
 | 429 | `rate_limited` | Throttled; see `retry-after` |
 | 500 | `internal_error` | Unexpected failure |
-| 503 | `service_unavailable` | A dependency is unavailable, or Core is too busy: too many password checks at once, a full mail queue, or an audit log that did not come free within 3 seconds. Carries `retry-after` when a wait is known. |
+| 503 | `service_unavailable` | A dependency is unavailable, or Core is too busy: too many password checks at once, a full mail queue, or an audit log or another row that somebody else kept locked for more than 3 seconds. Carries `retry-after` when a wait is known. |
 
 An unverified address has no code of its own, because an answer that differs from a wrong password would tell a
 stranger about the account. An endpoint that needs a code of its own later (such as
@@ -1352,38 +1427,49 @@ Notes:
 
 ### 4.10 Public catalog
 
-Not built.
+**Phase 4** built these endpoints. No page of the customer console uses them yet.
 
-These endpoints need no authentication and are cacheable. They are the data source of the public marketplace
-pages. In the first release "marketplace" means a public catalog of models with prices, operated by BDRouter
-only; anything beyond that is an owner decision (OD-09).
+These endpoints need no authentication, read no cookie and are cacheable. They are the data source of the public
+marketplace pages. In the first release "marketplace" means a public catalog of models with prices, operated by
+BDRouter only; anything beyond that is an owner decision (OD-09).
 
 | Method and path | Purpose | Request fields | Response |
 |---|---|---|---|
-| `GET /catalog/models` | List public models | Optional filters `modality`, `provider`, `family`; pagination | `data[]` of catalog model objects |
-| `GET /catalog/models/{slug...}` | One public model; the slug may contain a slash (section 2.2) | — | Catalog model object |
-| `GET /catalog/providers` | List providers that have public models | — | `data[]`: `slug`, `display_name` |
+| `GET /catalog/models` | List public models, newest first | Optional filters `modality`, `provider` (the slug), `family` (the whole name); pagination | `data[]` of catalog model objects |
+| `GET /catalog/models/{slug...}` | One public model; the slug may contain a slash (section 2.2) | — | Catalog model object; 404 `not_found` for a model that the list does not show |
+| `GET /catalog/providers` | List providers that have listed models, ordered by slug, on one page | — | `data[]`: `slug`, `display_name` |
 
 Catalog model object:
 
 | Field group | Fields |
 |---|---|
-| Identity | `slug`, `display_name`, `description`, `family`, `modality` (`chat` or `embedding`), `status` |
+| Identity | `slug`, `display_name`, `description`, `family`, `modality` (`chat` or `embedding`; only chat models are listed today), `status` (always `active`) |
 | Provider | `provider`: `slug`, `display_name` |
-| Capabilities | `capabilities`: `streaming`, `tools`, `vision`, `json_mode`, `reasoning`, `prompt_caching`; `context_window`, `max_output_tokens`, `default_output_cap` |
-| Price | `pricing`: `input_usd_per_mtok`, `output_usd_per_mtok`, `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from` |
+| Capabilities | `capabilities`: `streaming`, `sampling`, `tools`, `forced_tool_choice`, `json_object`, `json_schema`, `vision`, `prompt_caching` and the list `reasoning_efforts`; `context_window` (can be `null`), `max_output_tokens`, `default_output_cap` |
+| Price | `pricing`: `input_usd_per_mtok`, `output_usd_per_mtok`, `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from`; `null` for a model that has no price in force |
 
 Rules:
 
-- Only models with visibility `public` are returned. How a `private` model is made available to particular
-  organizations is not defined for the first release (API-Q12).
+- The list has the same models as `GET /v1/models` (section 3.8.2): public chat models with status `active` and an
+  active route. How a `private` model is made available to particular organizations is not defined for the first
+  release; it is served to nobody (API-Q12).
+- `capabilities` says what a request can use today (section 3.3). A form that is closed for every model is not shown,
+  whatever staff wrote into the catalog. A name that is missing means no.
+- `max_output_tokens` is the smaller of the model's maximum and the platform-wide cap, and `default_output_cap` is never
+  above it.
+- A model without a price stays listed with `pricing` `null`. Chat answers 503 `pricing_unavailable` for it.
 - Prices are the public list prices in USD per 1,000,000 tokens. When a model is priced as cost plus a markup,
-  the catalog shows the resulting list price and never the provider cost or the markup.
+  the catalog shows the resulting list price and never the provider cost or the markup. The exchange rate, the name of
+  the model at the provider, the name of the gateway and the result of a probe are not shown either.
 - The amount charged in the wallet currency is the list price converted at the exchange rate in force when the
   request is made ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). Whether the catalog also publishes the current rate
   or indicative prices in the wallet currency is open (API-Q13, tied to OD-01).
-- Responses carry cache validators so that pages and intermediaries can cache them; a price change becomes
-  visible when its version takes effect.
+- Answers carry a strong `etag` and `cache-control: public, max-age=60`; a request with `if-none-match` can get 304.
+  Errors carry `no-store`. A wrong filter is 422, and a catalog that cannot be read is 503 with `retry-after`.
+- Core answers from memory. A change, also a price that takes effect, can appear 10 seconds later, up to 70 seconds
+  later while the database cannot be read, and 60 seconds more in a cache. These are working defaults.
+- The endpoints have no limit of their own per client address (API-Q29).
+- Test: `TestPublicCatalog` in `apps/core/internal/management/catalog_integration_test.go`.
 
 ### 4.11 Later groups
 
@@ -1413,13 +1499,16 @@ onto REST resources and become final when the phase that implements a group adds
 that those documents require but that have no endpoint yet are listed in section 9 (API-Q15) instead of being invented
 here.
 
-**Phase 3** built sections 5.4, 5.5, 5.11 to 5.14, 5.16 (without `GET /usage`) and 5.18. The other endpoint groups are
-marked "Not built". The API runs in development only.
+**Phase 3** built sections 5.4, 5.5, 5.11 to 5.14, 5.16 (without `GET /usage`) and 5.18. **Phase 4** built sections 5.6 to
+5.10, 5.19 and 5.20. The other endpoint groups are marked "Not built". The API runs in development only. The staff
+console has screens for the groups of Phase 4 as well.
 
 The Admin API and the operator commands use a database role of their own, `bdrouter_staff`. The processes that serve
 customers use `bdrouter_app`, which has no right on the tables of staff and only reads what staff decide. In turn the
 Admin API can read no password hash, key hash or second factor of a customer, and it cannot change a balance or the
-ledger. What is still open between `edge`, `api` and `worker` is in [SECURITY.md](./SECURITY.md), section 9.1.
+ledger. Since Phase 4 the `worker` has a role of its own too, `bdrouter_worker`; `edge` and `api` still share
+`bdrouter_app`, which can write the balance column of a wallet. What is open there is in [SECURITY.md](./SECURITY.md),
+section 9.1.
 
 ### 5.1 Listener, staff session and TOTP
 
@@ -1433,7 +1522,8 @@ ledger. What is still open between `edge`, `api` and `worker` is in [SECURITY.md
 | Roles | A fixed set: `owner`, `finance`, `support`, `catalog`, `readonly` (section 5.2). No custom roles in the first release. |
 | First staff user | Created from the command line (`bdrouter staff create`), not through the API. `bdrouter staff reset-password` and `reset-totp` help somebody who is locked out: both print a new password and end every session, and the second one also removes the factor and the recovery codes. The API has no endpoint for either. |
 | Impersonation | Not offered. Staff cannot act as a customer in the first release. |
-| Audit | Every write is recorded in the append-only, hash-chained audit log with actor, target, and redacted before and after values (section 5.18). Reading customer data is recorded too (sections 5.11 to 5.13 and 5.16), except a list of wallets or requests that no filter ties to an organization; without its audit row the data is not returned. |
+| Audit | Every write is recorded in the append-only, hash-chained audit log with actor, target, and redacted before and after values (section 5.18). Reading customer data is recorded too (sections 5.11 to 5.13 and 5.16), except a list of wallets or requests that no filter ties to an organization; without its audit row the data is not returned. Reads of the catalog, prices, rates, settings and gateway health are not recorded, because they show no customer data. |
+| Waiting for a lock | A write waits at most 3 seconds for a row that somebody else has locked, then answers 503 `service_unavailable` with `retry-after` (a constant of the code; working default). Test: `TestStaffDoNotWaitForeverForTheEdge` in `apps/core/internal/admin/locks_integration_test.go`. |
 | Slow reads | A `GET` that takes longer than 15 seconds is ended with 503 `service_unavailable` (a constant of the code; working default). |
 | Maker-checker | Financially sensitive writes do not take effect directly. They create an approval request that a second staff user must approve (section 5.3). The one exception is the review of a customer-filed top-up claim, where the customer is the maker and one staff user with the finance capability decides (sections 5.3 and 5.15). |
 | Errors, pagination, idempotency | As the Management API: problem details (section 4.2), cursor pagination (section 2.6), `Idempotency-Key` on `POST` (section 2.7). |
@@ -1441,14 +1531,16 @@ ledger. What is still open between `edge`, `api` and `worker` is in [SECURITY.md
 ### 5.2 Roles and permission matrix
 
 The matrix is fixed for the first release. **Phase 3** has the rows for staff users, organizations, wallets (view),
-requests and the audit log, and the groups "Users" and "Approvals" of the second table. `admin.yaml` holds what is
-built as `x-bdrouter-permissions`; tests compare it with the code (`TestTheMatrixIsThatOfTheContract`) and try
-every role on every endpoint (`TestEveryRoleOnEveryEndpointWithRealSessions`).
+requests and the audit log, and the groups "Users" and "Approvals" of the second table. **Phase 4** adds the rows for
+system settings, for the catalog, routes and probes, and for prices and FX, and the group "Gateway health".
+`admin.yaml` holds what is built as `x-bdrouter-permissions`; tests compare it with the code
+(`TestTheMatrixIsThatOfTheContract`) and try every role on every endpoint
+(`TestEveryRoleOnEveryEndpointWithRealSessions`).
 
 | Capability | owner | finance | support | catalog | readonly |
 |---|---|---|---|---|---|
 | Staff users and roles | write | — | — | — | — |
-| System settings, drain mode | write | — | — | — | read |
+| System settings, drain mode (change; two raises need an approval) | write | approve | — | — | read |
 | Catalog, routes, probes | write | read | read | write | read |
 | Prices and FX (request) / (approve) | both | both | read | request only | read |
 | Orgs: view / suspend / limits | all | view | all | view | view |
@@ -1461,13 +1553,13 @@ every role on every endpoint (`TestEveryRoleOnEveryEndpointWithRealSessions`).
 An approver must be a different person from the requester, except in single-operator mode (section 5.3).
 
 Four endpoint groups are not named in the matrix. This document maps them as follows, to be confirmed
-(API-Q14). The rows for users and approvals are built in this form:
+(API-Q14). The rows for users, approvals and gateway health are built in this form:
 
 | Group | Mapped to matrix row | Result |
 |---|---|---|
 | Users (view, disable) | Orgs: view / suspend / limits | View: all roles. Disable: `owner`, `support`. |
 | Payments and refunds (list, view) | Wallets and ledger (view) | `owner`, `finance`, `support`, `readonly` |
-| Approvals (list, view) | The row of the approval's kind | A staff user sees the approvals of the kinds they may read, request or approve: `price_change`, `fx_change` and `org_limit_change` for all roles; `manual_topup`, `wallet_adjustment`, `goodwill_credit` and `refund` for `owner`, `finance` and `support`. A request of another kind is answered with 404. |
+| Approvals (list, view) | The row of the approval's kind | A staff user sees the approvals of the kinds they may read, request or approve: `price_change`, `fx_change` and `org_limit_change` for all roles; `setting_change` for `owner`, `finance` and `readonly`; `manual_topup`, `wallet_adjustment`, `goodwill_credit` and `refund` for `owner`, `finance` and `support`. A request of another kind is answered with 404. |
 | Gateway health | Catalog, routes, probes (read) | All roles |
 
 A request by a role that lacks the capability is refused with 403 `forbidden` and recorded as a security event.
@@ -1481,8 +1573,8 @@ ledger transaction of type `adjustment`, `goodwill_credit`, `refund`, `writeoff`
 and every staff-entered `topup`, references its approved request (invariant I9); a `topup` that follows a
 customer-filed claim is covered by invariant I6.
 
-**Phase 3** builds the mechanism and one kind, `org_limit_change`. Requests of the other kinds can be read (the
-development seed has approved prices and rates) but not made or decided through the API: a decision on one is
+**Phase 3** built the mechanism and the kind `org_limit_change`. **Phase 4** added `price_change`, `fx_change` and
+`setting_change`. Requests of the other kinds can neither be made nor decided through the API: a decision on one is
 refused with 403 `forbidden`.
 
 | Write | Approval kind | Created by | May request | May approve | Effect when approved |
@@ -1491,6 +1583,7 @@ refused with 403 `forbidden`.
 | New model price version | `price_change` | `POST /model-prices` | `owner`, `finance`, `catalog` | `owner`, `finance` | Same |
 | New FX rate version | `fx_change` | `POST /fx-rates` | `owner`, `finance`, `catalog` | `owner`, `finance` | Inserts the new rate and closes the previous one |
 | Organization limit change | `org_limit_change` | `PUT /orgs/{org_id}/limits` | `owner`, `support` | `owner`, `support` (as built; API-Q14) | Updates the organization's limits |
+| Raising `price_guard_rail_bps` or `single_operator_daily_cap_micros` | `setting_change` | `PUT /system-settings/{key}` | `owner` | `owner`, `finance` | Sets the new value. Always needs two people. |
 | Refund | `refund` | `POST /payments/{id}/refunds` | `owner`, `finance`, `support` | `owner`, `finance` | Posts the refund to the ledger |
 | Staff-entered manual top-up (no customer claim) | `manual_topup` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the top-up to the ledger |
 | Wallet adjustment | `wallet_adjustment` | Endpoint not yet placed (API-Q15) | `owner`, `finance`, `support` | `owner`, `finance` | Posts the ledger type named in the payload (`adjustment`, or a staff-initiated `writeoff`, `reversal` or `chargeback`) with its mandatory reason. A credit-direction adjustment increases `non_refundable_micros` unless the payload explicitly marks it refundable. |
@@ -1502,7 +1595,8 @@ before refunds are built (Q16 of [BILLING_DESIGN.md](./BILLING_DESIGN.md)).
 
 Writes that take effect immediately (audited, no approval): staff user management (which raises an alert), catalog
 edits (providers, provider models, models, routes) and probes, organization suspension, user disabling,
-reconciliation item status, system settings including drain mode.
+reconciliation item status, system settings including drain mode (except the two raises above), and the withdrawal of a
+price or rate version that has not begun (section 5.10).
 
 Further rules:
 
@@ -1515,12 +1609,14 @@ Further rules:
 - **Guard rails on prices and FX.** Every provider price, model price and FX version requires an approved
   approval request; no version takes effect on the requester's own authority. A change beyond the configured
   percentage (a system setting) can never be approved under the single-operator exception: it needs a second,
-  different staff user. (Not built; prices and rates come from the development seed only.)
+  different staff user. Phase 4 built this: the setting is `price_guard_rail_bps` (500, that is 5 %; working default),
+  and section 5.10 lists every reason that needs a second person. That two people are needed is a rule of Core. The
+  database checks that a version has an approved request, not that two people made it.
 - **Single-operator mode.** While exactly one active staff user exists, that user may approve their own requests.
   Such approvals are marked `single_operator`, are limited by a per-day amount cap (system setting
   `single_operator_daily_cap_micros`; 0 as the working default, so no amount at all), and appear in a daily review
   list. This is a temporary exception; staffing for maker-checker is an owner decision (OD-17). It never applies to
-  a price or FX change beyond the guard-rail percentage.
+  a price or FX change beyond the guard-rail percentage, nor to a `setting_change`.
 - **Settling period.** For seven days after somebody created, enabled, disabled or gave a role to an account in the
   Admin API, no approval between two people counts in which it is the requester or the approver. It can still request,
   reject and cancel. For seven days after an account was disabled there, nobody approves an own request either. Without
@@ -1567,67 +1663,83 @@ of section 5.3. The list and the single view are not recorded in the audit log.
 
 ### 5.6 Providers
 
-Not built.
-
 These endpoints edit Core's catalog only. They never change the gateway: providers, platform keys and routing
 profiles of the gateway are declared in a configuration file that is deployed with it (ADR-29), and Core never
 writes to the gateway. A provider record in Core must name a provider that the gateway configuration declares
 (`gateway_provider_name`); the route probe of section 5.9 is what proves that the two agree.
 
+The four groups of sections 5.6 to 5.9 are audited, have no `DELETE`, and take `Idempotency-Key` on creation.
+
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /providers` | List providers | Pagination; optional `status` | `data[]` of provider objects | All |
-| `POST /providers` | Create a provider record | `slug`, `display_name`, `gateway_provider_name`, `kind` (`builtin`, `custom`), `byok_supported` | 201: provider object | `owner`, `catalog` |
+| `POST /providers` | Create a provider record | `slug`, `display_name`, `gateway_provider_name`, `kind` (`builtin`, `custom`) | 201: provider object. 409 `conflict` when the slug or the name in the gateway is taken. | `owner`, `catalog` |
 | `GET /providers/{id}` | One provider | — | Provider object | All |
-| `PATCH /providers/{id}` | Edit or disable | Any of `display_name`, `gateway_provider_name`, `status` (`active`, `disabled`), `byok_supported` | Updated provider object | `owner`, `catalog` |
+| `PATCH /providers/{id}` | Edit or disable | Any of `display_name`, `status` (`active`, `disabled`) | Updated provider object with `stopped_routes`, the ids of the routes that this change stopped | `owner`, `catalog` |
 
-Provider object: the request fields plus `id`, `status`, `created_at`, `updated_at`. `byok_supported` may be
-true only for `builtin` providers (422 otherwise). No endpoint accepts, stores or returns a provider API key:
-platform keys live only in the gateway's deployment secrets.
+Provider object: the request fields plus `id`, `status`, `created_at`, `updated_at`. The slug, the kind and the name
+in the gateway never change: another name there is another provider, about which nothing is verified. Disabling a
+provider stops its active routes at once; enabling it again starts none. The column `byok_supported` exists, but no
+endpoint shows or sets it. No endpoint accepts, stores or returns a provider API key: platform keys live only in the
+gateway's deployment secrets.
 
 ### 5.7 Provider models
-
-Not built.
 
 A provider model is one upstream model at one provider, with the facts Core needs to bound and bill requests.
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /provider-models` | List | Pagination; optional `provider_id`, `modality`, `status` | `data[]` | All |
-| `POST /provider-models` | Create | `provider_id`, `upstream_model_id`, `modality` (`chat`, `embedding`), `context_window`, `max_output_tokens`, `default_output_cap`, `capabilities` | 201 | `owner`, `catalog` |
+| `POST /provider-models` | Create | `provider_id`, `upstream_model_id`, `modality` (`chat`, `embedding`), `context_window`, `max_output_tokens`, `default_output_cap`, `capabilities` | 201; status `active`, nothing verified. 409 on a duplicate, 422 for an unknown `provider_id`. | `owner`, `catalog` |
 | `GET /provider-models/{id}` | One | — | Provider model object | All |
-| `PATCH /provider-models/{id}` | Edit | Any creation field except `provider_id` and `upstream_model_id`; also `usage_reliability` (`verified`, `unverified`), `cap_verified`, `on_disconnect` (`drain`, `cancel`), `cancel_billing` (`full`, `partial`, `none`, `unknown`), `status` (`active`, `disabled`, `deprecated`) | Updated object | `owner`, `catalog` |
+| `PATCH /provider-models/{id}` | Edit | `reason` (10 to 1,000 characters, always required), and any creation field except `provider_id` and `upstream_model_id`; also `usage_reliability` (`verified`, `unverified`), `cap_verified`, `status` (`active`, `disabled`, `deprecated`), `seen_updated_at` | Updated object with `stopped_routes`. 409 `conflict` when the object has changed since `seen_updated_at`. | `owner`, `catalog` |
 
 Rules enforced by the API:
 
-- `on_disconnect: "cancel"` is accepted only when `cancel_billing` is `partial` or `none`; the default
-  `unknown` forces `drain` (ADR-16).
+- `max_output_tokens` and `default_output_cap` are required for a chat model, at least 16, the second one at most the
+  first. They are `null` for an embedding model.
+- `capabilities` has the names of section 3.3, all optional: the booleans `streaming`, `sampling`, `tools`,
+  `forced_tool_choice`, `json_object`, `json_schema`, `vision` and `prompt_caching`, the list `reasoning_efforts`, and
+  `image_input_tokens` (1 to 100,000), the largest number of input tokens that one image can cost, which goes with
+  `vision`. An edit gives all of them; a name that is left out is withdrawn.
 - `usage_reliability` and `cap_verified` record the result of the real-provider smoke test for that model
-  (contract test CT-17). They gate listing (section 5.8).
+  (contract test CT-17). They gate listing (section 5.8). Setting one of them to verified is a request of its own and
+  needs `seen_updated_at`, the `updated_at` that the person has read, because a verification holds for the values that
+  were read (422 without it).
+- Another modality, a higher `max_output_tokens`, a new capability, a new reasoning word or a lower
+  `image_input_tokens` takes both verifications back, and the routes of the provider model stop. `prompt_caching` does
+  not count. The routes also stop when somebody withdraws a verification or disables the provider model. The answer names
+  them in `stopped_routes`.
+- Core takes back `cap_verified` by itself when an answer or a probe shows that the cap does not hold (sections 3.4 and
+  5.9).
+- The policy of a disconnect (`on_disconnect`, `cancel_billing`; ADR-16) is not in the API. The columns exist, and every
+  model drains.
 - `(provider_id, upstream_model_id)` is unique (409 on a duplicate).
+- Tests: `TestStaffPutAModelIntoTheCatalog` in `apps/core/internal/admin/catalog_test.go` and
+  `TestAVerificationHoldsForWhatWasRead` in `apps/core/internal/backoffice/catalog_integration_test.go`.
 
 ### 5.8 Models
-
-Not built.
 
 A model is the public catalog entry that customers address by slug.
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /models` | List, including drafts and disabled models | Pagination; optional `status`, `modality`, `visibility` | `data[]` | All |
-| `POST /models` | Create in status `draft` | `slug`, `display_name`, `description`, `family`, `modality`, `visibility` (`public`, `private`) | 201 | `owner`, `catalog` |
-| `GET /models/{id}` | One, with its routes and current price version | — | Model object | All |
+| `POST /models` | Create in status `draft` | `slug`, `display_name`, `description`, `family`, `modality`, `visibility` (`public`, `private`) | 201; 409 `conflict` when the slug is taken | `owner`, `catalog` |
+| `GET /models/{id}` | One, with its routes and current price version | — | Model object plus `routes[]`, `price` (the list price in force or `null`) and `unmet[]` | All |
 | `PATCH /models/{id}` | Edit or change status | Any of `display_name`, `description`, `family`, `visibility`, `status` (`draft`, `active`, `deprecated`, `disabled`) | Updated object | `owner`, `catalog` |
+
+The slug and the modality of a model never change, and a slug is never free again.
 
 Activation rule: a model can be set to `active` only if it has an active route that has been probed
 successfully and whose provider model has `usage_reliability = verified` and `cap_verified = true`. Otherwise
-the request is refused with 409 and the unmet conditions are listed. A model without a valid price version or
+the request is refused with 409 `activation_rule_not_met`, and `unmet` lists the unmet conditions (section 5.9). The
+database enforces the rule as well. Only an `active` model can become `deprecated` (409 `conflict` otherwise); a
+deprecated one is still served and no longer listed. A price is no condition: a model without a valid price version or
 with no valid exchange rate is not servable either: inference requests for it fail closed with 503
 `pricing_unavailable`. Admin paths address models by `id`, so the slash in slugs is not an issue here.
 
 ### 5.9 Routes and probe
-
-Not built.
 
 A route binds a model to a provider model through a gateway profile (the first release has one profile,
 `managed-default`).
@@ -1635,19 +1747,41 @@ A route binds a model to a provider model through a gateway profile (the first r
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /routes` | List | Pagination; optional `model_id`, `provider_model_id`, `status` | `data[]` | All |
-| `POST /routes` | Create in status `disabled` | `model_id`, `provider_model_id`, `gateway_profile_id`, `priority`, `weight` | 201 | `owner`, `catalog` |
-| `GET /routes/{id}` | One | — | Route object including `last_probe_at`, `last_probe_status`, `last_probe_error` | All |
-| `PATCH /routes/{id}` | Edit or change status | Any of `priority`, `weight`, `status` (`active`, `disabled`) | Updated object | `owner`, `catalog` |
-| `POST /routes/{id}/probe` | Queue a minimal test request through the gateway on this route. The Admin API process does not call the gateway; the worker process executes the probe. | — | 202: the route object; the result appears in `last_probe_at`, `last_probe_status` and `last_probe_error` (read with `GET /routes/{id}`) once the worker has run it | `owner`, `catalog` |
+| `POST /routes` | Create in status `disabled` | `model_id`, `provider_model_id`, optional `gateway_profile_id` (default: the managed profile) | 201; 409 `conflict` when the two have different modalities, 422 for an unknown id | `owner`, `catalog` |
+| `GET /routes/{id}` | One | — | Route object | All |
+| `PATCH /routes/{id}` | Start or stop | `status` (`active`, `disabled`) | Updated object | `owner`, `catalog` |
+| `POST /routes/{id}/probe` | Queue a minimal test request through the gateway on this route. The Admin API process does not call the gateway; the worker process executes the probe. | — | 202: the route object; the result appears in `probe` and in `last_probe_at`, `last_probe_status` and `last_probe_error` (read with `GET /routes/{id}`) once the worker has run it. 409 for an embedding model; 429 above 60 probes per hour. | `owner`, `catalog` |
+
+Route object: `id`, `model_id`, `model_slug`, `provider_model_id`, `provider_slug`, `upstream_model_id`,
+`gateway_profile_id`, `gateway_profile` (its name), `status`, `last_probe_at`, `last_probe_status`, `last_probe_error`,
+`unmet[]`, `probe` (the last probe that somebody requested: `status` `queued`, `running`, `passed` or `failed`, `error`,
+`requested_at`, `finished_at`; or `null`), `created_at`, `updated_at`. The three `last_probe_*` fields also show the
+drift check.
 
 Rules:
 
-- A route cannot become `active` without a successful probe through the gateway (ADR-29). Activation without
-  one is refused with 409.
-- At most one route per model is active in the first release; activating a second is refused with 409.
+- A route cannot become `active` without a successful probe through the gateway (ADR-29) within the last hour (working
+  default). Activation is refused with 409 `activation_rule_not_met` while `unmet` is not empty:
+
+  | Word in `unmet` | Meaning |
+  |---|---|
+  | `provider_disabled`, `provider_model_disabled`, `profile_disabled` | Something that the route rests on is disabled |
+  | `modality_differs` | The model and the provider model have different modalities |
+  | `usage_not_verified`, `cap_not_verified` | Section 5.7 |
+  | `route_not_probed`, `probe_failed`, `probe_outdated` | No probe, a failed last check, or one older than an hour |
+  | `price_not_confirmed` | The list price was requested before the route was made, or the route would sell below cost and the list price was requested before that provider price existed. The way back is to request the list price again. |
+  | `no_active_route` | For a model only (section 5.8) |
+
+- Make the route before the price: the approval of a list price confirms it for the routes that existed when it was
+  requested.
+- At most one route per model is active in the first release; activating a second is refused with 409 `conflict`.
+- Migration 0018 stopped every route that was active before it. Each has to be probed and started again.
 - A probe request is queued and executed by the worker process, because the Admin API process holds no gateway
-  credential and has no route to the gateway network ([SECURITY.md](./SECURITY.md)). The 202 response shape
-  above is a proposal and is fixed in the OpenAPI file.
+  credential and has no route to the gateway network ([SECURITY.md](./SECURITY.md)). While a probe of the route is
+  queued or running, another request gets the same 202 and starts nothing.
+- A failed probe has one word in `error`, never a text of the gateway. `cap_not_enforced` and `output_above_cap` withdraw
+  `cap_verified` and stop every route of the provider model. `worker_lost` and `gateway_unreachable` say nothing about
+  the route and change none of the `last_probe_*` fields. `admin.yaml` lists the other words (`ProbeError`).
 - A probe is a real upstream call on the platform's account. It creates no request record and no usage record,
   and it is not charged to any customer. Core marks it in the gateway's log metadata with the header
   `x-bf-lh-purpose` (value `probe`, `canary` or `drift-check`; the `x-bf-lh-*` mechanism is BF-55, Verified
@@ -1655,36 +1789,64 @@ Rules:
   reconciliation counts its cost per provider as a platform expense and includes it in the provider spend-rate
   alarm ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). The drift check carries the same mark. So does the per-profile
   canary, but it never reaches a provider and costs nothing (section 5.20).
-- A background drift check repeats the verification for every active route; its result is part of gateway
-  health (section 5.20).
-- `priority` and `weight` are stored for the later introduction of fallback chains and have no effect while one
-  route is active.
+- A background drift check repeats the verification for every active route, every 15 minutes (`DRIFT_CHECK_INTERVAL`;
+  working default); its result is part of gateway health (section 5.20). A failure raises an alert and does not stop the
+  route, except when the output cap does not hold.
+- The columns `priority` and `weight` exist for the later introduction of fallback chains. The API does not have them.
+- Tests: `TestStaffPutAModelIntoTheCatalog` in `apps/core/internal/admin/catalog_test.go`, `TestTheLimitOfProbes` in
+  `apps/core/internal/backoffice/catalog_integration_test.go`, and `TestProbeInTheSplitProcesses` in
+  `tests/e2e/catalog_test.go`. No test has used a real provider.
 
 ### 5.10 Provider prices, model prices and FX rates
 
-Not built.
-
 Price and rate rows are immutable versions: a change inserts a new version and closes the previous one. There is
-no `PATCH` and no `DELETE`. Every creation is an approval request (section 5.3).
+no `PATCH` and no `DELETE`. Every creation is an approval request (section 5.3). A version whose time has not come yet
+can be withdrawn.
 
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
-| `GET /provider-prices` | Versions of what BDRouter pays a provider | Pagination; `provider_model_id`; optional `at` (a point in time) | `data[]` of provider price versions | Read: all |
-| `POST /provider-prices` | Request a new version | `provider_model_id`, `input_usd_per_mtok`, `output_usd_per_mtok`, optional `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from`, `source`, `reason` | 202: approval (`price_change`) | Request: `owner`, `finance`, `catalog` |
-| `GET /model-prices` | Versions of the public list price of a model | Pagination; `model_id`; optional `at` | `data[]` of model price versions | Read: all |
+| `GET /provider-prices` | Versions of what BDRouter pays a provider | Pagination; optional `provider_model_id`, `at` (a point in time), `approval_request_id` | `data[]` of provider price versions | Read: all |
+| `POST /provider-prices` | Request a new version | `provider_model_id`, `input_usd_per_mtok`, `output_usd_per_mtok`, optional `cached_read_usd_per_mtok`, `cached_write_usd_per_mtok`, `per_request_usd`, `effective_from`; `source`, `reason` | 202: approval (`price_change`) | Request: `owner`, `finance`, `catalog` |
+| `GET /model-prices` | Versions of the public list price of a model | Pagination; optional `model_id`, `at`, `approval_request_id` | `data[]` of model price versions | Read: all |
 | `POST /model-prices` | Request a new version | `model_id`, `pricing_mode` (`fixed`, `cost_plus`), `markup_bps` (for `cost_plus`), the five price fields (for `fixed`), `effective_from`, `reason` | 202: approval (`price_change`) | Request: `owner`, `finance`, `catalog` |
-| `GET /fx-rates` | Versions of the exchange rate | Pagination; optional `base_currency`, `quote_currency`, `at` | `data[]` of rate versions | Read: all |
+| `GET /fx-rates` | Versions of the exchange rate | Pagination; optional `base_currency`, `quote_currency`, `at`, `approval_request_id` | `data[]` of rate versions | Read: all |
 | `POST /fx-rates` | Request a new version | `base_currency`, `quote_currency`, `mid_rate`, `spread_bps`, `effective_from`, `source`, `reason` | 202: approval (`fx_change`) | Request: `owner`, `finance`, `catalog` |
+| `POST /provider-prices/{id}/withdraw`, `POST /model-prices/{id}/withdraw`, `POST /fx-rates/{id}/withdraw` | Withdraw a planned version | `reason` | 200: the version with status `withdrawn`. 409 `conflict` when it is not planned or begins in less than a minute. | `owner`, `finance` |
 
-Version objects carry `id`, the request fields, `effective_to` (`null` for the current version),
+Version objects carry `id`, the request fields except `reason`, `status` (`planned`, `in_force`, `ended`,
+`withdrawn`), `effective_to` (`null` for a version without a planned end),
 `approval_request_id` (never `null`: no version exists without an approved request), `created_by`. An FX
 version also carries `rate` = `mid_rate × (1 + spread_bps / 10000)`, rounded half up to ten decimal places by
 Core when the version is created; it is the rate customers are charged at.
 
 Rules:
 
-- Effective ranges of versions for the same key never overlap; a request that would overlap is refused with
-  409, at request time and again at approval.
+- The change is checked when it is requested (409 `conflict`) and again at approval (409
+  `approval_precondition_failed`). At approval it is refused when the versions changed after the request, when the
+  planned time has passed, when a planned version begins in less than a minute, or when a rate would begin more than 24
+  hours after its request. Effective ranges of versions for the same key never overlap.
+- `effective_from` is optional: without it the version begins with the approval. A planned time lies in the future by
+  the clock of the database, no more than ninety days ahead with a price and 24 hours ahead with a rate (working
+  defaults).
+- A new version always replaces the planned one of the same key, if there is one. One person can withdraw a planned
+  version, because the version in force then simply goes on; it raises an alert, and a second one when a route then sells
+  below cost. Withdrawals wait for each other, so two at the same moment cannot both miss such a loss.
+- Ranges (working defaults): at most 10,000 USD per 1,000,000 tokens and 100 USD per request; `markup_bps` 0 to 100,000;
+  `mid_rate` above 0 and at most 1,000,000; `spread_bps` 0 to 5,000. `fixed` needs the input and the output price and has
+  no `markup_bps`; `cost_plus` needs `markup_bps` and has no prices. A wrong value is 422. Only the pair USD to BDT is
+  accepted today.
+- **A second person is needed** when the change has one of these reasons: `first_version`, `pricing_mode_changed`,
+  `amount_added_or_removed`, `zero_amount`, `change_above_guard_rail` and `drift_above_guard_rail` (many small steps
+  count together), `withdraws_planned_version`, and `below_cost`, which a provider price does not have. A single operator
+  is then refused with 403 `guard_rail_exceeded`.
+- `below_cost` compares what would be sold without the change, a planned version included, with what is sold with it. A
+  change that puts off a planned version is judged from the beginning of that version on, because the version in force
+  goes on in between. An amount that is free for customers before and after counts as a larger loss when it costs more
+  ([BILLING_DESIGN.md](./BILLING_DESIGN.md), section 3.6).
+- A provider price that rises within the guard rail can be approved by a single operator even when a model then sells
+  below cost, because the cost is a fact; this raises an alert.
+- The approver sees a review with the change, the margin and the routes concerned (section 5.14). A price below cost is a
+  warning there, not a refusal.
 - Prices are never applied retroactively: every request is priced with the versions pinned when its hold was
   placed.
 - If no valid price or rate exists, or the rate is older than the system setting `fx_max_age`, inference fails
@@ -1692,6 +1854,9 @@ Rules:
 - The first release has exactly five price dimensions: input, output (which includes reasoning), cached read,
   cached write and per request.
 - Who sets the exchange rate and the spread is an owner decision (OD-01). No rate source is assumed.
+- Tests: `TestAPriceThroughTheAPI` and `TestAWrongPriceIsNamed` in `apps/core/internal/admin/prices_test.go`,
+  `guard_integration_test.go` and `apply_integration_test.go` in `apps/core/internal/pricebook`, and
+  `TestPricesChangeDuringAStream` in `tests/e2e/catalog_test.go`.
 
 ### 5.11 Organizations
 
@@ -1748,7 +1913,7 @@ total of open holds is counted from the holds themselves and equals `reserved_mi
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
 | `GET /approvals` | List approval requests | Pagination; optional `status`, `kind`, `requested_by`, `single_operator` | `data[]` of approval objects | Per kind (section 5.2) |
-| `GET /approvals/{id}` | One approval request with its exact payload | — | Approval object | Per kind |
+| `GET /approvals/{id}` | One approval request with its exact payload | — | Approval object; a pending `price_change` or `fx_change` also has `review` | Per kind |
 | `POST /approvals/{id}/approve` | Approve and apply the change | Optional `note` | 200: approval object in status `approved` | The approve half of the kind's capability |
 | `POST /approvals/{id}/reject` | Reject | `reason` | 200: approval object in status `rejected` | Same |
 | `POST /approvals/{id}/cancel` | Withdraw an own request | — | 200: approval object in status `cancelled` | The request half, and only the staff user who made the request |
@@ -1756,8 +1921,23 @@ total of open holds is counted from the holds themselves and equals `reserved_mi
 Approval object: `id`, `kind`, `subject_type`, `subject_id`, `payload`, `amount_micros`, `currency`, `reason`,
 `status`, `requested_by`, `decided_by`, `decided_at`, `single_operator`, `created_at`. The note of an approval and
 the reason of a rejection are in the audit log only. None of the three decisions takes an `Idempotency-Key`: the
-approval id does that work. How the answer will name what an approval created (a ledger transaction, a price
-version) is decided with the first kind that creates something.
+approval id does that work. The answer does not name what an approval created: the version of a price or a rate is
+found with the filter `approval_request_id` of the lists of section 5.10.
+
+`review` (Phase 4) is computed with every read and never stored. It has `replaces` (the version that would end),
+`change_bps`, `beyond_guard_rail` with its `reasons` (section 5.10), `obstacle` (why the change could not be applied now),
+`margin_bps`, `margin_model`, `below_cost` and `other_routes`. A `margin_bps` of `null` with a `margin_model` means that
+an amount is free for customers while the provider charges it.
+
+- `margin_bps` and `below_cost` count from the beginning of the change on, or from that of the planned version that the
+  change takes away when that is earlier.
+- `other_routes` is always there and has routes that are not active: for a list price those of the model, for a provider
+  price those of the provider model, and for a rate only those that lose, or lose more, because of the change.
+- Each of them has `price_confirmed`: whether the approval of a second person confirms the list price for this route, so
+  that one person can start it once the price is in force. It is `false` for a provider price and for a rate. It is also
+  `false` for a list price when the route is younger than the request, or when a provider price at which the route would
+  sell below cost is. Such a route keeps the reason `price_not_confirmed` (section 5.9).
+- Tests: `TestReview` and `TestTheReviewNamesTheRouteThatLoses` in `apps/core/internal/pricebook`.
 
 | Case | Response |
 |---|---|
@@ -1765,18 +1945,20 @@ version) is decided with the first kind that creates something.
 | The requester rejects the own request | 403 `self_approval_not_allowed`; the requester cancels instead |
 | Somebody else cancels a request | 403 `forbidden` |
 | The approval is not `pending` (already decided, cancelled or expired), or is older than its lifetime | 409 `approval_not_pending`. A decision is therefore applied at most once. |
-| The change can no longer be applied (for `org_limit_change`: the organization is closed, or its limits were changed after the request was made; later kinds: a refund now exceeds the refundable balance, a price version would overlap, a transaction reference was credited meanwhile) | 409 `approval_precondition_failed`; nothing is applied and the approval stays `pending` |
+| The change can no longer be applied (for `org_limit_change`: the organization is closed, or its limits were changed after the request was made; for a price or a rate: section 5.10; for `setting_change`: the setting was changed after the request was made; later kinds: a refund now exceeds the refundable balance, a transaction reference was credited meanwhile) | 409 `approval_precondition_failed`; nothing is applied and the approval stays `pending` |
 | Single-operator approval above the daily amount cap | 403 `single_operator_cap_exceeded` |
-| Single-operator approval of a `price_change` or `fx_change` beyond the guard-rail percentage (not built) | 403; the request stays `pending` until a second, different staff user decides it |
+| Single-operator approval of a `price_change` or `fx_change` that needs a second person (section 5.10), or of any `setting_change` | 403 `guard_rail_exceeded`; the request stays `pending` until a second, different staff user decides it |
 
-The daily review list of single-operator approvals is `GET /approvals?single_operator=true`. Reviews of customer
-top-up claims are not approval requests; they are part of the same daily review and are listed from
-`GET /payments` filtered to `provider=manual` and a review-time range (filter names fixed in the OpenAPI file).
+The daily review list of single-operator approvals is `GET /approvals?single_operator=true`. The screen of the staff
+console adds `GET /approvals?kind=setting_change` and the audit rows with the action `system_setting.updated`. Reviews
+of customer top-up claims are not approval requests; they are part of the same daily review and are listed from `GET
+/payments` filtered to `provider=manual` and a review-time range (filter names fixed in the OpenAPI file).
 
 Tests: `apps/core/internal/approvals/integration_test.go`, `TestLimitsNeedTwoPeople` in
 `apps/core/internal/backoffice/integration_test.go` and `TestTwoPeopleChangeTheLimits` in
 `apps/core/internal/admin/integration_test.go`. No kind with an amount can be requested yet, so the daily cap is
-tested with test data only.
+tested with test data only. The kinds of Phase 4 are tested where their sections say, and
+`TestTheKindSaysWhoDecides` in `apps/core/internal/admin/approvals_test.go` checks who may decide each of them.
 
 ### 5.15 Payments, manual top-up review and refunds
 
@@ -1906,69 +2088,83 @@ In development that file is on the same machine; a place outside the platform de
 
 ### 5.19 System settings and drain mode
 
-The endpoints and drain mode are not built. The table of settings exists (below).
-
 | Method and path | Purpose | Request fields | Response | Roles |
 |---|---|---|---|---|
-| `GET /system-settings` | List settings | — | `data[]`: `key`, `value`, `updated_by`, `updated_at` | `owner`, `readonly` |
+| `GET /system-settings` | List settings, on one page | — | `data[]`: `key`, `value`, `raise_needs_approval`, `updated_by`, `updated_at` | `owner`, `readonly` |
 | `GET /system-settings/{key}` | One setting | — | Setting object | `owner`, `readonly` |
-| `PUT /system-settings/{key}` | Change a setting | `value`, `reason` | Updated setting | `owner` |
+| `PUT /system-settings/{key}` | Change a setting | `value`, `reason` | 200: the updated setting, in force. 202: approval (`setting_change`) when the change raises one of the two settings that need two people. 409 `conflict` when somebody else changed the value at the same moment. | `owner` |
 
-Settings known in Phase 0 (the set is extended as needed; value shapes are fixed in the OpenAPI file):
+The settings (the set is extended as needed; value shapes are in the OpenAPI file):
 
 | Key | Effect |
 |---|---|
 | `inference_drain` | Drain mode, below |
-| `fx_max_age` | Maximum age of the exchange rate before inference fails closed with 503 `pricing_unavailable` |
+| `fx_max_age` | Maximum age of the exchange rate, in hours, before inference fails closed with 503 `pricing_unavailable` |
 | `reservation_safety_bps` | Safety margin added to every hold |
 | `platform_output_cap` | Platform-wide ceiling of the output cap (section 3.4) |
 | `max_request_duration` | Maximum duration of one inference request |
-| `single_operator_daily_cap_micros` | Daily amount cap for single-operator approvals (section 5.3) |
+| `single_operator_daily_cap_micros` | Daily amount cap for single-operator approvals (section 5.3). A higher value needs an approval. |
 | `approval_lifetime_hours` | How long an approval request can be decided (section 5.3) |
-| Guard-rail percentage for price and FX changes (key name fixed in the OpenAPI file) | A change beyond it can never be approved under the single-operator exception (section 5.3) |
+| `price_guard_rail_bps` | A price or FX change beyond this percentage can never be approved under the single-operator exception (section 5.3). A higher value needs an approval. |
+| `provider_spend_alarm_usd_micros` | Spend at one provider within an hour, in micros of USD, above which staff get an alert ([BILLING_DESIGN.md](./BILLING_DESIGN.md)). It only alerts and stops nothing. |
 | `email_verification_required` | Whether an unverified email blocks the customer login (section 4.1) |
 
-Settings never hold secrets. Unknown keys and values of the wrong shape are refused with 422.
+Settings never hold secrets. An unknown key is 404 `not_found`; a value of the wrong shape or out of range is refused with
+422. The same value again is answered with 200 and writes nothing.
 
-**Phases 2 and 3.** The table exists with six of these keys, and the database refuses any other key and any value
-out of range. No endpoint changes a setting yet, and Core's database roles can only read them. Core notices a
-changed value of the first three within 30 seconds and reads the other three every time it needs them.
+**Phase 4** has all ten keys and the endpoints. The database refuses any other key and any value out of range. Only the
+role of staff can change a setting; the processes that serve customers and the worker can only read. The Inference API
+notices a changed value of the first four within 30 seconds and of `inference_drain` within a second. The others are read
+when they are needed.
 
 | Key | Working default, awaiting the owner | Accepted |
 |---|---|---|
 | `reservation_safety_bps` | 500 (5 %) | 0 to 10,000 |
 | `platform_output_cap` | 32,768 tokens | 16 to 2,147,483,647 |
-| `max_request_duration` | 300 seconds | 1 to 300 |
+| `max_request_duration` | 300 seconds | 270 to 300; the database itself accepts 1 to 300 |
+| `fx_max_age` | 168 hours | 1 to 720 |
+| `inference_drain` | `false` | `true`, `false` |
 | `email_verification_required` | `true` | `true`, `false` |
 | `single_operator_daily_cap_micros` | 0 (no request with an amount) | 0 to 9,007,199,254,740,991, per currency and day (UTC) |
 | `approval_lifetime_hours` | 168 | 1 to 720 |
+| `price_guard_rail_bps` | 500 (5 %) | 0 to 5,000 |
+| `provider_spend_alarm_usd_micros` | 20,000,000 (20 USD for each provider and hour) | 1 to 9,007,199,254,740,991 |
 
-Residual risk in single-operator mode: the guard-rail percentage and `single_operator_daily_cap_micros` are
-themselves settings, so the one operator could change them and then approve their own request. In the first
-release every change of these two settings is audited, is part of the daily review (read from the audit log,
-section 5.18, next to the lists of section 5.14) and raises an alert; a stronger control, putting such changes
-under approval themselves, is an open design question tied to OD-17 ([SECURITY.md](./SECURITY.md) section
-5.5).
+The guard-rail percentage and `single_operator_daily_cap_micros` are themselves settings, so a single operator could raise
+them and then approve an own request. Phase 4 therefore puts a raise of these two under an approval that always needs
+two people; lowering them takes effect at once. This is a working default, tied to OD-17
+([SECURITY.md](./SECURITY.md) section 5.5). What remains:
+
+- That two people are needed is a rule of Core. The database does not enforce it.
+- One owner alone can still raise `fx_max_age` and `provider_spend_alarm_usd_micros`.
+- Every change of these four settings and of drain mode raises an alert (`bdrouter_settings_alerts_total`, events
+  `money_guard_changed`, `drain_on` and `drain_off`). Every change of any setting is audited and part of the daily review
+  (section 5.14).
+
+Tests: `TestSettingsThroughTheAPI` and `TestRaisingTheGuardRailTakesTwoPeople` in
+`apps/core/internal/admin/settings_integration_test.go`.
 
 **Drain mode.** Changing the gateway's configuration requires restarting the gateway, which runs as a single
 replica in the first release (ADR-20, ADR-29). The restart is done under drain mode:
 
 1. An `owner` sets `inference_drain` on.
-2. The Inference API answers every new request with 503 `service_unavailable` and `retry-after`. Requests
-   already in flight continue, up to the maximum request duration.
-3. The operator restarts the gateway with the new configuration. BDRouter runs the gateway with its
+2. The Inference API answers every new chat request with 503 `service_unavailable` and `retry-after: 30`. Requests
+   already in flight continue, up to the maximum request duration. The model list goes on working.
+3. The operator waits until `drain.quiet` of gateway health is true (section 5.20): drain mode has been on for at least 15
+   seconds (working default) and no request is open. After a crash of an edge process a request can count as open for up
+   to 6 minutes.
+4. The operator restarts the gateway with the new configuration. BDRouter runs the gateway with its
    configuration file as the source of truth, so every section present in the file is authoritative at each
    start (BF-64, Verified (tag)).
-4. Gateway health (section 5.20) shows the canary of every gateway profile passing and the active routes
-   probing successfully.
-5. The `owner` sets `inference_drain` off.
+5. Gateway health shows the canary of every gateway profile passing, with a `canary_checked_at` after the restart. Staff
+   probe the routes that the change concerns.
+6. The `owner` sets `inference_drain` off. Drain mode never ends by itself.
 
 The restart requirement is an accepted operational limit of the first release. The Management and Admin APIs
-are not affected by drain mode.
+are not affected by drain mode. `TestDrainRehearsal` in `tests/e2e/catalog_test.go` goes through the procedure with the
+pinned gateway and the mock provider, with a stream that is running, once with waiting for quiet and once without.
 
 ### 5.20 Gateway health
-
-Not built.
 
 | Method and path | Purpose | Response | Roles |
 |---|---|---|---|
@@ -1976,14 +2172,20 @@ Not built.
 
 | Response part | Content |
 |---|---|
-| `gateway` | `instance`, `pinned_version` (the release tag from the deployment's version file, `deploy/bifrost/VERSION`; the image digest is recorded there too and is shown as recorded), `live` (the gateway's health endpoint answered), `checked_at` |
-| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status`, `canary_checked_at`, `canary_error`. The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). Observed in Phase 1 on the image `maximhq/bifrost:v2.9.2`, digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`: this holds for a value without the `sk-bf-` prefix, and for a missing value when the gateway already has its database; on a first start with an empty database a missing value makes the gateway exit instead. CT-21 adds that, with an existing database, a value without the prefix works until the rotation cooldown ends and is refused only then. Core therefore refuses to start with such a value and repeats the canary. The canary of Phase 1 asks for a model that the key does not allow and passes only on the refusal of that model; it reaches no provider. |
-| `drift` | Result of the last drift check: `checked_at`, number of active routes checked, and the routes that are no longer routable |
+| `gateway` | `instance`, `pinned_version` (the release that Core was built for and expects; nobody asks the running gateway for it), `live` (the gateway's health endpoint answered), `reason` (`unreachable`, `unhealthy` or `null`), `checked_at` |
+| `profiles[]` | Per gateway profile: `name` (for example `managed-default`), `canary_status` (`ok`, `failed`, `unknown`), `canary_checked_at`, `canary_error` (`key_refused`, `not_refused`, `unexpected_answer`). The canary is an authenticated request through the profile. It is needed because a wrongly configured profile credential fails silently at gateway start, with warnings only, while the gateway still reports healthy (BF-30, Verified (tag)). Observed in Phase 1 on the image `maximhq/bifrost:v2.9.2`, digest `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`: this holds for a value without the `sk-bf-` prefix, and for a missing value when the gateway already has its database; on a first start with an empty database a missing value makes the gateway exit instead. CT-21 adds that, with an existing database, a value without the prefix works until the rotation cooldown ends and is refused only then. Core therefore refuses to start with such a value and repeats the canary. The canary of Phase 1 asks for a model that the key does not allow and passes only on the refusal of that model; it reaches no provider. |
+| `drift` | Result of the drift checks: `checked_at` (the oldest check of an active route), `active_routes`, `failed[]` (`route_id`, `model`, `error`, `checked_at`), and `configuration`: whether the configuration of the running gateway differs from what Core expects (`status`, `differences`, which has names only, `checked_at`) |
 | `evidence` | `dropped_logs`: the gateway's counter of log rows it dropped (BF-67; the route is Verified (tag), the field contents were read on main), with `checked_at`. A rising counter means usage evidence for that window is incomplete. The counter starts at zero again when the gateway restarts (CT-25), so a lower value than before means a restart, not a recovery. |
+| `drain` | The state now, not the result of a check: `on`, `since`, `open_requests`, `quiet` (section 5.19) |
 
 The Admin API process holds no gateway credential and has no route to the gateway network. This endpoint
-therefore returns the most recent results recorded by the processes that can reach the gateway (the inference
-ingress and the worker), each with its `checked_at`; it never calls the gateway itself.
+therefore returns the most recent results that the worker has recorded, each with its `checked_at`; it never calls the
+gateway itself. A value that nobody has checked yet is `null`. The worker asks the gateway every minute
+(`GATEWAY_CHECK_INTERVAL`) and checks the routes and the configuration every 15 minutes (`DRIFT_CHECK_INTERVAL`); both are
+working defaults. A reader has to look at `checked_at`: an old time means that the worker does not run.
+
+Tests: `TestTheHealthOfTheGateway` in `apps/core/internal/admin/gateway_test.go` and the tests of
+`apps/core/internal/gatewaywatch`.
 
 This endpoint is read-only. Core never changes the gateway through its API (ADR-29). The gateway's own
 administration interface and dashboard, which it serves on the same listener as inference (BF-50, Verified
@@ -2030,7 +2232,7 @@ customers; no outbound webhook is designed.
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `GET /healthz` | Liveness: the process is running and can answer | No dependency checks; used by the container runtime |
-| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. The `api`, `admin` and `worker` processes check PostgreSQL only. A database credential with the role of another process also counts as not ready. `serve`, which exists for development, checks the role of staff on its own (`postgres_staff`). For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
+| `GET /readyz` | Readiness: the process can do its job | Checks the dependencies the process needs. The `api`, `admin` and `worker` processes check PostgreSQL only. A database credential with the role of another process also counts as not ready. `serve`, which exists for development, checks the roles of staff and of the worker on their own (`postgres_staff`, `postgres_worker`). For the inference ingress this includes the data plane: after every gateway start, readiness requires a passing authenticated canary for each gateway profile ([ARCHITECTURE.md](./ARCHITECTURE.md)). |
 | `GET /metrics` | Operational metrics for scraping | Prometheus exposition format |
 
 Rules:
@@ -2063,8 +2265,8 @@ Rules:
 The TypeScript client for both frontends (`packages/api-client`) is generated from `management.yaml` and
 `admin.yaml`, so the consoles cannot drift from the contract. Items marked "proposal" or "fixed in the OpenAPI
 file" in this document are decided when the endpoint concerned is added to its file. Each file describes only what
-Core implements: `inference.yaml` has `POST /v1/chat/completions`, streaming included; `management.yaml` and
-`admin.yaml` have the endpoints of Phase 3 (section 1.5). They also carry extensions (`x-bdrouter-session`,
+Core implements: `inference.yaml` has `POST /v1/chat/completions` and the two model endpoints; `management.yaml` and
+`admin.yaml` have the endpoints of Phases 3 and 4 (section 1.5). They also carry extensions (`x-bdrouter-session`,
 `x-bdrouter-permission`, `x-bdrouter-idempotency` and others) from which tests are derived.
 
 ### 8.2 Versioning
@@ -2091,8 +2293,9 @@ Core implements: `inference.yaml` has `POST /v1/chat/completions`, streaming inc
 ### 8.3 Deprecation
 
 - Models have their own lifecycle in the catalog (`draft`, `active`, `deprecated`, `disabled`), independent of
-  API versions. A deprecated model is announced in the public catalog before it is disabled. How a deprecated
-  model behaves on the Inference API in the meantime is open (API-Q19).
+  API versions. A deprecated model is still served and is no longer listed, neither by `GET /v1/models`
+  nor by the public catalog (API-Q19). So the catalog does not announce the deprecation; how customers learn of it is
+  open (API-Q23).
 - Deprecated endpoints and fields are marked in the OpenAPI files and announced to customers; the proposal is
   to signal them additionally with response headers. The length of the notice period is a product policy the
   owner sets (API-Q23); no period is assumed here.
@@ -2121,7 +2324,7 @@ Phase 0 documents where there is one and resolves none of them.
 | Id | Decision | Effect on this specification | Recommendation in the Phase 0 documents |
 |---|---|---|---|
 | OD-01 | Wallet currency, and who sets the exchange rate and spread | The `currency` of every amount; the FX endpoints of section 5.10; whether the catalog shows wallet-currency prices | BDT wallet, USD list prices, staff-managed versioned rate; needs finance and legal confirmation |
-| OD-02 | Disconnect policy: drain or cancel per model | Section 3.7; the `on_disconnect` field of provider models | Drain by default; cancel only as a verified per-model opt-in |
+| OD-02 | Disconnect policy: drain or cancel per model | Section 3.7; the `on_disconnect` column of provider models, which no endpoint sets (section 5.7) | Drain by default; cancel only as a verified per-model opt-in |
 | OD-03 | Charging policy, row by row | Which errors and partial results are charged (sections 3.6, 3.7, 3.9) | The defaults in BILLING_DESIGN.md |
 | OD-04 | Payment gateway for BDT, merchant onboarding, minimum top-up amount | Section 4.8 validation; the whole of section 6; gateway checkout endpoints | Launch with manual top-up claims; choose a gateway later |
 | OD-05 | VAT and tax treatment, invoices and receipts | `tax_micros`; receipt and invoice endpoints, which are not designed | None; needs an accountant or legal opinion |
@@ -2145,7 +2348,7 @@ records a decision that is already part of this design; its id is kept so that r
 | Id | Question | Proposal | Decided by |
 |---|---|---|---|
 | API-Q1 | May browsers call the Inference API cross-origin, or is it server-to-server only? | Server-to-server only in the first release; API keys must not be embedded in browser code | Owner, with SECURITY.md |
-| API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; a key that is created without `scopes` gets both. Implemented in Phase 3; no endpoint needs `models.read` yet. | OpenAPI |
+| API-Q2 | Does the scope `inference` imply `models.read`? | Keep them independent; a key that is created without `scopes` gets both. Implemented in Phase 3; since Phase 4 `GET /v1/models` needs `models.read`. | OpenAPI |
 | API-Q3 | Are cache-write tokens exposed in the inline `usage` object, which has no standard OpenAI field for them? | Expose only in the request record at first | OpenAPI |
 | API-Q4 | Does Core send its own keep-alive comments on streams, given that gateway heartbeats are not forwarded and intermediaries may close idle connections? | Yes, at a configurable interval, once a proxy is chosen. Not implemented; Core sends no comments today. | Architecture |
 | API-Q5 | What does the inline usage show when the provider reported none and settlement is deferred? | Omit the usage object or chunk instead of reporting zeros, which would read as "free". Implemented for both kinds of answer and written in `inference.yaml`. | OpenAPI, with BILLING_DESIGN.md |
@@ -2155,14 +2358,14 @@ records a decision that is already part of this design; its id is kept so that r
 | API-Q9 | Key rotation: new record or same record, and is there an overlap window for the old secret? | New record and prefix; old key revoked at once; consider an optional short overlap later. Implemented in Phase 3 without an overlap. | Owner, with SECURITY.md |
 | API-Q10 | Where do customers find the account to pay into for a manual top-up, and is it served by the API? | Static console content configured at deployment; no endpoint | Owner (OD-04) |
 | API-Q11 | May a customer withdraw a pending claim? | Not in the first release | Owner |
-| API-Q12 | How is a `private` model made available to specific organizations? | Not used in the first release; all listed models are public | Owner (OD-09) |
-| API-Q13 | Does the public catalog show the current exchange rate or indicative wallet-currency prices? | Show USD list prices and the current rate, labelled as subject to change | Owner (OD-01) |
-| API-Q14 | Role mapping for groups the matrix does not name (users, payments list, approvals list, gateway health); who approves an organization limit change | As mapped in sections 5.2, 5.3 and 5.15; limit changes approved by a second `owner` or `support` user. Implemented in Phase 3 for users, approvals and limits. | Owner (OD-17) |
+| API-Q12 | How is a `private` model made available to specific organizations? | Not used in the first release; all listed models are public. Implemented in Phase 4: a private model is served to nobody and looks like an unknown one. | Owner (OD-09) |
+| API-Q13 | Does the public catalog show the current exchange rate or indicative wallet-currency prices? | Show USD list prices and the current rate, labelled as subject to change. Still open: Phase 4 shows the USD list prices only. | Owner (OD-01) |
+| API-Q14 | Role mapping for groups the matrix does not name (users, payments list, approvals list, gateway health); who approves an organization limit change or a raise of a guard | As mapped in sections 5.2, 5.3 and 5.15; limit changes approved by a second `owner` or `support` user. Implemented in Phase 3 for users, approvals and limits, and in Phase 4 for gateway health and for raises, which a second `owner` or `finance` user approves. | Owner (OD-17) |
 | API-Q15 | Operations required by the other documents but not yet placed on an endpoint (table below) | See the table | OpenAPI, per phase |
 | API-Q16 | Settled: the review of a customer claim is one staff decision, creates no approval request, is recorded on the intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and appears in the daily review list; I9 covers `adjustment`, `goodwill_credit`, `refund`, `writeoff`, `reversal`, `chargeback` and staff-entered `topup`; customer-claim top-ups are covered by I6 (sections 5.3 and 5.15). | — | — |
 | API-Q17 | Settled: every price and FX version needs an approved request; a change beyond the configured percentage can never be approved under the single-operator exception and needs a second, different staff user (sections 5.3 and 5.14). | — | — |
 | API-Q18 | Settled: a claim whose verified amount differs is rejected and the customer files a corrected claim; the reference uniqueness applies only to intents that are not `rejected`, `cancelled` or `expired` (partial unique index) (sections 4.8 and 5.15). | — | — |
-| API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503. Implemented in Phase 1. | OpenAPI |
+| API-Q19 | Behaviour of a `deprecated` model on the Inference API, and whether a model whose route was disabled answers 404 `model_not_found` or 503 `model_unavailable` | Deprecated models keep working until disabled; a temporarily unroutable model answers 503. Implemented in Phase 1. Since Phase 4 the lists show only `active` models. | OpenAPI |
 | API-Q20 | Exact split between 502 and 503 for gateway faults | 503 when the gateway cannot be reached or drops the request, 502 when it answers with a fault or its answer is lost (section 3.9.3). Implemented in Phase 1. | OpenAPI |
 | API-Q21 | Settled in the OpenAPI files. Phase 1: RFC 3339 timestamps in UTC, page sizes (section 2.6), the problem `type` as `urn:bdrouter:problem:<code>` (section 4.2). Phase 3: the problem codes (section 4.2), the header `x-csrf-token` on both APIs (section 4.1), the idempotency conflict codes and 24 hours of retention (section 2.7; working default). | — | — |
 | API-Q22 | Programmatic access to the Management API (for example reading usage from a script) | Not in the first release; consider a read-only management scope for API keys later | Owner |
@@ -2171,7 +2374,9 @@ records a decision that is already part of this design; its id is kept so that r
 | API-Q25 | Does a 402 carry the required and the available amount in machine-readable form, in addition to the message (section 3.9.1)? | Three response headers: `x-bdrouter-required-micros`, `x-bdrouter-available-micros`, `x-bdrouter-currency`. Not implemented; there is the message only. | OpenAPI, with BILLING_DESIGN.md |
 | API-Q26 | What happens to a requested output limit below 16, which the gateway raises to 16 without a report (section 3.4)? | Raise it to 16 and show the result in the header, as Core does today; the alternative is 400 `invalid_request`. Same question as Q18 of [BILLING_DESIGN.md](./BILLING_DESIGN.md) and P1-01 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3. To be settled before the API is published, because a later change of the answer is a breaking one. | Owner |
 | API-Q27 | How many messages may one request have (section 3.11)? | A fixed maximum in Core's configuration, answered with 400 `invalid_request` and enforced while the body is read. Implemented in Phase 3 with 2,048 messages and as many content parts, together with limits for stop sequences and names per object; the numbers are working defaults, awaiting the owner. P1-09 of the roadmap. | Owner |
-| API-Q28 | What happens to `temperature`, `top_p`, `logprobs` and `top_logprobs` for a reasoning model, from which the gateway removes them without a report (section 3.3)? | 400 `unsupported_parameter` for models that the catalog marks; there is no such mark yet. Part of P1-08 of the roadmap. | Owner, with the disposition of CT-20 |
+| API-Q28 | What happens to `temperature`, `top_p`, `logprobs` and `top_logprobs` for a reasoning model, from which the gateway removes them without a report (section 3.3)? | 400 `unsupported_parameter` for models that the catalog marks. Implemented in Phase 4: the mark is the missing capability `sampling`, and `logprobs` and `top_logprobs` are refused for every model. Part of P1-08 of the roadmap. | Owner, with the disposition of CT-20 |
+| API-Q29 | Does the public catalog need a limit of its own per client address (section 4.10)? | Core answers from memory, so there is none today; decide with the reverse proxy | Owner (OD-11), with SECURITY.md |
+| API-Q30 | May forms open that the gateway changes for some model names only: a forced `tool_choice`, and the efforts `none`, `minimal`, `xhigh` and `max` (section 3.3)? | Closed for every model today. The dispositions of CT-29 propose to open the forced choice, as long as no model with an affected name gets the capability. | Owner, with the dispositions of CT-29 |
 
 **API-Q15: operations required by the other documents but not yet placed on an endpoint.**
 
@@ -2188,7 +2393,7 @@ records a decision that is already part of this design; its id is kept so that r
 | Staff TOTP enrolment, staff recovery codes, staff password change, staff session list | Mandatory TOTP for every staff user; the first user is created from the command line | Placed and built in Phase 3 (section 5.4) |
 | Staff reset of a colleague's password or second factor | Somebody is locked out | Command line only (section 5.1); no endpoint is planned |
 | Staff revocation of a customer's API key | The abuse-response procedure (suspend the organization, revoke keys) and leaked-key handling | Organizations group. Until it exists, suspending the organization stops all of its keys. |
-| Listing gateway profiles | Routes reference a gateway profile | Read-only, next to gateway health |
+| Listing gateway profiles | Routes reference a gateway profile | Read-only, next to gateway health. Until then `POST /routes` uses the managed profile when none is named. |
 | Matching gateway settlement payouts | Ledger type `payout`; reconciliation R5 | With the payment gateway phase |
 
 Customer email change and account deletion are not in this list. The first release has no self-service

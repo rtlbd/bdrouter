@@ -116,6 +116,38 @@ func TestAProbeThatDisprovesTheCap(t *testing.T) {
 	f.expect("1", "SELECT count(*) FROM audit_logs")
 }
 
+// A probe hangs. Meanwhile the drift check asks the route, later, and stores its result: that one counts.
+func TestAnOldProbeDoesNotReplaceANewerCheck(t *testing.T) {
+	timedOut := &aigateway.Error{FaultDomain: aigateway.FaultProvider, Reason: aigateway.ReasonTimeout}
+	for name, test := range map[string]struct {
+		ofProbe, ofCheck map[string]error
+		probe, route     string
+		alerts           []string
+	}{
+		"the gateway was repaired": {map[string]error{"upstream-a": timedOut}, nil, "failed timeout", "active passed", nil},
+		"the route broke":          {nil, map[string]error{"upstream-a": refused}, "passed", "active failed route_refused", []string{"route_failed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			m := f.model("a")
+			probe := f.request(m)
+			f.gateway.failures = test.ofProbe
+			f.gateway.during = func(context.Context, aigateway.Route) {
+				f.gateway.mu.Lock()
+				f.gateway.during, f.gateway.failures = nil, test.ofCheck
+				f.gateway.mu.Unlock()
+				f.run(f.service.checkDrift)
+			}
+			f.run(f.service.probe)
+			f.expect(test.probe, probeState, probe)
+			f.expect(test.route, routeState, m.RouteID)
+			f.wantAlerts(test.alerts...)
+			f.run(f.service.checkDrift) // the old probe has not cleared the condition, so nothing is said twice
+			f.wantAlerts()
+		})
+	}
+}
+
 // Exit criterion 1: an answer to a customer disproves the cap while a probe runs that then passes.
 func TestTheCapIsDisprovedDuringAProbe(t *testing.T) {
 	f := newFixture(t)

@@ -214,6 +214,22 @@ test('the refusal of one question is not shown under the next one', async () => 
   expect(page()).not.toContain('Title of conflict');
 });
 
+test('a reading after a change that hangs does not block the next change', async () => {
+  serveSetting('inference_drain', false);
+  await open('#/system-settings/inference_drain');
+  serve({ 'GET /admin/v1/gateway/health': () => later().reply });
+  await enter({ 'New value': 'on', 'Reason for the change': 'Restart.' });
+  await submit('Change the setting');
+  await press('Yes, set it to on');
+  await enter({ 'New value': 'off', 'Reason for the change': 'A mistake.' });
+  await submit('Change the setting');
+  expect(button('Go back').disabled).toBe(false);
+  await press('Yes, set it to off');
+  expect(puts('inference_drain').map((c) => c.body)).toEqual([
+    { value: true, reason: 'Restart.' }, { value: false, reason: 'A mistake.' },
+  ]);
+});
+
 test('when a question closes, the focus goes to its form or to what became of it', async () => {
   await askForSix(() => ok(setting('price_guard_rail_bps', 600)));
   expect(document.activeElement?.getAttribute('role')).toBe('alertdialog');

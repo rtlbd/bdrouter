@@ -308,7 +308,7 @@ test('what the review finds is said in words', async () => {
       below_cost: true,
       other_routes: [
         {
-          id: id('12', 2), model_slug: 'example/chat', below_cost: true, provider_model_id: id('11', 2), provider_slug: 'other-provider', upstream_model_id: 'other-upstream',
+          id: id('12', 2), model_slug: 'example/chat', below_cost: true, provider_model_id: id('11', 2), provider_slug: 'other-provider', upstream_model_id: 'other-upstream', price_confirmed: false,
           list_price: {
             input_usd_per_mtok: '1.23456789012345', output_usd_per_mtok: '2', cached_read_usd_per_mtok: null,
             cached_write_usd_per_mtok: null, per_request_usd: null,
@@ -316,7 +316,7 @@ test('what the review finds is said in words', async () => {
           margin_bps: -2000,
         },
         {
-          id: id('12', 3), model_slug: 'example/chat', below_cost: false, provider_model_id: id('11', 3), provider_slug: 'third-provider', upstream_model_id: 'x',
+          id: id('12', 3), model_slug: 'example/chat', below_cost: false, provider_model_id: id('11', 3), provider_slug: 'third-provider', upstream_model_id: 'x', price_confirmed: true,
           list_price: null, margin_bps: null,
         },
       ],
@@ -333,10 +333,10 @@ test('what the review finds is said in words', async () => {
     'Below cost. Customers would pay less than the provider charges.',
     'has no percentage',
     '-0.01 %',
-    'The approval confirms the price for them as well',
+    'The approval of a second person confirms the price for them as well',
     'Model Route to Input, USD per million tokens Output, USD per million tokens',
     'Each request, USD Margin',
-    'example/chat other-provider other-upstream 1.23456789012345 2 — — — -20 % Below cost',
+    'example/chat other-provider other-upstream 1.23456789012345 2 — — — -20 % Below cost Price not confirmed',
     'example/chat third-provider x — — — — — not known',
   ]) {
     expect(text).toContain(said);
@@ -400,6 +400,24 @@ test('a rate has its own values, and one that this page does not know is shown a
   expect(page()).toContain('not known: no route is active, or a price or the rate is missing');
 });
 
+test('a rate names the stopped routes that lose because of it', async () => {
+  await openRequest({
+    kind: 'fx_change', subject_type: 'fx_rate', subject_id: null,
+    review: review({
+      below_cost: true,
+      other_routes: [{
+        id: id('12', 2), model_slug: 'example/stopped', provider_model_id: id('11'), provider_slug: 'p', upstream_model_id: 'u',
+        list_price: null, margin_bps: -300, below_cost: true, price_confirmed: false,
+      }],
+    }),
+  });
+  const text = page();
+  expect(text).toContain('With this change they would sell below cost, or further below it.');
+  expect(text).toContain('example/stopped p u — — — — — -3 % Below cost');
+  expect(text).not.toContain('Price not confirmed');
+  expect(text).not.toContain('confirms the price');
+});
+
 test('an amount that is free for customers and not at the provider has no margin, which is not "unknown"', async () => {
   await openRequest({ review: review({ margin_bps: null, below_cost: true }) });
   expect(page()).toContain(
@@ -415,7 +433,7 @@ test('a provider price below which only a stopped route would sell: the approval
       margin_bps: null, margin_model: null, below_cost: true,
       other_routes: [{
         id: id('12', 2), model_slug: 'example/stopped', provider_model_id: id('11'), provider_slug: 'p', upstream_model_id: 'u',
-        list_price: null, margin_bps: null, below_cost: true,
+        list_price: null, margin_bps: null, below_cost: true, price_confirmed: false,
       }],
     }),
   });
@@ -423,7 +441,7 @@ test('a provider price below which only a stopped route would sell: the approval
   expect(text).toContain('Below cost. Customers would pay less than the provider charges. This can also be about a route that is not active');
   expect(text).toContain('not known: no route is active');
   expect(text).toContain('One that would sell below cost starts only after two people approved the list price again.');
-  expect(text).not.toContain('The approval confirms');
+  expect(text).not.toContain('confirms the price');
   expect(text).toContain('example/stopped p u — — — — — none Below cost');
 });
 

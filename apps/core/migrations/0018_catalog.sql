@@ -316,9 +316,10 @@ BEGIN
     RETURN true;
 END $$;
 
--- Ends a probe. Only the attempt that runs can do so; false when the probe has ended meanwhile.
--- "failure" is null for a probe that passed.
-CREATE FUNCTION finish_route_probe(probe uuid, attempt uuid, failure text) RETURNS boolean
+-- Ends a probe. Only the attempt that runs can do so. "failure" is null for a probe that passed, and "begun"
+-- is the time of this database at which it began. False when the result does not count: the probe has ended
+-- meanwhile, or the route has a result that was stored since then, as in record_route_check.
+CREATE FUNCTION finish_route_probe(probe uuid, attempt uuid, begun timestamptz, failure text) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     target   uuid;
@@ -346,7 +347,8 @@ BEGIN
         UPDATE public.model_routes
            SET last_probe_at = now(), last_probe_status = CASE WHEN failure IS NULL THEN 'passed' ELSE 'failed' END,
                last_probe_error = failure, updated_at = now()
-         WHERE id = target;
+         WHERE id = target AND (last_probe_at IS NULL OR last_probe_at < begun);
+        RETURN FOUND;
     END IF;
     RETURN ended;
 END $$;
@@ -468,8 +470,8 @@ GRANT INSERT (id, route_id, requested_by) ON route_probes TO bdrouter_staff;
 
 REVOKE ALL ON FUNCTION
     route_unmet(uuid, boolean), model_unmet(uuid), check_route_activation(), check_model_activation(), withdraw_verification(),
-    stop_unfit_routes(), withdraw_output_cap(uuid, text), finish_route_probe(uuid, uuid, text), record_route_check(uuid, timestamptz, text)
+    stop_unfit_routes(), withdraw_output_cap(uuid, text), finish_route_probe(uuid, uuid, timestamptz, text), record_route_check(uuid, timestamptz, text)
     FROM PUBLIC, bdrouter_app, bdrouter_worker, bdrouter_staff, bdrouter_ro;
 GRANT EXECUTE ON FUNCTION withdraw_output_cap(uuid, text) TO bdrouter_app; -- and so to the worker
-GRANT EXECUTE ON FUNCTION finish_route_probe(uuid, uuid, text), record_route_check(uuid, timestamptz, text) TO bdrouter_worker;
+GRANT EXECUTE ON FUNCTION finish_route_probe(uuid, uuid, timestamptz, text), record_route_check(uuid, timestamptz, text) TO bdrouter_worker;
 GRANT EXECUTE ON FUNCTION route_unmet(uuid, boolean), model_unmet(uuid) TO bdrouter_staff;

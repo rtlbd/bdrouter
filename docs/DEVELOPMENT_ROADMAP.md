@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | Phases 1 to 3 and the database role for staff are built and await the owner's review; Phase 4 is next, beginning with a database role for the worker |
-| Date | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24, on the step after them 2026-12-25 |
+| Phase | Phases 1 to 4 are built and await the owner's review; Phase 5 is next |
+| Date | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24, on the step after them and on Phase 4 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) |
 
 ## Purpose and scope
@@ -16,9 +16,9 @@ which tests of the AI gateway gate which piece of work.
 
 The roadmap contains no schedule dates and no duration estimates. The only dates in it are the date of this
 document, the dates of the Bifrost commits and releases that were examined, and the dates of observations in Phases 1
-to 3. Phases are ordered by risk and by dependency, not by calendar. **Phases 1 to 3 are built, and
-none is closed**; their state is in [section 4](#4-phase-1-in-detail), [section 5.1](#51-phase-2-money-core-hardening) and
-[section 5.2](#52-phase-3-identity-and-access).
+to 4. Phases are ordered by risk and by dependency, not by calendar. **Phases 1 to 4 are built, and
+none is closed**; their state is in [section 4](#4-phase-1-in-detail), [section 5.1](#51-phase-2-money-core-hardening),
+[section 5.2](#52-phase-3-identity-and-access) and [section 5.3](#53-phase-4-catalog-and-pricing).
 No production domain, server, hosting environment, payment
 gateway, AI provider account or email provider exists, and nothing in this plan assumes one before the point
 where the plan says so explicitly.
@@ -78,7 +78,7 @@ defined in full. This roadmap gives a short gloss the first time an identifier a
 |---|---|---|
 | ADR-01 to ADR-32 | Architecture decisions | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | BF-01 to BF-77 (not contiguous) | Facts about Bifrost established during Phase 0 or, from BF-73, by the contract tests of Phase 1, each with a label | [ARCHITECTURE.md](./ARCHITECTURE.md) |
-| CT-01 to CT-28 | Bifrost contract tests | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| CT-01 to CT-30 | Bifrost contract tests; CT-29 and CT-30 were added in Phase 4 | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | OD-01 to OD-17 | Decisions that only the owner can take | [PRD.md](./PRD.md) |
 | I1 to I9 | Data invariants of the money model | [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) |
 | R1 to R6, and R3b | Reconciliation levels | [BILLING_DESIGN.md](./BILLING_DESIGN.md) |
@@ -211,7 +211,7 @@ no application code, installed no dependency, deployed nothing and changed no fi
 | Document | Content |
 |---|---|
 | [PRD.md](./PRD.md) | Product requirements, v1 scope, and the list of owner decisions OD-01 to OD-17 |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | The components, the 32 architecture decisions, the Bifrost facts and their labels, the request lifecycle, the proposed monorepo structure, the Bifrost deployment profile and the 28 contract tests |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | The components, the 32 architecture decisions, the Bifrost facts and their labels, the request lifecycle, the proposed monorepo structure, the Bifrost deployment profile and the 30 contract tests |
 | [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) | The PostgreSQL design for the database `bdrouter`, its roles, and the invariants I1 to I9 |
 | [API_SPECIFICATION.md](./API_SPECIFICATION.md) | The three API surfaces: inference, management and admin |
 | [BILLING_DESIGN.md](./BILLING_DESIGN.md) | Pricing arithmetic, reservation and settlement, ledger postings, the charging policy, reconciliation R1 to R6 and the financial risk register |
@@ -283,7 +283,7 @@ that Phase 1 has made are written under the work packages as "Phase 1 record".
 | 1.8 Migration runner and minimal schema | In the repository, with the development seed |
 | 1.9 Gateway port and adapter | In the repository. Its error mapping follows proposed dispositions |
 | 1.10 Walking skeleton | In the repository. The end-to-end test passes on a developer machine |
-| 1.11 CI pipeline | Workflows in the repository. Both have passed on GitHub for the pull request; `ci.yml` has not run on `main` |
+| 1.11 CI pipeline | Workflows in the repository. Both have passed on GitHub, for the pull request and on `main` (since the state after Phase 3) |
 | 1.12 Phase 1 report | Written: [PHASE1_REPORT.md](./PHASE1_REPORT.md). It cites the first CI run. The owner's answers are open |
 
 ### 4.1 Objectives
@@ -879,7 +879,7 @@ the skeleton contains.
 
 | Lifecycle step | In the skeleton | Left for later |
 |---|---|---|
-| 1. Ingress | `request_id` assigned and returned as `x-request-id`; body size limit | Pre-authentication per-IP limiter (Phase 3); drain flag (Phase 4) |
+| 1. Ingress | `request_id` assigned and returned as `x-request-id`; body size limit | Pre-authentication per-IP limiter (Phase 3); drain mode (Phase 4) |
 | 2. Authenticate | Key parsed and its checksum verified; lookup by `key_prefix` in PostgreSQL; constant-time comparison of the keyed hash | Valkey auth cache, expiry, scopes, IP allow-list, organization status (Phase 3) |
 | 3. Rate limit and concurrency | Absent | Phase 3 |
 | 4. Validate and route | A small allow-list of chat parameters; unknown fields rejected; the single seeded route | Streaming (Phase 2); the full parameter table and capability checks (Phase 4) |
@@ -974,7 +974,7 @@ repository owner and are listed in the Phase 1 report if they are not yet in pla
   `secret-scan.yml` runs on every push to any branch and on every pull request, over the full history. Its
   scope and limits are in section 15.2 of [SECURITY.md](./SECURITY.md).
 - On 2026-12-24 both workflows passed on GitHub for the pull request (run 51622301400 of `ci.yml`, all nine jobs at the
-  first attempt). `main` does not contain `ci.yml` yet, so it has not run there.
+  first attempt). On `main`, `ci.yml` first passed on 2026-12-25, for the state after Phase 3 (run 51767722659).
 - The proof with a planted credential is part of the scan: every run, on GitHub too, first plants random secrets
   in a throwaway repository and must find them all. A branch with a planted credential was not pushed.
 - The dependency scan covers the Go modules and the frontend packages. A cool-down of 7 days applies to newly
@@ -1157,7 +1157,7 @@ note naming the test and the image digest that confirmed it by execution.
 ## 5. Phases 2 to 9
 
 Phases 2 to 9 are described at the level needed to order them and to judge when each is finished. Each gets a
-detailed plan, like the one above for Phase 1, when the phase before it is reviewed. Phases 2 and 3 were built from the
+detailed plan, like the one above for Phase 1, when the phase before it is reviewed. Phases 2 to 4 were built from the
 descriptions below, at the owner's request before that review.
 
 The exit criteria below are proposed by this roadmap and are confirmed at each review gate; the interleaving
@@ -1168,7 +1168,8 @@ derived from the invariants, the charging policy and the risk registers.
 
 **Status on 2026-12-24: built, not closed.** The results are in the [Phase 2 report](./PHASE2_REPORT.md). Everything below
 exists except the staging milestone and the conditional `cancel` policy. The rules that depend on an open owner decision are
-working defaults. `ci.yml` passed on GitHub for the pull request (run 51645984018, all nine jobs); it has not run on `main`.
+working defaults. `ci.yml` passed on GitHub for the pull request (run 51645984018, all nine jobs), and on `main` for the state
+after Phase 3 (run 51767722659).
 
 **Scope.** Everything that makes reserve, dispatch and settle correct when things go wrong: concurrency,
 streaming, customers who disconnect, timeouts, crashes of Core, and an unavailable PostgreSQL, Valkey or
@@ -1335,10 +1336,10 @@ recommendation of the report.
   (`TestARowThatIsLeftOutBreaksNoAuditChain`).
 - **An existing environment needs two new lines in `.env`** (`BDROUTER_STAFF_PASSWORD`, `STAFF_DATABASE_URL`); see
   [README.md](../README.md). On any server the script that creates the roles runs before `bdrouter migrate`.
-- **Still open.** `edge`, `api` and `worker` share `bdrouter_app`. A break-in there can change a balance without a ledger
-  entry and hide it from reconciliation, and can read the whole audit log. The role for the worker is the first step of
-  [Phase 4](#53-phase-4-catalog-and-pricing). The database roles also have no limit of connections, and the script that
-  creates them does not reset settings that a role changed for itself.
+- **Open at the end of this step, closed in [Phase 4](#53-phase-4-catalog-and-pricing).** `edge`, `api` and `worker` shared
+  `bdrouter_app`, so a break-in there could change a balance and hide it from reconciliation, and could read the whole audit
+  log. The roles had no limit of connections, and the script that creates them did not reset settings that a role changed for
+  itself. `bdrouter_app` can still change a balance without a ledger entry; reconciliation now reports it.
 
 **Scope.** Real customers and real staff, replacing the seeded fixtures. ADR-28 (organizations own everything
 billable) applies: v1 ships personal organizations only.
@@ -1436,15 +1437,34 @@ OD-14 (retention periods, privacy policy, any KYC requirement) and OD-17 (staffi
 
 ### 5.3 Phase 4: Catalog and pricing
 
+**Status on 2026-12-25: built, waiting for the owner's review, not closed.** The results are in the
+[Phase 4 report](./PHASE4_REPORT.md). Everything below exists, with these exceptions and limits:
+
+- Everything about the gateway was tested against the mock upstream on the pinned image. No provider account exists, CT-17 has
+  not run, and no real model, price or rate is configured.
+- The spend-rate alarm only alerts. It stops nothing.
+- That two people are needed for a price, a rate or a higher limit of what one person may do alone is a rule of Core. The
+  database refuses a version without an approved request; it does not know whether the change needed a second person.
+- No alert comes before an exchange rate is too old. The staff console shows the age of the rate, and a request that finds the
+  rate too old is refused and reported.
+- Some forms of a chat request stay closed, because the gateway changes them without a report (CT-29): a forced tool choice,
+  and the reasoning efforts `none`, `minimal`, `xhigh` and `max`.
+- **An existing environment needs two new lines in `.env`** (`BDROUTER_WORKER_PASSWORD`, `WORKER_DATABASE_URL`); see
+  [README.md](../README.md). After migration `0018` every active route stops until it has passed a probe. In
+  development `make seed` starts the seeded route again; it writes the passed result itself, without a call.
+
+Every number in this phase is a working default, awaiting the owner.
+
 **Scope.** Staff manage what is sold and at what price. ADR-29 (gateway configuration is config-as-code)
 applies: Core's catalog and Bifrost's `config.json` are two separate things, Core never changes Bifrost, and a
 change to the gateway configuration needs a Bifrost restart.
 
 **Deliverables**
 
-- First, a database role of its own for the worker, so that a process which customers can reach can no longer hide a changed
-  balance from reconciliation, and has no right that only the background jobs need. `edge` still opens findings when it
-  settles a request, so the design has to keep such a finding from taking the place of a real one. Planned, not built.
+- First, a database role of its own for the worker (`bdrouter_worker`), so that a process which customers can reach can no
+  longer hide a changed balance from reconciliation, and has no right that only the background jobs need. `edge` still opens
+  one kind of finding when it settles a request. A finding carries the role that opened it, so it never takes the place of one
+  of the worker (`TestTheEdgeCannotHideABalance`).
 - Admin API and screens for providers, provider models, models and routes, including the route probe. A
   probe requested through the admin API is queued and executed by `core-worker`; `core-admin` holds no
   gateway credential and has no route to the gateway network.
@@ -1453,11 +1473,10 @@ change to the gateway configuration needs a Bifrost restart.
 - Guard rails: a price or rate change beyond the configured percentage (a system setting) can never be
   approved under the single-operator exception and needs a second, different staff user; a maximum age for
   the exchange rate; requests fail closed with HTTP 503 `pricing_unavailable` when no valid price or rate
-  exists. The guard-rail percentage and the single-operator daily cap are themselves system settings that a
-  single operator could change: every change of either is audited, shown in the daily review list and raises
-  an alert. Whether such changes should need an approval themselves is an open design question tied to OD-17;
-  it is decided in Phase 4, before price and FX approvals are used with real money
-  ([SECURITY.md](./SECURITY.md) section 20.2, item 19).
+  exists. The guard-rail percentage and the single-operator daily cap are themselves system settings:
+  every change of either is audited, shown in the daily review list and raises an alert. To raise either of them
+  takes two people (approval kind `setting_change`); one person can lower them. This is a working default, tied to
+  OD-17 ([SECURITY.md](./SECURITY.md) section 20.2, item 19).
 - The activation rule: a model can be active only if its single route is active and probed, its usage
   reporting is verified and its output cap is verified.
 - The drift check: a worker job that verifies that every active route is still routable through the gateway.
@@ -1478,11 +1497,14 @@ change to the gateway configuration needs a Bifrost restart.
   dropped-log counter) and the system-settings endpoints.
 
 Until CT-17 has run against a real provider, only models routed to the mock upstream can satisfy the
-activation rule. Phase 4 can therefore be built and tested completely without a provider account, and no real
-model can become active by accident.
+activation rule. Phase 4 was therefore built and tested without a provider account. That a person marks the usage
+reporting or the output cap of a real model as verified only after CT-17 is a rule of the procedure; Core cannot see
+whether the test ran.
 
-**What the Phase 1 results change in this plan.** The results are in [section 7.5](#75-phase-1-results); each point
-that changes the design is a proposal in [section 12.3](#123-proposals-from-phase-1-that-await-the-owner).
+**What the Phase 1 results changed in this plan.** The results are in [section 7.5](#75-phase-1-results); each point
+that changes the design is a proposal in [section 12.3](#123-proposals-from-phase-1-that-await-the-owner). The drift check,
+drain mode and the refusal of sampling parameters are built. The proxy and the full datasheets are not; they come before the
+first real provider.
 
 - *Drift check (CT-21).* A routable route is not enough. The check also compares what a restart does not repair:
   the datasheet URLs in the gateway's effective configuration, and skills and prompt folders, which BDRouter does
@@ -1501,30 +1523,29 @@ that changes the design is a proposal in [section 12.3](#123-proposals-from-phas
 - *Datasheets.* The pinned copies are a sample of five models. The full files must be pinned and reviewed before a
   real model is configured.
 
-**What the Phase 2 results change in this plan.** The table `system_settings` exists, with six keys since Phase 3, which only a
-migration changes. This phase adds the keys for drain mode and for the maximum age of the exchange rate (`fx_max_age`),
-which nothing enforces yet. An endpoint that lowers the maximum request duration has to repeat the calculation of lint rule 8, because the
-lint cannot see the database. Core also does not check yet whether a model may stream and whether its usage reporting
-is verified.
+**What the Phase 2 results changed in this plan.** The table `system_settings` had six keys, which only a migration could
+change. It now has ten, and the Admin API changes them: added are drain mode, the maximum age of the exchange rate
+(`fx_max_age`), the guard-rail percentage and the level of the spend alarm. The maximum request duration has a lower end of
+270 s in the endpoint, and lint rule 8 calculates with the same 270 s, because the lint cannot see the database. Core checks
+whether a model may stream, and a route is active only while its usage reporting is verified.
 
-**What the Phase 3 results change in this plan.** The results are in the [Phase 3 report](./PHASE3_REPORT.md).
+**What the Phase 3 results changed in this plan.** The results are in the [Phase 3 report](./PHASE3_REPORT.md). All points
+are built.
 
-- *Approvals.* The mechanism exists. This phase adds the kinds `price_change` and `fx_change` with their effect. The refusal of
-  the single operator beyond the guard-rail percentage has to be added to the decision: today any kind can be approved
-  alone. A price or rate request has no amount in the sense of the daily cap, so the guard rail is its only limit.
+- *Approvals.* The kinds `price_change`, `fx_change` and `setting_change` came with their effect, and the single operator is
+  refused beyond the guard-rail percentage. A price or rate request has no amount in the sense of the daily cap, so the guard
+  rail is its only limit.
 - *A second person.* An account that was made, enabled or given a role in the Admin API takes no part in a two-person
   decision for 7 days (working default). Exit criterion 3 needs accounts from the command line, or older ones.
 - *Settings.* The endpoints also cover `email_verification_required`, `single_operator_daily_cap_micros` and
   `approval_lifetime_hours`. The daily cap is seeded with 0.
-- *Audit log.* All writers wait for the one end of the chain. Proposed: a staff user's request for a probe writes an audit row,
-  the calls of probes and drift checks do not.
-- *Cached keys.* A suspension or a changed limit reaches edge after up to 30 seconds. A drain flag that travels with the cached
-  key would be as late, so it needs a path of its own.
-- *Database roles.* The role for the staff process (P3-16) is built ([section 5.2](#52-phase-3-identity-and-access)). The
-  first task of this phase is a role for the worker. Each migration of this phase states the rights of every role on what it
-  creates, grants `bdrouter_staff` what the functions for the catalog, prices and rates need, and extends the list in
-  `TestPrivileges`. Today that role can write none of these tables. Proposed for the same step: the script that creates the
-  roles resets their settings and limits their connections, and `disable_model_route()` writes an audit row
+- *Audit log.* All writers wait for the one end of the chain. A staff user's request for a probe writes an audit row, the calls
+  of probes and drift checks do not.
+- *Cached keys.* A suspension or a changed limit reaches edge after up to 30 seconds. Drain mode does not travel with the cached
+  key: the reservation in PostgreSQL reads it and refuses, and edge asks at most a second late.
+- *Database roles.* The role for the worker came first. Migrations `0018` and `0019` state the rights of every role on what
+  they create, and `TestPrivileges` has the list. The script that creates the roles resets their settings and limits their
+  connections. `withdraw_output_cap()`, which replaced `disable_model_route()`, writes an audit row
   ([SECURITY.md](./SECURITY.md) sections 9.1 and 20.2, item 32).
 
 **Exit criteria**
@@ -1549,6 +1570,27 @@ is verified.
    `x-bf-lh-purpose`) is included in the rate.
 10. A probe requested through the admin API is executed by `core-worker`, and `core-admin` cannot open a
     connection to Bifrost.
+
+**State on 2026-12-25.** The evidence for each row is in the [Phase 4 report](./PHASE4_REPORT.md). Package names are those below
+`apps/core/internal`; the end-to-end tests are in `tests/e2e/catalog_test.go`, those of the adapter on the pinned image in
+`tests/adapter`.
+
+| Criterion | State |
+|---|---|
+| 1. Activation | Met, in the database and in the API: `TestARouteStartsOnlyWhenItIsFit`, `TestAModelStartsOnlyWithAnActiveRoute`, `TestWithdrawalAndActivationAtTheSameTime` (`apps/core/migrations`), `TestTheLifeOfAModel` (`backoffice`), `TestStaffPutAModelIntoTheCatalog` (`admin`) |
+| 2. Overlapping versions | Met: the `no_overlap` constraints in `apps/core/migrations/schema_integration_test.go`, `TestTwoApprovalsAtOnce`, `TestVersionsFollowEachOther` (`pricebook`) |
+| 3. Guard rail, approved request | Met: `TestTheGuardRailOfOnePerson`, `TestSmallStepsDoNotAddUp`, `TestWhatAlwaysNeedsASecondPerson`, `TestBelowCost` (`pricebook`), `TestARaiseNeedsTwoPeople` (`control`), `TestRaisingTheGuardRailTakesTwoPeople` (`admin`). The rule of the two people is one of Core, not of the database |
+| 4. Missing or old price or rate | Met: `TestWithoutAPriceNothingIsHeld`, `TestARateGetsTooOldWhileARequestRuns` (`inference`), `TestNoPriceWithoutEveryVersion` (`pricing`) |
+| 5. Pinned versions | Met: `TestPricesChangeDuringAStream` on the whole stack |
+| 6. Drain rehearsal | Met on the mock upstream: `TestDrainRehearsal` on the whole stack, `TestRequestsAroundTheSwitch`, `TestAReservationThatIsNotCommittedYet` (`control`), `TestDrainMode` (`inference`) |
+| 7. Drift check | Met: `TestDrainRehearsal/the_drift_check`, `TestAdapter/RouteRefusals`, `TestARouteThatTheGatewayLost` (`gatewaywatch`) |
+| 8. Catalog and model list | Met: `TestTheListIsWhatChatServes` (`inference`), `TestListed` (`catalog`), `TestPublicCatalog` (`management`). A deprecated model is in no list and is still served when a request names it |
+| 9. Spend-rate alarm | Met: `TestTheSpendAlarm`, `TestChargedAndAbsorbedCostTogetherAreAboveTheLevel`, `TestCostThatWaitsForSettlement`, `TestReleasedRequestsStayInTheAlarm` (`gatewaywatch`), `TestAdapter/PlatformCalls` for the marked records |
+| 10. Probe by the worker | Met: `TestProbeInTheSplitProcesses`; `scripts/check-dev-stack.sh` shows that `core-admin` does not reach Bifrost |
+
+What still closes the phase: the owner's review, with answers to the questions of the [Phase 4 report](./PHASE4_REPORT.md), OD-01
+and OD-09 among them, the nine proposed dispositions of CT-29 ([section 7.3](#73-tests-without-a-predefined-disposition)), and
+a green pipeline for the final state.
 
 **Owner inputs.** OD-01 (wallet currency, and who sets the exchange rate and its spread) and OD-09 (what
 "marketplace" means beyond a public catalog) before the phase can exit. OD-07 (launch providers and models) is
@@ -1620,6 +1662,27 @@ use them. Two additions are proposed for this phase, because no phase had them:
 - *Proposed, because no phase has them:* a way to go on after a break of the audit chain or after a restore, because today the
   finding returns each round and nothing is exported; and a list of the API keys that still have the old pepper at the end of a
   rotation (section 20.2 of [SECURITY.md](./SECURITY.md), items 28 and 31). Both are needed before real customers exist.
+
+**What the Phase 4 results change in this plan.** The results are in the [Phase 4 report](./PHASE4_REPORT.md).
+
+- *Catalog pages.* The public endpoints `/api/v1/catalog/models` and `/api/v1/catalog/providers` exist. They have no limit per
+  client address yet. Two questions about them are open: how a customer gets to a private model (API-Q12), and whether the
+  exchange rate is public (API-Q13), both in [API_SPECIFICATION.md](./API_SPECIFICATION.md).
+- *Embeddings.* The port has no operation for them yet. The catalog knows the modality; what a model of this kind needs before it
+  can be active is part of this phase.
+- *Approvals with an amount.* The first staff posting still has to compare itself with its approval, as above. That two people
+  are needed is a rule of Core; the database cannot tell.
+- *Database roles.* `bdrouter_app` can still write a balance without a ledger entry. Reconciliation, which now runs with a role
+  of its own, reports it. To close it, the balance would have to change only through a function of the database.
+- *Before the first real model,* and so before the private beta:
+  - CT-17 for the model, with its tools: whether a tool-call id or name of the provider fits the 64 characters that Core
+    accepts;
+  - P1-02, before a real model gets tools, because the gateway stores the names of called functions;
+  - the path-filtering proxy (P1-03), the full datasheets, and pixel limits before a model gets `vision`;
+  - a measurement of the constants in the input estimate for tools, schemas and images;
+  - a review of `sampling`, `forced_tool_choice` and the list of reasoning efforts by hand. The gateway decides by the name of
+    the model (CT-20, CT-29), and nothing compares the catalog with that.
+- *Alerts.* The conditions of Phase 4 are log lines and counters. Nothing delivers them to a person.
 
 **Exit criteria**
 
@@ -1705,6 +1768,20 @@ ledger transactions, and giving staff a complete console.
   this phase; write-offs, whose posting is defined in [BILLING_DESIGN.md](./BILLING_DESIGN.md), are placed
   here by this roadmap because they use the same approval path.
 - The full admin console: every area of the admin API has a screen.
+
+**What the Phase 4 results change in this plan.** The results are in the [Phase 4 report](./PHASE4_REPORT.md).
+
+- *R3 and R3b.* The evidence listing by time window exists for calls with a purpose (`ListEvidence`, CT-25). R3 needs it for the
+  calls of customers too, which the adapter refuses today on purpose.
+- *R6.* One person cannot approve a list price or a rate at which a route loses more than before. A higher price of the provider can
+  be recorded by one person, because it is a fact. Staff are alerted at each approval that leaves a route below cost. A loss
+  that comes from an estimate or from absorbed cost shows only here.
+- *Cost that nobody knows.* The spend alarm counts the worst case of a request without evidence, but only for the hour in which
+  it ran. R3 is what closes such a request.
+- *Findings.* A finding now carries the database role that opened it. The workflow that closes one has to handle two open
+  findings with the same subject.
+- *Staff console.* The filters by provider on the list of routes and by date of decision on the list of approvals are not built,
+  and the menu has no groups although an `owner` sees 17 areas.
 
 **Exit criteria**
 
@@ -1902,7 +1979,7 @@ isolation between tenants for them.
 
 ## 7. Contract-test gating
 
-The 28 contract tests are defined in [ARCHITECTURE.md](./ARCHITECTURE.md). This section states when each must
+The 30 contract tests are defined in [ARCHITECTURE.md](./ARCHITECTURE.md). This section states when each must
 pass and what changes when one does not.
 
 ### 7.1 Which tests gate which point
@@ -1910,10 +1987,11 @@ pass and what changes when one does not.
 | Gate | Tests | Conditions |
 |---|---|---|
 | Phase 1 exit | CT-01 to CT-14 and CT-18 to CT-28 (25 tests) | Pinned Bifrost image and the mock upstream. Nothing external. |
+| Before Core forwards a form of a chat request (added in Phase 4) | CT-29 and CT-30, beside CT-20 | Pinned Bifrost image and the mock upstream. `apps/core/internal/catalog/shapes.go` names the test behind each form that is open. |
 | Before any model is set active, and therefore before a private beta | CT-17, once per launch model | A real provider. Needs provider accounts supplied by the owner (OD-07, OD-13). |
 | Phase 8 exit | CT-16 | The separate BYOK gateway instance. |
 | Phase 9 exit | CT-15 | A target request rate agreed under OD-15. |
-| Every Bifrost upgrade, every update of a pinned datasheet, every change under `deploy/bifrost` | The whole Phase 1 gate again; CT-16 once BYOK exists; CT-17 again for the listed models when the upgrade is to be rolled out | ADR-26: upgrades are deliberate and gated by the contract tests. |
+| Every Bifrost upgrade, every update of a pinned datasheet, every change under `deploy/bifrost` | The whole Phase 1 gate, CT-29 and CT-30 again; CT-16 once BYOK exists; CT-17 again for the listed models when the upgrade is to be rolled out | ADR-26: upgrades are deliberate and gated by the contract tests. |
 
 CT-17 deserves a note. It is a real-provider smoke test for one launch model: usage is reported on streaming
 and non-streaming calls, cached and reasoning tokens follow the expected conventions, a small output cap is
@@ -1935,6 +2013,7 @@ whose test has not produced a result.
 | Header and body allow-list | 1, completed in 4 | CT-11, CT-23 |
 | Readiness, canary and overload mapping | 1 to 2 | CT-02, CT-03, CT-27 |
 | Route probe, drift check, drain mode | 4 | CT-03, CT-13, CT-21 |
+| Tools, response formats, images, reasoning effort | 4 | CT-20, CT-29, CT-30 |
 | Spend-rate alarm, cost of platform-initiated calls (evidence listing by time window) | 4 | CT-22, CT-25 |
 | Embeddings endpoint | 5 | CT-18 |
 | Reconciliation R3 and R3b | 6 | CT-07, CT-22, CT-25 |
@@ -1942,7 +2021,7 @@ whose test has not produced a result.
 
 ### 7.2 Dispositions
 
-A disposition is the consequence, agreed in advance, of a failed contract test. Agreeing it in advance means
+A disposition is the consequence, defined in advance, of a failed contract test. Defining it in advance means
 that a failure in Phase 1 changes the plan immediately and without a new design round. The first two columns
 repeat Appendix B.3 of [ARCHITECTURE.md](./ARCHITECTURE.md); the last two are this roadmap's reading of what
 they touch.
@@ -1986,6 +2065,10 @@ one adapter package, so replacing the gateway means writing another adapter.
 
 *Phase 1 result:* CT-06, CT-12, CT-13 and CT-18 of these nine failed, each with a proposed disposition.
 
+*Phase 4 result:* CT-29, which has no predefined consequence either, failed with nine deviations. Core keeps the forms
+concerned closed. The proposed dispositions keep the four values of `reasoning_effort` closed and would open the forced
+tool choice, except for models with an affected name (section B.4 of [ARCHITECTURE.md](./ARCHITECTURE.md)). CT-30 passed.
+
 CT-22 is a mixed case. Its row in [section 7.2](#72-dispositions) covers only its cancel-evidence part. A
 failure of its privacy part (content found in a log row) or of its log-metadata part (the `x-bf-lh-*` values
 missing from the log row, on which the exclusion of platform-initiated calls from R3b and their inclusion in
@@ -2002,7 +2085,7 @@ breaking changes (BF-05, Docs-only). The unreleased version 3.0.0 on `main` cont
 3. The contract suite runs against it. Failures are dispositioned as in this section.
 4. The Bifrost facts, their labels and any affected decision are updated in
    [ARCHITECTURE.md](./ARCHITECTURE.md).
-5. From Phase 4 on, the upgrade is rolled out by a restart under drain mode.
+5. The upgrade is rolled out by a restart under drain mode, which exists since Phase 4.
 
 A disposition is bound to the observed value. If a new release behaves differently, also better, the suite fails
 until the entry is reviewed.
@@ -2015,6 +2098,10 @@ Results of the full run on 2026-12-24 against the digest of
 
 **Since Phase 2: 15 pass and 10 fail, with 19 deviations.** CT-13 passes, because the template switches off the plugin that
 crashes (P1-05, working default). No other outcome changed. The lists below show the Phase 1 run.
+
+**Since Phase 4 the suite has 27 tests: 16 pass and 11 fail, with 28 deviations.** CT-29 (the forms of a request) fails with
+nine deviations, all with a proposed disposition; CT-30 (tool calls in the answer) passes. The other 25 have the outcomes of
+Phase 2. Four of the 28 dispositions are predefined, 24 are proposed.
 
 *Passed (14):* CT-01, CT-02, CT-03, CT-04, CT-05, CT-07, CT-08, CT-11, CT-19, CT-23, CT-24, CT-25, CT-27, CT-28. CT-02
 and CT-04, which would have questioned the choice of the gateway, are among them.
@@ -2060,15 +2147,15 @@ without lost money or lost data.
 
 | Id | Decision | Recommendation on record | First phase affected | Latest point it is needed | Until decided |
 |---|---|---|---|---|---|
-| OD-01 | Wallet currency; who sets the exchange rate and spread | BDT (ADR-11); the owner decides | Phase 1 (the skeleton's seeded wallet and exchange rate already carry a currency); Phase 4 (exchange rates) | Phase 4 exit. Hard limit: before the first real customer wallet is created | Development uses BDT as a configuration default; the schema is currency-agnostic |
+| OD-01 | Wallet currency; who sets the exchange rate and spread | BDT (ADR-11); the owner decides | Phase 1 (the skeleton's seeded wallet and exchange rate already carry a currency); Phase 4 (exchange rates) | Phase 4 exit. Hard limit: before the first real customer wallet is created | Development uses BDT as a configuration default; the schema is currency-agnostic. Staff with the capability for rates enter the rate, its source and its spread, and every change has an approved request (Phase 4, working default). All values are examples |
 | OD-02 | Disconnect policy: drain or cancel, per model | Drain as the default; cancel only as a per-model opt-in (ADR-16) | Phase 2 | Phase 2 exit for the default; before any model is set to `cancel` | Drain is built (Phase 2, working default); `cancel` is not built |
 | OD-03 | The charging policy table, row by row | Recommended defaults in [BILLING_DESIGN.md](./BILLING_DESIGN.md) | Phase 2 | Phase 2 exit. Hard limit: before the private beta | The recommended defaults are implemented (Phase 2, working defaults); a different answer changes settlement code and its tests. The single questions are P2-02 to P2-07 of the [Phase 2 report](./PHASE2_REPORT.md#8-open-owner-decisions) |
 | OD-04 | Payment gateway or gateways for BDT; merchant onboarding; minimum top-up amount | Launch on the manual top-up claim; no particular gateway is recommended (candidates are unevaluated) | Phase 5 (minimum amount for manual claims); Phase 7 (everything else) | Phase 7 start. The minimum amount, the receiving account and the payment instructions for manual top-ups: before the private beta | Manual top-up claims only; Phase 7 does not start |
 | OD-05 | VAT and tax treatment; invoice and receipt format | None. Needs an accountant's or lawyer's opinion | Phase 5 (the top-up posting has a tax line) | Before the first real top-up | The tax line is zero; no invoice or receipt is generated |
 | OD-06 | Refund policy; promotional or sign-up credit; credit expiry | No automatic sign-up or promotional credit and no expiry in v1; goodwill credits by staff approval; a goodwill credit or credit-direction adjustment is non-refundable unless its approval payload explicitly marks it refundable. The refund policy is open | Phase 6 (refunds, goodwill credits) | Phase 6 start. The customer-facing policy text: before the private beta | No refund through the system; no promotional credit |
-| OD-07 | Launch providers and models | None | Phase 4 (real catalog entries); CT-17 | Before CT-17, hence before any model is active | The catalog is exercised against the mock upstream |
+| OD-07 | Launch providers and models | None | Phase 4 (real catalog entries); CT-17 | Before CT-17, hence before any real model is active | The catalog is exercised against the mock upstream. No real provider, model or price is in it |
 | OD-08 | Whether to offer BYOK, and its fee model | Managed credits first; decide on BYOK after v1 is proven | Phase 8 | Phase 8 start | Phase 8 does not start; the BYOK tables are agreed in shape but not migrated |
-| OD-09 | What "marketplace" means beyond a public model catalog | v1 assumes a public catalog of models with prices, operated by BDRouter only | Phase 4 (public catalog); Phase 5 (catalog pages) | Phase 4 exit | The assumption is built; anything more is on the later backlog |
+| OD-09 | What "marketplace" means beyond a public model catalog | v1 assumes a public catalog of models with prices, operated by BDRouter only | Phase 4 (public catalog); Phase 5 (catalog pages) | Phase 4 exit | The assumption is built (Phase 4, working default): a public list of active models with prices, without third-party offers. Anything more is on the later backlog |
 | OD-10 | Licence for this public repository; whether the code stays public | No specific licence. Decide before or during Phase 1: the repository is already public, and code published without a licence is "all rights reserved" by default | Phase 1 (work package 1.1) | Recommended before or during Phase 1; in any case before any public launch | Phase 1 work is not blocked. No `LICENSE` file is added until the owner decides; it is then added at once, and the gap is listed in each phase report until then |
 | OD-11 | Hosting target, region, deployment model | None | Phase 2 (staging milestone) | The staging milestone. Hard limits: before the private beta, before Phase 7 (public HTTPS origin), before the Phase 9 deployment plan | Everything runs in local Compose and in CI |
 | OD-12 | Transactional email provider and sender domain; SMS or phone sign-up | None. SMS and phone sign-up are not in v1 unless decided | Phase 3 | Before real users | The development mail catcher. Email verification is enforced by a setting, on by default. The mail adapter has no encryption and no login yet |
@@ -2076,7 +2163,7 @@ without lost money or lost data.
 | OD-14 | Data-retention periods; privacy policy; KYC requirements, if any | Proposed retention defaults in [SECURITY.md](./SECURITY.md); the owner confirms | Phase 3 (personal data starts to exist) | Before real users; reviewed again in Phase 9 | The proposed defaults are built for sessions, email tokens and security events (Phase 3, working defaults) |
 | OD-15 | Target scale: requests per second, tenants | None | Phase 2 (contention measurement); Phase 9 (CT-15) | Phase 9 start | Measurements are taken without a pass mark (first one: section 5 of the [Phase 2 report](./PHASE2_REPORT.md#5-one-busy-wallet-t16)); CT-15 cannot conclude |
 | OD-16 | Use of the Bifrost name in marketing | None. Apache-2.0 grants no trademark rights (BF-02, Verified (main; identifier present at tag)); this is not legal advice | Any public marketing material | Before public launch material | The name is not used in marketing |
-| OD-17 | Staffing for maker-checker | At least two approvers before real money is handled; single-operator mode is a temporary exception | Phase 3 (approvals) | Before staff approve movements of real money | Single-operator mode with its daily cap, seeded with 0, and daily review list (Phase 3, working defaults) |
+| OD-17 | Staffing for maker-checker | At least two approvers before real money is handled; single-operator mode is a temporary exception | Phase 3 (approvals) | Before staff approve movements of real money | Single-operator mode with its daily cap, seeded with 0, and daily review list (Phase 3, working defaults). It never covers a price or rate change beyond the guard rail, nor a higher guard rail or cap (Phase 4, working defaults) |
 
 Read by phase, the same information is:
 
@@ -2107,7 +2194,7 @@ causes of a stalled beta.
 | Unit | Logic in isolation | Phase 1 | Decimal pricing arithmetic and its single upward rounding; the upper-bound input estimate; key parsing and checksum; error mapping; SSE parsing |
 | Property | A rule holds for all generated inputs or orderings | Phase 1 (small), Phase 2 (full) | The reservation state machine admits only its four transitions; the request state machine admits only its transitions, with `released → settled` reachable only through a late capture; every interleaving of inline settlement, worker, sweeper and late evidence captures at most once; any sequence of postings keeps debits equal to credits |
 | Concurrency | Correctness under parallel load on shared rows | Phase 1 (admission), Phase 2 (full) | Parallel reservations on one wallet; settlement racing the sweeper; a refund racing in-flight requests (Phase 6) |
-| Contract | Bifrost behaves as the design assumes | Phase 1 | CT-01 to CT-28, against the pinned image |
+| Contract | Bifrost behaves as the design assumes | Phase 1 | CT-01 to CT-30, against the pinned image |
 | End-to-end | The system works through its public surfaces | Phase 1 | The walking skeleton; from Phase 3 the sign-up-to-request flow; from Phase 5 browser flows through the console |
 | Fault injection | Every failure branch ends in capture, release or deferred settlement | Phase 2 | Killing Core at each step; stopping PostgreSQL, Valkey or Bifrost |
 | Security | A control exists and works | Phase 1 | Secret scan, configuration lint, the architecture check; from Phase 3 tenant isolation and the permission matrix |
@@ -2129,7 +2216,7 @@ each group of controls is built, so that no phase ships a surface before its con
 | 1 | Secret scanning in CI and before commit; actions pinned by commit SHA; no secret available to pull requests from forks; `.env.example` with `dev-only-` placeholders; Bifrost image pinned by digest and mirrored; configuration lint; network separation in Compose; database roles; the hygiene and privacy contract tests (CT-11, CT-14, CT-22, CT-23, CT-28); the architecture check for the anti-corruption layer |
 | 2 | No content in logs on the streaming path; re-encoding of every streamed chunk; the output cap and timeouts as bounds on cost amplification; the refusal of `dev-only-` secrets outside development; separate credentials for `edge` and `worker`; the gateway's own database network. With the staging milestone, not built: separate processes, container scanning and a software bill of materials |
 | 3 | Password hashing, hashed session tokens, cookie and CSRF protection, session rotation, throttling, uniform answers against account enumeration; API-key hashing with a versioned pepper; the sealed authentication cache; a Valkey access-control user per process; staff separation with mandatory TOTP; the hash-chained audit log; security events; tenant-isolation tests; a database role of its own for the staff process (built in the step after the phase); export of the audit chain head outside the database and the chain verification job (the head is exported to a development location until OD-11 fixes the real target) |
-| 4 | A database role of its own for the worker (planned as the first step); an approved request behind every price and exchange-rate version, and a second, different staff user for a change beyond the guard-rail percentage; the rule that content URLs must be `data:` URIs, which closes the server-side fetch path of the gateway (BF-66, Verified (main; identifier present at tag)); probe and drift check |
+| 4 | A database role of its own for the worker; limits of connections for the roles; an approved request behind every price and exchange-rate version, and a second, different staff user for a change beyond the guard-rail percentage or a higher guard rail; the rule that content URLs must be `data:` URIs, which closes the server-side fetch path of the gateway (BF-66, Verified (main; identifier present at tag)); probe and drift check |
 | 5 | Limits on top-up claims; sign-up verification and no free credit; before a beta, the acceptable-use policy, the abuse-response procedure and the disclosure that providers receive customer prompts; the staff-run account-deletion procedure |
 | 6 | Detection of traffic that bypassed Core (R3b); approvals on refunds, credits and adjustments |
 | 7 | Webhook signature checks, de-duplication, server-side verification before any credit; minimised event payloads; isolation of the gateway credentials |
@@ -2151,7 +2238,7 @@ is evaluated and tested in development and on staging; nobody is paged by it.
 | 1 | The metrics endpoint, structured logs without content, and the readiness signal with its authenticated canary. The alerts of the skeleton are a log line and a counter; nothing evaluates them yet |
 | 2 | Alerts for a failed ledger invariant, a hold past its expiry, an overage, a negative balance, a success with zero usage, a tripped gateway guard, a gateway misconfiguration, a reported dropped cap parameter or converted request type, and a rising dropped-log counter. Built as log lines and counters, a negative balance only through the overage that causes it; nothing evaluates them yet. From the staging milestone, not built: a restart of the gateway process (CT-13) |
 | 3 | Alerts for a failed verification of the audit chain and for staff login anomalies. Built as log lines and counters, together with alerts for changed staff access, a forged cache entry, a lost invalidation and the loss of Valkey; nothing evaluates them yet |
-| 4 | Alerts for a stale exchange rate, a route that stopped being routable (the drift check), the per-provider spend rate, and a change of the guard-rail percentage or of the single-operator daily cap; the gateway-health view for staff |
+| 4 | Alerts for a route that stopped being routable or was stopped, a failed canary, a changed gateway configuration, the per-provider spend rate, drain mode, a planned price below cost, and a change of the settings that guard money. A request that finds no price or a rate that is too old is reported; nothing warns before a rate gets too old. The gateway-health view for staff. Built as log lines and counters; nothing evaluates them yet |
 | 5 | Alert delivery to a person (paging) in place before the private beta. The tool and the channel are chosen together with the hosting decision (OD-11); none is assumed here |
 | 6 | Alerts from R3b (gateway traffic that matches no Core request and carries no `x-bf-lh-purpose` marker) and R6 (a charge below total provider cost) |
 
@@ -2202,38 +2289,38 @@ This section lists risks to the *order and feasibility of the work*. Risks to th
 
 | Risk | Effect on the plan | Response |
 |---|---|---|
-| Bifrost facts were read, not run; `main` differs from the release | A contract test may fail and change a decision | Phase 1 has run the suite: 11 of 25 tests deviate, 10 since Phase 2, none in a way that questions the gateway ([section 7.5](#75-phase-1-results)). The next release can deviate again |
-| Most dispositions are proposals; the charging policy and the numbers of Phase 3 are working defaults | Phases 2 and 3 are built, and Phase 4 is planned, on rules that the owner has not approved. A different answer changes code and tests | The owner answers section 8.1 of the [Phase 3 report](./PHASE3_REPORT.md#81-needed-to-close-phases-1-to-3), which names the earlier questions too, before Phase 4 builds on them |
+| Bifrost facts were read, not run; `main` differs from the release | A contract test may fail and change a decision | Phase 1 has run the suite: 11 of 25 tests deviated, 10 since Phase 2, and since Phase 4 11 of 27, none in a way that questions the gateway ([section 7.5](#75-phase-1-results)). The next release can deviate again |
+| Most dispositions are proposals; the charging policy and the numbers of Phases 3 and 4 are working defaults | Phases 2 to 4 are built on rules that the owner has not approved. A different answer changes code and tests | The owner answers section 8.1 of the [Phase 3 report](./PHASE3_REPORT.md#81-needed-to-close-phases-1-to-3), which names the earlier questions too, and the questions of the [Phase 4 report](./PHASE4_REPORT.md), before Phase 5 builds on them |
 | One faulty answer of a provider can end the gateway process (CT-13) | Every request in flight fails, and the evidence of the last seconds is lost | The plugin that causes it is off (P1-05, working default). Restart policy; the alert comes with staging |
 | A failure in a test without a predefined disposition, especially CT-02 or CT-04 | The gateway choice itself may be reopened | Stop-and-review rule; the anti-corruption layer limits the cost of a change |
 | The mock upstream encodes our belief about providers | A green suite says nothing about a real provider | CT-17 per launch model before activation |
 | Providers that do not speak the OpenAI wire format are Unverified | The set of launch models may be narrower than the owner wishes | CT-17 early, as soon as one provider account exists |
 | Provider procurement from Bangladesh is unresolved (OD-13) | No CT-17, no active model, no beta | Start OD-13 early; everything before the beta runs on the mock |
 | Owner decisions arrive late | A phase or milestone waits | [Section 8](#8-owner-inputs) states the latest point for each; the build uses reversible defaults in the meantime |
-| No hosting decision (OD-11) | No staging; operational learning is postponed | The milestone is carried forward (state after Phase 3); Phase 4 can still start |
+| No hosting decision (OD-11) | No staging; operational learning is postponed | The milestone is carried forward (state after Phase 4); Phase 5 can still start |
 | Payment gateway capabilities are unknown | The scope of Phase 7 cannot be estimated | Manual top-up is the launch path; Phase 7 is planned only after OD-04 |
 | Legal, tax and regulatory review is outstanding | A late change to top-up postings, invoices, retention or sign-up | The ledger already has a tax account; decisions OD-05 and OD-14 are raised now |
 | Bifrost release churn, and breaking changes in the unreleased version 3.0.0 | The pinned version ages; an upgrade is real work | Pin by digest; upgrade procedure in [section 7.4](#74-gateway-upgrades); the adapter is the only code that changes |
 | The signing status of the v2.9.2 image is Unverified | Supply-chain assurance rests on the digest alone | Record the digest, mirror the image, record the signing status in 1.5. Phase 1 recorded the digest and found no signature |
 | No registry has been confirmed for the image mirror | Work package 1.5 cannot complete its mirror step | 1.5 proposes a location, which awaits the owner's confirmation; the pin by digest does not depend on it |
 | Gateway evidence is lossy | More absorbed cost; reconciliation gaps | Measured by CT-07 and CT-13 in Phase 1, before Phase 2 depends on it |
-| A single-replica gateway that needs a restart for every configuration change | Staging and beta operations are interrupted by catalog changes | Drain mode in Phase 4; changes are batched; high availability is on the later backlog |
+| A single-replica gateway that needs a restart for every configuration change | Staging and beta operations are interrupted by catalog changes | Drain mode exists since Phase 4 and was rehearsed on the mock upstream. New requests are refused while it is on; changes are batched; high availability is on the later backlog |
 | Contention on a busy wallet row is discovered late | A design change in Phase 9 | First measurement done in Phase 2, on a small sandbox and without a target; the scale path is documented |
 | The input estimate falls short for Bangla and mixed-script text | Overages and negative balances in the beta | Measured during CT-17 and by the overage metric; the safety margin is a setting |
 | A private beta before reconciliation R3 and R6 exist | Billing differences go unnoticed for a time | Small beta with low balances, or Phase 6 first; the owner decides |
 | Scope growth on a small team | Phases lengthen; the documents drift | The v1 cut line (principle 6) and the later backlog |
-| Maker-checker needs two staff members (OD-17) | Financial approvals run in single-operator mode | The mode is capped and reviewed daily, never applies to a price or rate change beyond the guard-rail percentage, and is meant to be temporary. Residual risk: the one operator can change the percentage and the daily cap themselves; every such change is audited, shown in the daily review list and raises an alert ([SECURITY.md](./SECURITY.md) section 5.5); a stronger control is an open design question tied to OD-17 |
+| Maker-checker needs two staff members (OD-17) | Financial approvals run in single-operator mode | The mode is capped and reviewed daily, never applies to a price or rate change beyond the guard-rail percentage, and is meant to be temporary. Since Phase 4 one person can lower the percentage and the daily cap but not raise them (working default). While only one operator exists, they therefore also cannot price a new model or move a price beyond the guard rail. The rule is one of Core, not of the database ([SECURITY.md](./SECURITY.md) section 5.5) |
 | Forward-only migrations on an early, minimal schema | Rework of tables created in Phase 1 | Final shape from the first migration for the tables that are expensive to change |
 
 ---
 
 ## 11. Recommended next task
 
-**Current recommendation, after the step that follows Phase 3.** [Section 10](./PHASE3_REPORT.md#10-recommendation-for-the-next-phase)
-of the Phase 3 report has the reasons. Of its list, the database role for the staff process is built. What remains: a
-green pipeline for that step, the owner's review of it and of the three phases, the changes that follow from the answers, and then
-[Phase 4](#53-phase-4-catalog-and-pricing), beginning with a database role for the worker, and after it prices and exchange
-rates.
+**Current recommendation, after Phase 4.** The [Phase 4 report](./PHASE4_REPORT.md) has the reasons. In this order: a green
+pipeline for Phase 4; the owner's review of it, together with the open questions of Phases 1 to 3; the changes that follow from
+the answers; and then [Phase 5](#54-phase-5-top-ups-console-analytics). The answers to OD-01 (currency and exchange rate) and OD-03
+(charging policy) matter most, because Phase 5 puts money of customers into wallets. OD-13 (provider procurement) and OD-11
+(hosting) have the longest lead times, and without them no real model and no staging exist.
 
 *The rest of this section is the recommendation made at the end of Phase 0 and is kept as it was written.*
 
@@ -2311,21 +2398,22 @@ sense of the OD list, but each needs an answer at a review gate.
 
 Phase 1 raised points that only the owner can settle. **None of them is decided.** They carry local ids, P1-01 to
 P1-09, and no new OD id: the list OD-01 to OD-17 in [PRD.md](./PRD.md) is fixed, and most of these points approve a
-disposition or refine a decision that is already on it. "Today" says what the code does in the meantime, after Phase 3; what
-is built there is a working default. The [Phase 2 report](./PHASE2_REPORT.md#8-open-owner-decisions) lists the same points
+disposition or refine a decision that is already on it. "Today" says what the code does in the meantime, after Phase 4; what
+is built there is a working default. The [Phase 2 report](./PHASE2_REPORT.md#8-open-owner-decisions) lists some of these points
 again as P2-08 to P2-12, P2-14, P2-19 and P2-20, together with the new ones. The questions of Phase 3, P3-01 to P3-17, are in
-section 7 of the [Phase 3 report](./PHASE3_REPORT.md#7-working-defaults-that-await-you).
+section 7 of the [Phase 3 report](./PHASE3_REPORT.md#7-working-defaults-that-await-you). Those of Phase 4, P4-01 to P4-22, are
+in section 7 of the [Phase 4 report](./PHASE4_REPORT.md).
 
 | Id | Proposal | Reason | Today | Answer needed |
 |---|---|---|---|---|
 | P1-01 | The smallest output cap is 16. A smaller customer value is raised to 16, as now; the alternative is to refuse it with 400 | CT-20: Bifrost raises it silently | Raised, and shown in `x-bdrouter-max-output-tokens` | Phase 1 review; before the API is published |
-| P1-02 | Accept two stored fragments in the gateway's log: up to 2,048 bytes of a provider's error text, which may quote the request, and the names of called functions. Name both in ADR-25 and in the privacy statement, treat database `bifrost` as one that can hold fragments of content, and keep `log_retention_days` as short as reconciliation allows. Relates to OD-14 | CT-22; no setting was found that prevents it. The alternative is to put another gateway or a filter in this place | Stored for 30 days in development, with mock data only | Phase 1 review; at the latest before real customer data |
+| P1-02 | Accept two stored fragments in the gateway's log: up to 2,048 bytes of a provider's error text, which may quote the request, and the names of called functions. Name both in ADR-25 and in the privacy statement, treat database `bifrost` as one that can hold fragments of content, and keep `log_retention_days` as short as reconciliation allows. Relates to OD-14 | CT-22; no setting was found that prevents it. The alternative is to put another gateway or a filter in this place | Stored for 30 days in development, with mock data only. Since Phase 4 Core forwards tools, so names of functions occur | Phase 1 review; at the latest before a real model gets tools or real customer data exists |
 | P1-03 | Build the path-filtering proxy, which CT-14 makes mandatory, before the first built-in provider is declared, hence before CT-17. In addition, limit the outbound traffic of Bifrost to the hosts of the configured providers | CT-14: `/chatgpt_passthrough` uses the stored OpenAI key and ignores `base_url` | No proxy. The template declares only the custom mock provider, for which the route is refused | Before the first built-in provider |
-| P1-04 | Keep `config.json` as the authority and static profile keys (ADR-06, ADR-29). Add rules: the runbook forbids the API route that rotates a key; the key changes under drain mode or through a second variable; the canary runs periodically; the drift check compares what a restart does not repair | CT-21. The predefined alternative is to provision keys through the management API | Core refuses a key without the prefix; the canary follows readiness polls. The drift check is Phase 4 | Phase 1 review |
+| P1-04 | Keep `config.json` as the authority and static profile keys (ADR-06, ADR-29). Add rules: the runbook forbids the API route that rotates a key; the key changes under drain mode or through a second variable; the canary runs periodically; the drift check compares what a restart does not repair | CT-21. The predefined alternative is to provision keys through the management API | Core refuses a key without the prefix; the canary follows readiness polls, and the worker also runs it every minute. The drift check is built (Phase 4). It does not see a prompt outside a folder | Phase 1 review |
 | P1-05 | Disable the telemetry plugin of Bifrost, which ends the process on a negative token count, and report the defect to the Bifrost project | CT-13: with the plugin off, the process kept running. The price is Bifrost's own `/metrics`, which BDRouter does not use | Plugin off since Phase 2, required by the lint; CT-13 passes. With it, Bifrost's `/metrics` is gone, so something else has to watch the gateway. Docker restarts the process. Nothing has been reported | Before the staging milestone |
 | P1-06 | One key per provider at first. The configuration lint compares the timeouts, the retries and the number of keys with Core's limit | CT-12: a further key allows a further upstream call | One key in the template. Rule 8 of the lint makes the comparison since Phase 2 | Before a provider gets a second key |
 | P1-07 | A deployment platform waits more than 7 minutes before it kills Core and more than 5.5 minutes for Bifrost, and it restarts the gateway with an alert. Otherwise the owner accepts that a restart can cut long requests | Core's own limits; CT-13 | Set in the development Compose file: 7 min 45 s for Core, 5 min 40 s for Bifrost. No alert on a restart exists | With OD-11 |
-| P1-08 | Approve the error mapping of the adapter, the refusal of sampling parameters for marked reasoning models, and the reading of billed usage from every error event | CT-06, CT-09, CT-12, CT-18, CT-20, CT-26 | The error mapping and the reading of billed usage are built. The refusal of parameters belongs to Phase 4 | Phase 1 review |
+| P1-08 | Approve the error mapping of the adapter, the refusal of sampling parameters for marked reasoning models, and the reading of billed usage from every error event | CT-06, CT-09, CT-12, CT-18, CT-20, CT-26 | Built. Since Phase 4 the catalog marks whether a model takes sampling parameters, and Core refuses them for the others. A person sets the mark | Phase 1 review |
 | P1-09 | Set a limit on the number of messages in one request | Without one, a body within the size limit with millions of empty messages takes several hundred megabytes of memory | Built in Phase 3: at most 2,048 messages, content parts and names of an object are limited too. The numbers are part of P3-01 | Before real customers have keys |
 
 Open since work package 1.5 and 1.1, and not repeated above: the location of the image mirror, the licence (OD-10)

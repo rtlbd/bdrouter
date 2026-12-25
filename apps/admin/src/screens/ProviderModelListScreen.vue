@@ -56,7 +56,7 @@ const create = useAction(async () => {
   );
   intention.done();
   Object.assign(form, empty());
-  await list.reload();
+  void list.reload();
 });
 </script>
 

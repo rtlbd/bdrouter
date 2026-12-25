@@ -12,19 +12,19 @@ import (
 
 // Review is what the approver of a price or a rate has to know: the schema PriceReview.
 type Review struct {
-	Replaces        *version         `json:"replaces"`
-	ChangeBps       *int64           `json:"change_bps"`
-	BeyondGuardRail bool             `json:"beyond_guard_rail"`
-	Reasons         []string         `json:"reasons"`
-	Obstacle        *string          `json:"obstacle"`
-	MarginBps       *int64           `json:"margin_bps"`
-	MarginModel     *string          `json:"margin_model"`
-	BelowCost       bool             `json:"below_cost"`
-	OtherRoutes     *[]ReviewedRoute `json:"other_routes,omitempty"` // nil when it is about a rate
+	Replaces        *version        `json:"replaces"`
+	ChangeBps       *int64          `json:"change_bps"`
+	BeyondGuardRail bool            `json:"beyond_guard_rail"`
+	Reasons         []string        `json:"reasons"`
+	Obstacle        *string         `json:"obstacle"`
+	MarginBps       *int64          `json:"margin_bps"`
+	MarginModel     *string         `json:"margin_model"`
+	BelowCost       bool            `json:"below_cost"`
+	OtherRoutes     []ReviewedRoute `json:"other_routes"`
 }
 
-// ReviewedRoute is a route that is not active. The approval of a list price confirms the price for it; that
-// of a provider price does not.
+// ReviewedRoute is a route that is not active. PriceConfirmed says whether the approval of two people
+// confirms the list price for it: see route_unmet in the database.
 type ReviewedRoute struct {
 	ID              uuid.UUID `json:"id"`
 	ModelSlug       string    `json:"model_slug"`
@@ -34,6 +34,7 @@ type ReviewedRoute struct {
 	ListPrice       *amounts  `json:"list_price"`
 	MarginBps       *int64    `json:"margin_bps"`
 	BelowCost       bool      `json:"below_cost"`
+	PriceConfirmed  bool      `json:"price_confirmed"`
 }
 
 // review reads the same as alone and apply, without their locks.
@@ -46,7 +47,7 @@ func review(ctx context.Context, tx pgx.Tx, a approvals.Approval) (Review, error
 	if err != nil {
 		return Review{}, err
 	}
-	r := Review{Replaces: p.inForce}
+	r := Review{Replaces: p.inForce, OtherRoutes: []ReviewedRoute{}}
 	if r.Reasons, r.ChangeBps, err = p.beyond(ctx, tx, routes); err != nil {
 		return Review{}, err
 	}
@@ -55,17 +56,17 @@ func review(ctx context.Context, tx pgx.Tx, a approvals.Approval) (Review, error
 		r.Obstacle = &o
 	}
 	r.BelowCost = sellsBelowCost(routes)
-	others := []ReviewedRoute{}
 	var lowest *decimal.Decimal
 	unbounded := false // an amount is free, and the provider charges for it: no margin is lower
 	for _, route := range routes {
 		margin, loses := route.margin(), route.loses()
 		if !route.active {
-			// A route that is younger than the request needs another one: see route_unmet in the database.
-			if p.book == providerPrices || !route.createdAt.After(a.CreatedAt) {
-				others = append(others, ReviewedRoute{
+			// A rate concerns every route. Staff need those that make the mark below_cost.
+			if p.book != fxRates || route.losesMore() {
+				r.OtherRoutes = append(r.OtherRoutes, ReviewedRoute{
 					ID: route.id, ProviderModelID: route.providerModelID, ProviderSlug: route.provider, UpstreamModelID: route.upstream,
-					ModelSlug: route.model, ListPrice: route.steps[0].after.price(), MarginBps: shown(margin), BelowCost: loses,
+					ModelSlug: route.model, ListPrice: route.steps[route.from(p.start)].after.price(), MarginBps: shown(margin), BelowCost: loses,
+					PriceConfirmed: p.book == modelPrices && route.confirmed(a.CreatedAt, p.start),
 				})
 			}
 			continue
@@ -79,9 +80,6 @@ func review(ctx context.Context, tx pgx.Tx, a approvals.Approval) (Review, error
 		}
 	}
 	r.MarginBps = shown(lowest)
-	if p.book != fxRates {
-		r.OtherRoutes = &others
-	}
 	return r, nil
 }
 

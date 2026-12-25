@@ -130,18 +130,31 @@ func (s sale) loses() bool {
 func (s sale) losesMoreThan(before sale) bool {
 	old := before.pairs()
 	for i, p := range s.pairs() {
-		if p.loses() && (old == nil || !old[i].loses() || p.cost.Mul(old[i].charge).GreaterThan(old[i].cost.Mul(p.charge))) {
+		if p.loses() && (old == nil || p.worseThan(old[i])) {
 			return true
 		}
 	}
 	return false
 }
 
-// step is the sale without and with a change, from one moment on.
-type step struct{ before, after sale }
+// worseThan compares the loss with the pair before. An amount that is free before and after has no margin,
+// so what it costs counts.
+func (p pair) worseThan(old pair) bool {
+	if p.charge.IsZero() && old.charge.IsZero() {
+		return p.cost.GreaterThan(old.cost)
+	}
+	return !old.loses() || p.cost.Mul(old.charge).GreaterThan(old.cost.Mul(p.charge))
+}
 
-// route is one that a change concerns. The first step is the beginning of the change; each later one is the
-// beginning of a planned version of another part.
+// step is the sale without and with a change, from one moment on.
+type step struct {
+	at            time.Time
+	costKnownAt   *time.Time // when the provider price came that is in force then
+	before, after sale
+}
+
+// route is one that a change concerns. It has a step for the beginning of the change, for that of a version
+// which the change takes away, and for each later version of another part.
 type route struct {
 	id, providerModelID       uuid.UUID
 	model, provider, upstream string
@@ -181,28 +194,50 @@ func (r route) margin() *decimal.Decimal {
 	return lowest
 }
 
-// concerned returns the routes that the change concerns, from its beginning on.
+// from returns the step at which the change begins.
+func (r route) from(start time.Time) int {
+	return slices.IndexFunc(r.steps, func(s step) bool { return !s.at.Before(start) })
+}
+
+// confirmed reports whether a list price that was requested then counts for the route from "start" on. It does
+// not when the route is younger, or a provider price at which the route would sell below cost.
+func (r route) confirmed(requested, start time.Time) bool {
+	return !r.createdAt.After(requested) && !slices.ContainsFunc(r.steps[r.from(start):], func(s step) bool {
+		return s.after.loses() && s.costKnownAt.After(requested)
+	})
+}
+
+// concerned returns the routes that the change concerns, with what they sell at.
 func (p proposal) concerned(ctx context.Context, tx pgx.Tx) ([]route, error) {
-	old, err := p.termsOf(p.inForce)
+	return p.sales(ctx, tx, p.SubjectID, p.state, p.start, p.wanted)
+}
+
+// sales returns the routes that rest on the versions of a subject, with what they sell at without and with a
+// change: the wanted terms from "start" on, in place of the planned version. The two differ from the earlier
+// of both beginnings on: when a plan is put off, the version in force goes on in between.
+func (b *book) sales(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, now state, start time.Time, wanted terms) ([]route, error) {
+	inForce, err := b.termsOf(now.inForce)
 	if err != nil {
 		return nil, err
 	}
-	return p.sales(ctx, tx, p.SubjectID, p.start, old, p.wanted)
-}
-
-// sales returns the routes that rest on the versions of a subject, with what they sell at from a time on:
-// with the old terms of the subject, and with the wanted ones. The other parts are those in force at that
-// time, and in later steps the planned ones.
-func (b *book) sales(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, from time.Time, old, wanted terms) ([]route, error) {
+	planned, err := b.termsOf(now.planned)
+	if err != nil {
+		return nil, err
+	}
+	begins := []time.Time{start}
+	if now.planned != nil {
+		begins = append(begins, now.planned.From)
+	}
 	const rates = "base_currency = '" + usd + "' AND quote_currency = '" + bdt + "' AND"
 	at := func(b *book, subject string) string {
 		return "(SELECT " + b.values + " FROM " + b.table + " WHERE " + subject + " tstzrange(effective_from, effective_to) @> t.at)"
 	}
 	later := func(b *book, subject string) string {
-		return " UNION SELECT effective_from FROM " + b.table + " WHERE " + subject + " effective_from > $2 AND NOT isempty(tstzrange(effective_from, effective_to))"
+		return " UNION SELECT effective_from FROM " + b.table + " WHERE " + subject + " effective_from > (SELECT min(at) FROM unnest($2::timestamptz[]) at) AND NOT isempty(tstzrange(effective_from, effective_to))"
 	}
 	rows, _ := tx.Query(ctx, `
-		SELECT r.id, pm.id, m.slug, p.slug, pm.upstream_model_id, r.status = 'active', r.created_at,
+		SELECT r.id, pm.id, m.slug, p.slug, pm.upstream_model_id, r.status = 'active', r.created_at, t.at,
+		       (SELECT created_at FROM provider_price_versions WHERE provider_model_id = pm.id AND tstzrange(effective_from, effective_to) @> t.at),
 		       `+at(modelPrices, "model_id = m.id AND")+`,
 		       `+at(providerPrices, "provider_model_id = pm.id AND")+`,
 		       `+at(fxRates, rates)+`
@@ -210,15 +245,16 @@ func (b *book) sales(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, from ti
 		  JOIN models m ON m.id = r.model_id
 		  JOIN provider_models pm ON pm.id = r.provider_model_id
 		  JOIN providers p ON p.id = pm.provider_id
-		 CROSS JOIN LATERAL (SELECT $2::timestamptz AS at`+later(modelPrices, "model_id = m.id AND")+later(providerPrices, "provider_model_id = pm.id AND")+
+		 CROSS JOIN LATERAL (SELECT unnest($2::timestamptz[]) AS at`+later(modelPrices, "model_id = m.id AND")+later(providerPrices, "provider_model_id = pm.id AND")+
 		later(fxRates, rates)+`) t
-		 WHERE `+b.routes+` ORDER BY m.slug, r.id, t.at`, subject, from)
+		 WHERE `+b.routes+` ORDER BY m.slug, r.id, t.at`, subject, begins)
 	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r route, err error) {
+		var s step
 		var list, cost, rate json.RawMessage
-		if err := row.Scan(&r.id, &r.providerModelID, &r.model, &r.provider, &r.upstream, &r.active, &r.createdAt, &list, &cost, &rate); err != nil {
+		if err := row.Scan(&r.id, &r.providerModelID, &r.model, &r.provider, &r.upstream, &r.active, &r.createdAt, &s.at, &s.costKnownAt, &list, &cost, &rate); err != nil {
 			return r, err
 		}
-		var now sale
+		var others sale
 		for _, part := range []struct {
 			b   *book
 			raw json.RawMessage
@@ -230,9 +266,17 @@ func (b *book) sales(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, from ti
 			if err != nil {
 				return r, err
 			}
-			now = now.with(part.b, t)
+			others = others.with(part.b, t)
 		}
-		r.steps = []step{{now.with(b, old), now.with(b, wanted)}}
+		before, after := inForce, inForce
+		if now.planned != nil && !s.at.Before(now.planned.From) {
+			before = planned
+		}
+		if !s.at.Before(start) {
+			after = wanted
+		}
+		s.before, s.after = others.with(b, before), others.with(b, after)
+		r.steps = []step{s}
 		return r, nil
 	})
 	if err != nil {

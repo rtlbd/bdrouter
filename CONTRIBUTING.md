@@ -16,7 +16,7 @@ make hooks
 ```
 
 After you pull a newer version, compare your `.env` with `.env.example`, copy the lines that are new, and run `make dev-up`.
-README.md has the details.
+README.md has the details. After new migrations run `make seed` as well: a route that a migration stopped needs a new probe.
 
 ## Before you open a pull request
 
@@ -45,18 +45,24 @@ CI runs all of them, plus a scan of the dependencies (`make vuln-check`) and the
   `dev-only-`. A secret that reaches this public repository is treated as compromised and must be rotated;
   deleting it from history is not enough. Tests generate the keys they need.
 - **No customer data, provider responses, database dumps or real host names.**
+- **Numbers are working defaults.** Limits, percentages and intervals await the owner. Say so where you add one, and never write
+  that one was approved.
 - **Core stays independent of the gateway.** Only `apps/core/internal/aigateway/bifrost` may know Bifrost
-  routes, headers, virtual keys or response extensions (ADR-04). `make arch-check` enforces this.
+  routes, headers, virtual keys or response extensions (ADR-04). `make arch-check` enforces this. It also keeps the packages that change the catalog, prices and
+  settings (`backoffice`, `pricebook`, `control`) away from every process but the Admin API.
 - **Gateway behaviour is tested, not assumed.** Code may rely on a Bifrost behaviour only when a contract
   test covers it. A deviation is a failed test, also when it is understood: record the observed value and the
   consequence in `tests/contract/dispositions.json`, and never change the expectation to make the test pass.
 - **Gateway settings are reviewed one by one.** The configuration lint refuses every key it does not know. A new key
   in `deploy/bifrost/config.json` needs an entry in `tests/bifrostlint/profile.go`, and a rule if some of its values
   are unsafe.
+- **A new form of a chat request needs a contract test.** Core forwards only what `apps/core/internal/catalog/shapes.go` names
+  with a test, because the gateway changes some forms without a report (CT-29).
 - **Money is integer micro-units.** No floating-point value touches an amount or a price (ADR-10).
 - **Migrations are forward-only.** Never edit a migration that is on the default branch; add a new one.
 - **Every migration states who may do what.** One that creates a table or a function removes every right first and then
-  grants `bdrouter_app`, `bdrouter_staff` and `bdrouter_ro` only what they need. Extend the list in `TestPrivileges`
+  grants `bdrouter_app`, `bdrouter_worker`, `bdrouter_staff` and `bdrouter_ro` only what they need. `bdrouter_worker` has the
+  rights of `bdrouter_app` by membership, so grant it only what the background jobs need beyond them. Extend the list in `TestPrivileges`
   (`apps/core/migrations/privileges_integration_test.go`) with it.
 - **Dependencies need a reason.** State it in the pull request. Commit the lockfile. Pin container images
   by digest and GitHub Actions by commit SHA.

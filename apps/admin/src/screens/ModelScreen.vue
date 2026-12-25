@@ -33,7 +33,7 @@ async function change(body: Schemas['UpdateModelRequest']) {
   outcome.value = '';
   await send(api.PATCH('/admin/v1/models/{id}', { params, body }));
   outcome.value = 'The model is changed.';
-  await renew();
+  void renew();
 }
 
 const save = useAction(async () => {
@@ -51,7 +51,7 @@ const setStatus = useAction(async (status: Schemas['ModelStatus']) => {
   try {
     await change({ status });
   } catch (error) {
-    await renew(); // the conditions have changed since they were read
+    void renew(); // the conditions have changed since they were read
     throw error;
   }
 });

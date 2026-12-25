@@ -83,8 +83,15 @@ func (s *Service) relay(call context.Context, watch *watch, a admitted, out *eve
 	}
 	defer func() { _ = upstream.Close() }()
 	got.upstreamStatus = http.StatusOK
+	unasked := false // the answer has calls of tools that the request does not have
 	for {
 		event, err := upstream.Next()
+		if unasked && err != nil {
+			got.usage = nil // it would make a complete answer of this one
+			if errors.Is(err, io.EOF) {
+				err = errUnaskedCalls
+			}
+		}
 		if errors.Is(err, io.EOF) {
 			return got, nil
 		}
@@ -98,14 +105,23 @@ func (s *Service) relay(call context.Context, watch *watch, a admitted, out *eve
 		got.begun = true
 		switch event := event.(type) {
 		case aigateway.Delta:
+			// Nothing more goes out, but the stream is read to its end: closing it would lose the usage, in the
+			// records of the gateway as well.
+			unasked = unasked || len(event.ToolCalls) > 0 && len(a.upstream.Tools) == 0
+			if unasked {
+				continue
+			}
 			if got.firstByte == 0 {
 				got.firstByte = max(1, time.Since(a.admittedAt))
 			}
 			got.receive(event.Content, event.Refusal)
+			for _, piece := range event.ToolCalls {
+				got.receiveCall(piece.Name, piece.Arguments)
+			}
 			out.send(chunks.delta(event))
 		case aigateway.Finish:
 			got.finishReason, got.served = event.Reason, event.Served
-			if event.Reason != "" {
+			if event.Reason != "" && !unasked {
 				out.send(chunks.finish(event.Reason))
 			}
 		case aigateway.StreamUsage:

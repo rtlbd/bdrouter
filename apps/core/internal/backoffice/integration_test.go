@@ -31,6 +31,7 @@ type fixture struct {
 	*testing.T
 	*Service
 	owner                         *pgx.Conn
+	ownerURL, workerURL           config.Database
 	orgID, userID, keyID, wallet  uuid.UUID // of the development seed
 	readonly, support, supervisor staff.Session
 }
@@ -43,7 +44,7 @@ func setup(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner)}
+	f := &fixture{T: t, owner: migrationstest.Connect(t, roles.Owner), ownerURL: roles.Owner, workerURL: roles.Worker}
 	f.Service = New(pool, approvals.New(pool, Kinds()))
 	if _, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret("dev-only-pepper")); err != nil {
 		t.Fatal(err)
@@ -319,7 +320,7 @@ func TestARequestFromBeforeAnotherChangeIsNotApplied(t *testing.T) {
 func TestAPayloadWithAnUnknownFieldIsNotApplied(t *testing.T) {
 	f := setup(t)
 	request, err := f.approvals.Request(t.Context(), client, f.support, nil, approvals.Proposal{Kind: approvals.OrgLimitChange, SubjectType: "organization",
-		SubjectID: f.orgID, Payload: map[string]any{"rpm_limit": 1, "monthly_limit": 2}, Reason: "x"})
+		SubjectID: &f.orgID, Payload: map[string]any{"rpm_limit": 1, "monthly_limit": 2}, Reason: "x"})
 	f.wantErr(err, nil, "request")
 	_, err = f.approvals.Approve(t.Context(), client, f.supervisor, request.ID, "")
 	if err == nil || !strings.Contains(err.Error(), "monthly_limit") {

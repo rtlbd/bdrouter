@@ -11,7 +11,7 @@ import { api, isMe, send } from '../lib/session';
 
 const { id } = defineProps<{ id: string }>();
 
-const { value: user, action: loading } = useItem(() =>
+const { value: user, action: loading, set } = useItem(() =>
   send(api.GET('/admin/v1/staff/{id}', { params: { path: { id } } })),
 );
 
@@ -36,7 +36,7 @@ const save = useAction(async () => {
     outcome.value = 'There is nothing to change.';
     return;
   }
-  user.value = await send(api.PATCH('/admin/v1/staff/{id}', { params: { path: { id } }, body }));
+  set(await send(api.PATCH('/admin/v1/staff/{id}', { params: { path: { id } }, body })));
   outcome.value = 'The account is changed, and its sessions are signed out.';
 });
 </script>

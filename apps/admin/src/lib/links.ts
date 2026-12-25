@@ -8,6 +8,11 @@ const screens: Partial<Record<string, { screen: string; permission: Schemas['Per
   user: { screen: 'users', permission: 'users.view' },
   wallet: { screen: 'wallets', permission: 'wallets.view' },
   inference_request: { screen: 'requests', permission: 'requests.view' },
+  provider: { screen: 'providers', permission: 'catalog.view' },
+  provider_model: { screen: 'provider-models', permission: 'catalog.view' },
+  model: { screen: 'models', permission: 'catalog.view' },
+  model_route: { screen: 'routes', permission: 'catalog.view' },
+  system_setting: { screen: 'system-settings', permission: 'settings.view' },
   approval_request: { screen: 'approvals', permission: 'approvals.view' },
 };
 

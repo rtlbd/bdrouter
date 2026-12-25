@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: BDRouter Admin API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     The API behind the staff console, served on its own listener, under the path prefix `/admin/v1`.
 
@@ -698,6 +698,1397 @@ paths:
           description: |
             `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
           $ref: "#/components/responses/Problem"
+  /admin/v1/providers:
+    get:
+      operationId: listProviders
+      summary: List the providers
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ProviderStatus"
+      responses:
+        "200":
+          description: One page of providers.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createProvider
+      summary: Create a provider
+      description: |
+        Describes a provider that the configuration of the gateway declares. Nothing here changes the
+        gateway, and no provider key is accepted. Only `display_name` and `status` can change later:
+        another provider of the gateway is another provider here.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProviderRequest"
+      responses:
+        "201":
+          description: The new provider.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: a provider has this slug or this name in the gateway.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/providers/{id}:
+    get:
+      operationId: getProvider
+      summary: Read one provider
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the provider.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The provider.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Provider"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such provider."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateProvider
+      summary: Rename or disable a provider
+      description: Disabling a provider stops its active routes at once. Enabling it again starts none of them.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the provider.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProviderRequest"
+      responses:
+        "200":
+          description: The changed provider, with the routes that stopped.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdatedProvider"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such provider."
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/provider-models:
+    get:
+      operationId: listProviderModels
+      summary: List the provider models
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: provider_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: modality
+          in: query
+          schema:
+            $ref: "#/components/schemas/Modality"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ProviderModelStatus"
+      responses:
+        "200":
+          description: One page of provider models.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderModelList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createProviderModel
+      summary: Create a provider model
+      description: One model of one provider, with the facts that bound a request and its price.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProviderModelRequest"
+      responses:
+        "201":
+          description: The new provider model, `active` and not verified.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderModel"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the provider has this model already.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            An unknown `provider_id` is an invalid field.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/provider-models/{id}:
+    get:
+      operationId: getProviderModel
+      summary: Read one provider model
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the provider model.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The provider model.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderModel"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such provider model."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateProviderModel
+      summary: Change a provider model
+      description: |
+        `usage_reliability` and `cap_verified` say what was found for the values of that time. Another
+        modality, a higher `max_output_tokens`, a new capability, a new word in `reasoning_efforts` or a
+        lower `image_input_tokens` therefore sets both back, and the active routes stop. `prompt_caching`
+        does not count. The routes stop as well when one of the two is withdrawn or the provider model is
+        disabled. Verifying it again starts none of them.
+
+        Setting `usage_reliability` to `verified` or `cap_verified` to `true` is a request of its own: that
+        field, `reason` and `seen_updated_at`, and no other one.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the provider model.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProviderModelRequest"
+      responses:
+        "200":
+          description: The changed provider model, with the routes that stopped.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdatedProviderModel"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such provider model."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the provider model has changed since `seen_updated_at`. Read it again. Nothing was
+            changed.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            Another field beside one that is set to verified is invalid, apart from `reason` and
+            `seen_updated_at`. Without `seen_updated_at` a verification is invalid.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/models:
+    get:
+      operationId: listModels
+      summary: List the models
+      description: Every model, drafts and disabled ones included.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelStatus"
+        - name: modality
+          in: query
+          schema:
+            $ref: "#/components/schemas/Modality"
+        - name: visibility
+          in: query
+          schema:
+            $ref: "#/components/schemas/Visibility"
+      responses:
+        "200":
+          description: One page of models.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createModel
+      summary: Create a model
+      description: |
+        What customers ask for by its slug. The slug and the modality never change, and a slug is never free
+        again.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateModelRequest"
+      responses:
+        "201":
+          description: The new model, a `draft`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Model"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: a model has this slug.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/models/{id}:
+    get:
+      operationId: getModel
+      summary: Read one model with its routes and its price
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the model.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The model.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelDetail"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such model."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateModel
+      summary: Change a model or its status
+      description: |
+        A model becomes `active` only while `unmet` is empty, and `deprecated` only from `active`. A
+        deprecated model is still served and is no longer listed. A model without a price or an exchange
+        rate can be active; requests for it are answered with 503 `pricing_unavailable`.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the model.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateModelRequest"
+      responses:
+        "200":
+          description: The changed model.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Model"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such model."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `activation_rule_not_met`: the model cannot start; `unmet` lists every reason.
+            `conflict`: the model is not `active`, so it cannot become `deprecated`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/routes:
+    get:
+      operationId: listRoutes
+      summary: List the routes
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: provider_model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RouteStatus"
+      responses:
+        "200":
+          description: One page of routes.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RouteList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: createRoute
+      summary: Create a route
+      description: |
+        Serves a model with a provider model through a profile of the gateway. The three never change:
+        another target is another route. Make the route before the price of its model is requested: a price
+        counts only for the routes that existed at that time.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRouteRequest"
+      responses:
+        "201":
+          description: The new route, `disabled`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Route"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the model and the provider model differ in their modality.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            An unknown id in the body is an invalid field.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/routes/{id}:
+    get:
+      operationId: getRoute
+      summary: Read one route with its last probe
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.view
+      security:
+        - session: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the route.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The route.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Route"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such route."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    patch:
+      operationId: updateRoute
+      summary: Start or stop a route
+      description: |
+        A route becomes `active` only while `unmet` is empty, which needs a probe that passed within the last
+        hour. Stopping is always possible.
+      x-bdrouter-session: full
+      x-bdrouter-permission: catalog.edit
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the route.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRouteRequest"
+      responses:
+        "200":
+          description: The changed route.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Route"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such route."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `activation_rule_not_met`: the route cannot start; `unmet` lists every reason.
+            `conflict`: another route of the model is active.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/routes/{id}/probe:
+    post:
+      operationId: probeRoute
+      summary: Request a probe of a route
+      description: |
+        The worker sends one small request through the gateway on this route, whatever its status is. No
+        customer pays for it. While a probe of the route is open, a repetition changes nothing and gets the
+        same answer.
+      x-bdrouter-session: full
+      x-bdrouter-permission: routes.probe
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the route.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "202":
+          description: The route. Its `probe` is `queued` or `running`, and has the result later.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Route"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such route."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "`conflict`: a route of an embedding model cannot be probed."
+          $ref: "#/components/responses/Problem"
+        "429":
+          description: "`rate_limited`: more than 60 probes were requested within an hour."
+          $ref: "#/components/responses/TooManyRequests"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/provider-prices:
+    get:
+      operationId: listProviderPrices
+      summary: List the versions of what a provider charges
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: provider_model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/At"
+        - $ref: "#/components/parameters/ApprovalRequestId"
+      responses:
+        "200":
+          description: One page of versions.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderPriceList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: requestProviderPrice
+      summary: Request a new provider price
+      description: |
+        Changes nothing yet. It creates an approval request of the kind `price_change`; when that is approved,
+        the version in force ends and the new one begins. Requests that hold money at that time keep their
+        price.
+
+        A new version always replaces the planned one, if there is any.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.request
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestProviderPriceRequest"
+      responses:
+        "202":
+          description: The approval request, with the status `pending`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the change could not be applied now, for example because the planned version begins
+            in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            An unknown `provider_model_id` is an invalid field.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/provider-prices/{id}/withdraw:
+    post:
+      operationId: withdrawProviderPrice
+      summary: Withdraw a planned version of a provider price
+      description: |
+        One person may do this alone. The version in force, which was approved, goes on. A pending request
+        that would replace the plan can no longer be applied.
+        When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.approve
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the version.
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawVersionRequest"
+      responses:
+        "200":
+          description: The version, with the status `withdrawn`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderPrice"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such version."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the version is not `planned`, or it begins in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/model-prices:
+    get:
+      operationId: listModelPrices
+      summary: List the versions of the list price of a model
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: model_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/At"
+        - $ref: "#/components/parameters/ApprovalRequestId"
+      responses:
+        "200":
+          description: One page of versions.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelPriceList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: requestModelPrice
+      summary: Request a new list price
+      description: |
+        Changes nothing yet. It creates an approval request of the kind `price_change`; when that is approved,
+        the version in force ends and the new one begins. Requests that hold money at that time keep their
+        price.
+
+        A new version always replaces the planned one, if there is any.
+
+        A price also counts as confirmed for the routes of the model that exist at the time of the request. A
+        model that has a price and gets another route needs its price requested and approved again, also an
+        unchanged one, before that route can start.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.request
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestModelPriceRequest"
+      responses:
+        "202":
+          description: The approval request, with the status `pending`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the change could not be applied now, for example because the planned version begins
+            in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            An unknown `model_id` is an invalid field.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/model-prices/{id}/withdraw:
+    post:
+      operationId: withdrawModelPrice
+      summary: Withdraw a planned version of a list price
+      description: |
+        One person may do this alone. The version in force, which was approved, goes on. A pending request
+        that would replace the plan can no longer be applied.
+        When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.approve
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the version.
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawVersionRequest"
+      responses:
+        "200":
+          description: The version, with the status `withdrawn`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelPrice"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such version."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the version is not `planned`, or it begins in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/fx-rates:
+    get:
+      operationId: listFxRates
+      summary: List the versions of the exchange rate
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.view
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: base_currency
+          in: query
+          schema:
+            $ref: "#/components/schemas/BaseCurrency"
+        - name: quote_currency
+          in: query
+          schema:
+            $ref: "#/components/schemas/QuoteCurrency"
+        - $ref: "#/components/parameters/At"
+        - $ref: "#/components/parameters/ApprovalRequestId"
+      responses:
+        "200":
+          description: One page of versions.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FxRateList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: requestFxRate
+      summary: Request a new exchange rate
+      description: |
+        Changes nothing yet. It creates an approval request of the kind `fx_change`; when that is approved,
+        the version in force ends and the new one begins. Requests that hold money at that time keep their
+        rate.
+
+        A new version always replaces the planned one, if there is any.
+
+        Requests of customers are refused with 503 `pricing_unavailable` when the rate in force is older than
+        the setting `fx_max_age`. An equal rate can be requested again.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.request
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestFxRateRequest"
+      responses:
+        "202":
+          description: The approval request, with the status `pending`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the change could not be applied now, for example because the planned version begins
+            in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/fx-rates/{id}/withdraw:
+    post:
+      operationId: withdrawFxRate
+      summary: Withdraw a planned version of an exchange rate
+      description: |
+        One person may do this alone. The version in force, which was approved, goes on. A pending request
+        that would replace the plan can no longer be applied.
+        When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+      x-bdrouter-session: full
+      x-bdrouter-permission: prices.approve
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of the version.
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawVersionRequest"
+      responses:
+        "200":
+          description: The version, with the status `withdrawn`.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FxRate"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such version."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the version is not `planned`, or it begins in less than a minute.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`validation_failed`, with one entry in `errors` for each field."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
   /admin/v1/orgs:
     get:
       operationId: listOrganizations
@@ -1232,7 +2623,7 @@ paths:
       summary: List approval requests
       description: |
         Only the kinds that the role may see, by `x-bdrouter-approval-visibility`. With
-        `single_operator=true` it is the list for the daily review.
+        `single_operator=true` or `kind=setting_change` it is a list for the daily review.
       x-bdrouter-session: full
       x-bdrouter-permission: approvals.view
       security:
@@ -1308,7 +2699,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Approval"
+                $ref: "#/components/schemas/ApprovalDetail"
         "401":
           description: "`unauthenticated`: no valid session."
           $ref: "#/components/responses/Problem"
@@ -1334,8 +2725,12 @@ paths:
         staff user, 7 days after another one was disabled in this API, and within the daily cap; such
         an approval is marked `single_operator`. An account that was created or enabled, disabled, or
         got its role, less than 7 days ago in this API takes no part in a decision between two people.
+        Beyond the setting `price_guard_rail_bps`, and in the other cases of `GuardRailReason`, a price or
+        an exchange rate needs two people in any case, and so does every `setting_change`.
+
+        The role also needs the permission of the kind; see `ApprovalKind`.
       x-bdrouter-session: full
-      x-bdrouter-permission: org_limits.approve
+      x-bdrouter-permission: approvals.decide
       security:
         - session: []
           csrf: []
@@ -1377,6 +2772,8 @@ paths:
             `self_approval_not_allowed`: another staff user has to decide, one of the two accounts was
             changed a short time ago, or another staff user was disabled a short time ago.
             `single_operator_cap_exceeded`: the amount is above what one person may still approve today.
+            `guard_rail_exceeded`: the requester may not approve this change alone. The request stays
+            `pending` for a second person.
           $ref: "#/components/responses/Problem"
         "404":
           description: "`not_found`: no such approval request."
@@ -1384,8 +2781,10 @@ paths:
         "409":
           description: |
             `approval_not_pending`: the request was decided or cancelled, or it has expired.
-            `approval_precondition_failed`: the change cannot be applied any more: the organization is
-            closed, or its limits were changed after the request was made. The request stays `pending`.
+            `approval_precondition_failed`: the change cannot be applied any more, because what it concerns
+            was changed after the request was made, a planned time has passed or is less than a minute
+            away, the exchange rate is older than a day, or the organization is closed. The request stays
+            `pending`.
           $ref: "#/components/responses/Problem"
         "422":
           description: "`validation_failed`, with one entry in `errors` for each field."
@@ -1398,9 +2797,11 @@ paths:
     post:
       operationId: rejectApproval
       summary: Reject a request
-      description: Whoever made the request cannot reject it, but cancel it.
+      description: |
+        Whoever made the request cannot reject it, but cancel it. The role also needs the permission of
+        the kind; see `ApprovalKind`.
       x-bdrouter-session: full
-      x-bdrouter-permission: org_limits.approve
+      x-bdrouter-permission: approvals.decide
       security:
         - session: []
           csrf: []
@@ -1459,7 +2860,7 @@ paths:
       operationId: cancelApproval
       summary: Withdraw an own request
       x-bdrouter-session: full
-      x-bdrouter-permission: org_limits.request
+      x-bdrouter-permission: approvals.withdraw
       security:
         - session: []
           csrf: []
@@ -1695,6 +3096,185 @@ paths:
           description: |
             `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
           $ref: "#/components/responses/Problem"
+  /admin/v1/system-settings:
+    get:
+      operationId: listSystemSettings
+      summary: List the settings
+      x-bdrouter-session: full
+      x-bdrouter-permission: settings.view
+      security:
+        - session: []
+      responses:
+        "200":
+          description: Every setting, in the order of the keys.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSettingList"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/system-settings/{key}:
+    get:
+      operationId: getSystemSetting
+      summary: Read one setting
+      x-bdrouter-session: full
+      x-bdrouter-permission: settings.view
+      security:
+        - session: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The name of the setting.
+          schema:
+            $ref: "#/components/schemas/SystemSettingKey"
+      responses:
+        "200":
+          description: The setting.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSetting"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such setting."
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: updateSystemSetting
+      summary: Change a setting
+      description: |
+        Raising `price_guard_rail_bps` or `single_operator_daily_cap_micros` creates an approval request of
+        the kind `setting_change`, which a second person has to approve: the two bound what one person may do
+        alone. Every other change is in force with the answer, lowering these two included.
+      x-bdrouter-session: full
+      x-bdrouter-permission: settings.edit
+      x-bdrouter-idempotency: stored-response
+      security:
+        - session: []
+          csrf: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The name of the setting.
+          schema:
+            $ref: "#/components/schemas/SystemSettingKey"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSystemSettingRequest"
+      responses:
+        "200":
+          description: The setting. The change is in force, or the value was the same and nothing was written.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemSetting"
+        "202":
+          description: The approval request, with the status `pending`. Nothing has changed yet.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          description: "`malformed_request`: the body is not valid JSON."
+          $ref: "#/components/responses/Problem"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `csrf_failed`: the CSRF token is missing or wrong.
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: "`not_found`: no such setting."
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: |
+            `conflict`: the value was changed at the same moment, and the change now needs an approval.
+            `idempotency_in_progress`, `idempotency_key_reused`.
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: |
+            `validation_failed`, with one entry in `errors` for each field.
+            The ranges are in the schema `SystemSettingValue`.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
+  /admin/v1/gateway/health:
+    get:
+      operationId: getGatewayHealth
+      summary: Read what was last seen of the gateway
+      description: |
+        What the worker stored when it last looked. This API cannot reach the gateway, so every part has the
+        time of its check, and a part that is old says nothing about now. A part that was never checked is
+        `null`, never good.
+      x-bdrouter-session: full
+      x-bdrouter-permission: gateway.view
+      security:
+        - session: []
+      responses:
+        "200":
+          description: The last results.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GatewayHealth"
+        "401":
+          description: "`unauthenticated`: no valid session."
+          $ref: "#/components/responses/Problem"
+        "403":
+          description: |
+            `mfa_required`: the login is not complete.
+            `forbidden`: the role may not do this.
+          $ref: "#/components/responses/Problem"
+        default:
+          description: |
+            `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503).
+          $ref: "#/components/responses/Problem"
 components:
   securitySchemes:
     session:
@@ -1758,6 +3338,20 @@ components:
       schema:
         type: string
         format: date-time
+    At:
+      name: at
+      in: query
+      description: Only the versions in force at this time.
+      schema:
+        type: string
+        format: date-time
+    ApprovalRequestId:
+      name: approval_request_id
+      in: query
+      description: Only the version that this approval request made.
+      schema:
+        type: string
+        format: uuid
     OrgId:
       name: org_id
       in: path
@@ -1836,6 +3430,11 @@ components:
           type: string
           format: uuid
           description: Only with `idempotency_replay`.
+        unmet:
+          type: array
+          description: Only with `activation_rule_not_met`. Every condition that is not met.
+          items:
+            $ref: "#/components/schemas/UnmetCondition"
     Email:
       type: string
       format: email
@@ -2008,6 +3607,18 @@ components:
         - approvals.view
         - requests.view
         - audit.view
+        - catalog.view
+        - catalog.edit
+        - routes.probe
+        - prices.view
+        - prices.request
+        - prices.approve
+        - settings.view
+        - settings.edit
+        - settings.approve
+        - gateway.view
+        - approvals.decide
+        - approvals.withdraw
     Me:
       type: object
       required: [id, email, role, status, last_login_at, permissions]
@@ -2098,6 +3709,962 @@ components:
         status:
           type: string
           enum: [active, suspended]
+        reason:
+          $ref: "#/components/schemas/Reason"
+    ProviderSlug:
+      type: string
+      pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+    ProviderKind:
+      type: string
+      description: Whether the gateway knows the provider by itself or by its configuration.
+      enum: [builtin, custom]
+    ProviderStatus:
+      type: string
+      enum: [active, disabled]
+    Provider:
+      type: object
+      required: [id, slug, display_name, gateway_provider_name, kind, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          description: Public, as `owned_by` in the list of models and in the public catalog.
+          $ref: "#/components/schemas/ProviderSlug"
+        display_name:
+          type: string
+        gateway_provider_name:
+          type: string
+          description: The name of the provider in the configuration of the gateway.
+        kind:
+          $ref: "#/components/schemas/ProviderKind"
+        status:
+          $ref: "#/components/schemas/ProviderStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpdatedProvider:
+      allOf:
+        - $ref: "#/components/schemas/Provider"
+        - $ref: "#/components/schemas/StoppedRoutes"
+    StoppedRoutes:
+      type: object
+      required: [stopped_routes]
+      properties:
+        stopped_routes:
+          type: array
+          description: The ids of the routes that this change stopped.
+          items:
+            type: string
+            format: uuid
+    ProviderList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Provider"
+        next_cursor:
+          type: [string, "null"]
+    CreateProviderRequest:
+      type: object
+      additionalProperties: false
+      required: [slug, display_name, gateway_provider_name, kind]
+      properties:
+        slug:
+          $ref: "#/components/schemas/ProviderSlug"
+        display_name:
+          $ref: "#/components/schemas/DisplayName"
+        gateway_provider_name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+          description: |
+            The name of the provider in the configuration of the gateway. It cannot change later. A
+            probe of a route shows whether the gateway knows it.
+        kind:
+          $ref: "#/components/schemas/ProviderKind"
+    UpdateProviderRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      properties:
+        display_name:
+          $ref: "#/components/schemas/DisplayName"
+        status:
+          $ref: "#/components/schemas/ProviderStatus"
+    DisplayName:
+      type: string
+      minLength: 1
+      maxLength: 100
+    Modality:
+      type: string
+      enum: [chat, embedding]
+    ProviderModelStatus:
+      type: string
+      description: A `deprecated` provider model keeps its active routes and starts no other one.
+      enum: [active, deprecated, disabled]
+    UsageReliability:
+      type: string
+      description: Whether it was shown that the provider reports the usage of this model correctly.
+      enum: [verified, unverified]
+    Capabilities:
+      type: object
+      description: |
+        What was shown to work for this provider model. A name that is absent means no. A request of a
+        customer that uses anything else is refused with 400 `unsupported_parameter`.
+      additionalProperties: false
+      properties:
+        streaming:
+          type: boolean
+        sampling:
+          type: boolean
+          description: |
+            Whether `temperature` and `top_p` have an effect. A provider `openai` of the gateway gets
+            neither for models with the names of reasoning models, and nothing reports it (contract test
+            CT-29), so it stays off for them.
+        tools:
+          type: boolean
+        forced_tool_choice:
+          type: boolean
+          description: |
+            Whether `tool_choice` can demand a call. Needs `tools`. It opens nothing in a request yet: the
+            gateway drops the demand for some names of models, and nothing reports it (contract test CT-29).
+        json_object:
+          type: boolean
+        json_schema:
+          type: boolean
+        vision:
+          type: boolean
+          description: Whether a message can hold images. Needs `image_input_tokens`.
+        image_input_tokens:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          description: |
+            The largest number of input tokens that the provider counts for one image, at any size and
+            at any `detail` that is accepted. The hold of a request rests on it, and nobody looks at the
+            size of an image. The `reason` of the change names the source. When a provider names no
+            largest number, `vision` stays off.
+        reasoning_efforts:
+          type: array
+          uniqueItems: true
+          description: |
+            The accepted values of `reasoning_effort`. Requests can use `low`, `medium` and `high` only: the
+            gateway replaces the others for some models, and nothing reports it (contract test CT-29).
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max]
+        prompt_caching:
+          type: boolean
+          description: Only shown. It opens nothing in a request.
+    ProviderModel:
+      type: object
+      required:
+        - id
+        - provider_id
+        - provider_slug
+        - upstream_model_id
+        - modality
+        - context_window
+        - max_output_tokens
+        - default_output_cap
+        - capabilities
+        - usage_reliability
+        - cap_verified
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_id:
+          type: string
+          format: uuid
+        provider_slug:
+          type: string
+        upstream_model_id:
+          type: string
+          description: The name of the model at the provider.
+        modality:
+          $ref: "#/components/schemas/Modality"
+        context_window:
+          type: [integer, "null"]
+        max_output_tokens:
+          type: [integer, "null"]
+          description: "`null` only for an embedding model."
+        default_output_cap:
+          type: [integer, "null"]
+          description: |
+            The output cap of a request that sets none. `null` only for an embedding model.
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+        usage_reliability:
+          $ref: "#/components/schemas/UsageReliability"
+        cap_verified:
+          type: boolean
+          description: |
+            Whether it was shown that the provider keeps the output cap. It is taken back by itself when
+            an answer or a probe shows the opposite, and the routes stop.
+        status:
+          $ref: "#/components/schemas/ProviderModelStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    UpdatedProviderModel:
+      allOf:
+        - $ref: "#/components/schemas/ProviderModel"
+        - $ref: "#/components/schemas/StoppedRoutes"
+    ProviderModelList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderModel"
+        next_cursor:
+          type: [string, "null"]
+    TokenLimit:
+      type: [integer, "null"]
+      minimum: 1
+      maximum: 2147483647
+    OutputLimit:
+      type: [integer, "null"]
+      minimum: 16
+      maximum: 2147483647
+      description: |
+        In tokens. A chat model needs it, an embedding model has none. No cap is below 16, because the
+        gateway raises a smaller one.
+    CreateProviderModelRequest:
+      type: object
+      additionalProperties: false
+      required: [provider_id, upstream_model_id, modality]
+      properties:
+        provider_id:
+          type: string
+          format: uuid
+        upstream_model_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: "^[!-~]+$"
+          description: The name of the model at the provider. It cannot change later.
+        modality:
+          $ref: "#/components/schemas/Modality"
+        context_window:
+          $ref: "#/components/schemas/TokenLimit"
+        max_output_tokens:
+          $ref: "#/components/schemas/OutputLimit"
+        default_output_cap:
+          description: At most `max_output_tokens`.
+          $ref: "#/components/schemas/OutputLimit"
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+    UpdateProviderModelRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      required: [reason]
+      properties:
+        modality:
+          $ref: "#/components/schemas/Modality"
+        context_window:
+          $ref: "#/components/schemas/TokenLimit"
+        max_output_tokens:
+          $ref: "#/components/schemas/OutputLimit"
+        default_output_cap:
+          description: At most `max_output_tokens`.
+          $ref: "#/components/schemas/OutputLimit"
+        capabilities:
+          description: All of them. A name that is left out is withdrawn.
+          $ref: "#/components/schemas/Capabilities"
+        usage_reliability:
+          $ref: "#/components/schemas/UsageReliability"
+        cap_verified:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/ProviderModelStatus"
+        seen_updated_at:
+          type: string
+          format: date-time
+          description: |
+            The `updated_at` that the person saw, exactly as it was read. Required to set
+            `usage_reliability` or `cap_verified` to verified, because a verification holds for the values
+            that were read. When the provider model has changed since, the answer is 409.
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 1000
+          description: |
+            Why, and where the evidence is. It is recorded for good, so it holds no secret and no
+            needless personal data.
+    ModelSlug:
+      type: string
+      maxLength: 128
+      pattern: "^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)?$"
+      description: One or two parts, joined by a slash.
+    ModelStatus:
+      type: string
+      enum: [draft, active, deprecated, disabled]
+    Visibility:
+      type: string
+      description: A `private` model is served to nobody for now, and looks like an unknown one to customers.
+      enum: [public, private]
+    UnmetCondition:
+      type: string
+      description: |
+        What keeps a route or a model from starting. `price_not_confirmed`: the price of the model was
+        requested before the route was made, or the route would sell below cost and the price was requested
+        before the provider price was approved; request it again, two people approve it.
+        `probe_outdated`: the last check is older than an hour.
+      enum:
+        - provider_disabled
+        - provider_model_disabled
+        - profile_disabled
+        - modality_differs
+        - usage_not_verified
+        - cap_not_verified
+        - price_not_confirmed
+        - route_not_probed
+        - probe_failed
+        - probe_outdated
+        - no_active_route
+    Model:
+      type: object
+      required:
+        - id
+        - slug
+        - display_name
+        - description
+        - family
+        - modality
+        - visibility
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: [string, "null"]
+        family:
+          type: [string, "null"]
+        modality:
+          $ref: "#/components/schemas/Modality"
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        status:
+          $ref: "#/components/schemas/ModelStatus"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ModelDetail:
+      allOf:
+        - $ref: "#/components/schemas/Model"
+        - type: object
+          required: [routes, price, unmet]
+          properties:
+            routes:
+              type: array
+              description: Every route of the model, newest first.
+              items:
+                $ref: "#/components/schemas/Route"
+            price:
+              description: The list price in force, or `null`.
+              oneOf:
+                - $ref: "#/components/schemas/ModelPrice"
+                - type: "null"
+            unmet:
+              type: array
+              description: |
+                What keeps the model from starting. For an active model it says what keeps it from being
+                served; such a model answers with 503 `model_unavailable`.
+              items:
+                $ref: "#/components/schemas/UnmetCondition"
+    ModelList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Model"
+        next_cursor:
+          type: [string, "null"]
+    ModelDescription:
+      type: [string, "null"]
+      maxLength: 2000
+      description: Public. One line, as every text of the catalog.
+    ModelFamily:
+      type: [string, "null"]
+      maxLength: 100
+      description: Public. Models of one family have the same text here.
+    CreateModelRequest:
+      type: object
+      additionalProperties: false
+      required: [slug, display_name, modality, visibility]
+      properties:
+        slug:
+          $ref: "#/components/schemas/ModelSlug"
+        display_name:
+          $ref: "#/components/schemas/DisplayName"
+        description:
+          $ref: "#/components/schemas/ModelDescription"
+        family:
+          $ref: "#/components/schemas/ModelFamily"
+        modality:
+          $ref: "#/components/schemas/Modality"
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+    UpdateModelRequest:
+      type: object
+      description: A field that is left out keeps its value.
+      additionalProperties: false
+      properties:
+        display_name:
+          $ref: "#/components/schemas/DisplayName"
+        description:
+          $ref: "#/components/schemas/ModelDescription"
+        family:
+          $ref: "#/components/schemas/ModelFamily"
+        visibility:
+          $ref: "#/components/schemas/Visibility"
+        status:
+          $ref: "#/components/schemas/ModelStatus"
+    RouteStatus:
+      type: string
+      enum: [active, disabled]
+    ProbeError:
+      type: string
+      description: |
+        Why a probe or a check of a route failed. `route_refused`: the gateway refused the call before a
+        provider was asked. `route_changed`: the route was found unfit while the probe ran.
+        `worker_lost` and `gateway_unreachable` say nothing about the route. `cap_not_enforced` and
+        `output_above_cap` withdraw `cap_verified` and stop every route of the provider model.
+      enum:
+        - route_refused
+        - credential_refused
+        - rate_limited
+        - timeout
+        - gateway_unreachable
+        - outcome_unknown
+        - cap_not_enforced
+        - provider_error
+        - gateway_error
+        - usage_missing
+        - output_above_cap
+        - other_route_served
+        - route_changed
+        - worker_lost
+    Probe:
+      type: object
+      description: The last probe that somebody requested.
+      required: [status, error, requested_at, finished_at]
+      properties:
+        status:
+          type: string
+          enum: [queued, running, passed, failed]
+        error:
+          description: Only when it failed.
+          oneOf:
+            - $ref: "#/components/schemas/ProbeError"
+            - type: "null"
+        requested_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: [string, "null"]
+          format: date-time
+    Route:
+      type: object
+      required:
+        - id
+        - model_id
+        - model_slug
+        - provider_model_id
+        - provider_slug
+        - upstream_model_id
+        - gateway_profile_id
+        - gateway_profile
+        - status
+        - last_probe_at
+        - last_probe_status
+        - last_probe_error
+        - unmet
+        - probe
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        model_slug:
+          type: string
+        provider_model_id:
+          type: string
+          format: uuid
+        provider_slug:
+          type: string
+        upstream_model_id:
+          type: string
+        gateway_profile_id:
+          type: string
+          format: uuid
+        gateway_profile:
+          type: string
+          description: The name of the profile.
+        status:
+          $ref: "#/components/schemas/RouteStatus"
+        last_probe_at:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            When the route was last checked, by a probe that somebody requested or by the check that the
+            worker repeats for every active route.
+        last_probe_status:
+          type: [string, "null"]
+          enum: [passed, failed, null]
+        last_probe_error:
+          oneOf:
+            - $ref: "#/components/schemas/ProbeError"
+            - type: "null"
+        unmet:
+          type: array
+          description: |
+            What would keep the route from starting now. An active route can have reasons here as well.
+          items:
+            $ref: "#/components/schemas/UnmetCondition"
+        probe:
+          description: "`null` when nobody has requested one."
+          oneOf:
+            - $ref: "#/components/schemas/Probe"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RouteList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Route"
+        next_cursor:
+          type: [string, "null"]
+    CreateRouteRequest:
+      type: object
+      additionalProperties: false
+      required: [model_id, provider_model_id]
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        provider_model_id:
+          type: string
+          format: uuid
+        gateway_profile_id:
+          type: string
+          format: uuid
+          description: Without it, the managed profile.
+    UpdateRouteRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/RouteStatus"
+    Decimal:
+      type: string
+      pattern: "^[0-9]{1,10}(\\.[0-9]{1,10})?$"
+      description: |
+        An exact decimal number, never rounded: at most 10 digits before the point and 10 after it.
+      examples: ["0.15"]
+    UsdPerMtok:
+      description: USD for 1,000,000 tokens, at most 10,000.
+      $ref: "#/components/schemas/Decimal"
+    OptionalUsdPerMtok:
+      type: [string, "null"]
+      pattern: "^[0-9]{1,10}(\\.[0-9]{1,10})?$"
+      description: USD for 1,000,000 tokens, at most 10,000, or `null`.
+    OptionalUsd:
+      type: [string, "null"]
+      pattern: "^[0-9]{1,10}(\\.[0-9]{1,10})?$"
+      description: USD, at most 100, or `null`.
+    VersionStatus:
+      type: string
+      description: |
+        By the clock of the database. A `withdrawn` version was taken back before it began and never
+        applied to a request.
+      enum: [planned, in_force, ended, withdrawn]
+    VersionStart:
+      type: [string, "null"]
+      format: date-time
+      description: |
+        When the version begins. `null`, or left out: with the approval. Otherwise a time in the future,
+        by the clock of the database: at most 90 days for a price, 24 hours for an exchange rate.
+    PriceSource:
+      type: string
+      minLength: 1
+      maxLength: 200
+      description: Where the numbers come from.
+    WithdrawVersionRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          $ref: "#/components/schemas/Reason"
+    ProviderPrice:
+      type: object
+      description: A version of what a provider charges BDRouter. It never changes, except for its end.
+      required:
+        - id
+        - provider_model_id
+        - input_usd_per_mtok
+        - output_usd_per_mtok
+        - cached_read_usd_per_mtok
+        - cached_write_usd_per_mtok
+        - per_request_usd
+        - source
+        - effective_from
+        - effective_to
+        - status
+        - approval_request_id
+        - created_by
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider_model_id:
+          type: string
+          format: uuid
+        input_usd_per_mtok:
+          $ref: "#/components/schemas/UsdPerMtok"
+        output_usd_per_mtok:
+          description: Includes reasoning tokens.
+          $ref: "#/components/schemas/UsdPerMtok"
+        cached_read_usd_per_mtok:
+          description: |
+            Input tokens that came from the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_write_usd_per_mtok:
+          description: |
+            Input tokens that went into the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        per_request_usd:
+          description: For each request. `null` for none.
+          $ref: "#/components/schemas/OptionalUsd"
+        source:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The end, itself not included, or `null`. It equals `effective_from` when the version was
+            withdrawn before it began.
+        status:
+          $ref: "#/components/schemas/VersionStatus"
+        approval_request_id:
+          type: string
+          format: uuid
+          description: The request that made this version. It has the reason, and who approved it.
+        created_by:
+          type: string
+          format: uuid
+          description: The id of the staff user who requested the version.
+    ProviderPriceList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderPrice"
+        next_cursor:
+          type: [string, "null"]
+    RequestProviderPriceRequest:
+      type: object
+      additionalProperties: false
+      required: [provider_model_id, input_usd_per_mtok, output_usd_per_mtok, source, reason]
+      properties:
+        provider_model_id:
+          type: string
+          format: uuid
+        input_usd_per_mtok:
+          $ref: "#/components/schemas/UsdPerMtok"
+        output_usd_per_mtok:
+          description: Includes reasoning tokens.
+          $ref: "#/components/schemas/UsdPerMtok"
+        cached_read_usd_per_mtok:
+          description: |
+            Input tokens that came from the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_write_usd_per_mtok:
+          description: |
+            Input tokens that went into the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        per_request_usd:
+          description: For each request. `null` for none.
+          $ref: "#/components/schemas/OptionalUsd"
+        effective_from:
+          $ref: "#/components/schemas/VersionStart"
+        source:
+          $ref: "#/components/schemas/PriceSource"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    PricingMode:
+      type: string
+      description: |
+        `fixed`: the five amounts are the list price. `cost_plus`: the list price is the provider price
+        and `markup_bps` on top, so it follows the provider price and the route.
+      enum: [fixed, cost_plus]
+    MarkupBps:
+      type: [integer, "null"]
+      minimum: 0
+      maximum: 100000
+      description: In hundredths of a percent. Only with `cost_plus`, which needs it.
+    ModelPrice:
+      type: object
+      description: A version of the list price of a model. It never changes, except for its end.
+      required:
+        - id
+        - model_id
+        - pricing_mode
+        - markup_bps
+        - input_usd_per_mtok
+        - output_usd_per_mtok
+        - cached_read_usd_per_mtok
+        - cached_write_usd_per_mtok
+        - per_request_usd
+        - effective_from
+        - effective_to
+        - status
+        - approval_request_id
+        - created_by
+      properties:
+        id:
+          type: string
+          format: uuid
+        model_id:
+          type: string
+          format: uuid
+        pricing_mode:
+          $ref: "#/components/schemas/PricingMode"
+        markup_bps:
+          $ref: "#/components/schemas/MarkupBps"
+        input_usd_per_mtok:
+          description: Needed with `fixed`, `null` with `cost_plus`.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        output_usd_per_mtok:
+          description: Includes reasoning tokens. Needed with `fixed`, `null` with `cost_plus`.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_read_usd_per_mtok:
+          description: |
+            Input tokens that came from the prompt cache of the provider.
+            With `fixed`, `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_write_usd_per_mtok:
+          description: |
+            Input tokens that went into the prompt cache of the provider.
+            With `fixed`, `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        per_request_usd:
+          description: For each request. `null` for none.
+          $ref: "#/components/schemas/OptionalUsd"
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The end, itself not included, or `null`. It equals `effective_from` when the version was
+            withdrawn before it began.
+        status:
+          $ref: "#/components/schemas/VersionStatus"
+        approval_request_id:
+          type: string
+          format: uuid
+          description: The request that made this version. It has the reason, and who approved it.
+        created_by:
+          type: string
+          format: uuid
+          description: The id of the staff user who requested the version.
+    ModelPriceList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelPrice"
+        next_cursor:
+          type: [string, "null"]
+    RequestModelPriceRequest:
+      type: object
+      description: |
+        With `fixed`, `input_usd_per_mtok` and `output_usd_per_mtok` are needed and `markup_bps` is not
+        allowed. With `cost_plus`, `markup_bps` is needed and no amount is allowed.
+      additionalProperties: false
+      required: [model_id, pricing_mode, reason]
+      properties:
+        model_id:
+          type: string
+          format: uuid
+        pricing_mode:
+          $ref: "#/components/schemas/PricingMode"
+        markup_bps:
+          $ref: "#/components/schemas/MarkupBps"
+        input_usd_per_mtok:
+          description: Needed with `fixed`, `null` with `cost_plus`.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        output_usd_per_mtok:
+          description: Includes reasoning tokens. Needed with `fixed`, `null` with `cost_plus`.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_read_usd_per_mtok:
+          description: |
+            Input tokens that came from the prompt cache of the provider.
+            With `fixed`, `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        cached_write_usd_per_mtok:
+          description: |
+            Input tokens that went into the prompt cache of the provider.
+            With `fixed`, `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/OptionalUsdPerMtok"
+        per_request_usd:
+          description: For each request. `null` for none.
+          $ref: "#/components/schemas/OptionalUsd"
+        effective_from:
+          $ref: "#/components/schemas/VersionStart"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    BaseCurrency:
+      type: string
+      description: The currency of the prices.
+      enum: [USD]
+    QuoteCurrency:
+      type: string
+      description: The currency of the wallets.
+      enum: [BDT]
+    MidRate:
+      description: The market rate, above 0 and at most 1,000,000.
+      $ref: "#/components/schemas/Decimal"
+    SpreadBps:
+      type: integer
+      minimum: 0
+      maximum: 5000
+      description: What is added to the market rate, in hundredths of a percent.
+    FxRate:
+      type: object
+      description: A version of the exchange rate. It never changes, except for its end.
+      required:
+        - id
+        - base_currency
+        - quote_currency
+        - mid_rate
+        - spread_bps
+        - rate
+        - source
+        - effective_from
+        - effective_to
+        - status
+        - approval_request_id
+        - created_by
+      properties:
+        id:
+          type: string
+          format: uuid
+        base_currency:
+          $ref: "#/components/schemas/BaseCurrency"
+        quote_currency:
+          $ref: "#/components/schemas/QuoteCurrency"
+        mid_rate:
+          $ref: "#/components/schemas/MidRate"
+        spread_bps:
+          $ref: "#/components/schemas/SpreadBps"
+        rate:
+          description: |
+            What customers are charged at: `mid_rate` * (1 + `spread_bps` / 10000), rounded half up to
+            ten decimal places.
+          $ref: "#/components/schemas/Decimal"
+        source:
+          type: string
+        effective_from:
+          type: string
+          format: date-time
+        effective_to:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The end, itself not included, or `null`. It equals `effective_from` when the version was
+            withdrawn before it began.
+        status:
+          $ref: "#/components/schemas/VersionStatus"
+        approval_request_id:
+          type: string
+          format: uuid
+          description: The request that made this version. It has the reason, and who approved it.
+        created_by:
+          type: string
+          format: uuid
+          description: The id of the staff user who requested the version.
+    FxRateList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/FxRate"
+        next_cursor:
+          type: [string, "null"]
+    RequestFxRateRequest:
+      type: object
+      additionalProperties: false
+      required: [base_currency, quote_currency, mid_rate, spread_bps, source, reason]
+      properties:
+        base_currency:
+          $ref: "#/components/schemas/BaseCurrency"
+        quote_currency:
+          $ref: "#/components/schemas/QuoteCurrency"
+        mid_rate:
+          $ref: "#/components/schemas/MidRate"
+        spread_bps:
+          $ref: "#/components/schemas/SpreadBps"
+        effective_from:
+          $ref: "#/components/schemas/VersionStart"
+        source:
+          $ref: "#/components/schemas/PriceSource"
         reason:
           $ref: "#/components/schemas/Reason"
     OrganizationType:
@@ -2421,8 +4988,15 @@ components:
     ApprovalKind:
       type: string
       description: |
-        Only `org_limit_change` can be requested and decided for now. The other kinds appear on
-        requests that were created without this API, for example by the development seed.
+        Which permissions a request of the kind needs, beside those of the operation:
+
+        | Kind | To request and to withdraw | To approve and to reject |
+        |---|---|---|
+        | `price_change`, `fx_change` | `prices.request` | `prices.approve` |
+        | `org_limit_change` | `org_limits.request` | `org_limits.approve` |
+        | `setting_change` | `settings.edit` | `settings.approve` |
+
+        The other kinds can neither be requested nor decided yet.
       enum:
         - manual_topup
         - wallet_adjustment
@@ -2431,6 +5005,7 @@ components:
         - price_change
         - fx_change
         - org_limit_change
+        - setting_change
     ApprovalStatus:
       type: string
       enum: [pending, approved, rejected, cancelled, expired]
@@ -2459,20 +5034,31 @@ components:
           $ref: "#/components/schemas/ApprovalKind"
         subject_type:
           type: string
-          description: What the change concerns; `organization` for `org_limit_change`.
+          description: |
+            What the change concerns: `provider_model` or `model` for `price_change`, `fx_rate` for
+            `fx_change`, `organization` for `org_limit_change`, `system_setting` for `setting_change`.
         subject_id:
           type: [string, "null"]
           format: uuid
+          description: "`null` for `fx_change` and `setting_change`, whose subjects have no id."
         payload:
           type: object
           description: |
-            The exact change that an approval applies. For `org_limit_change` it has the fields
-            `rpm_limit`, `tpm_limit` and `max_concurrent_requests`.
+            The exact change that an approval applies.
+
+            | Kind | Fields |
+            |---|---|
+            | `price_change`, `fx_change` | `new`: the values of the new version, decimal numbers as strings; `effective_from`: its beginning, or `null` for the time of the approval; `replaces` and `withdraws`: the version in force and the planned one at the time of the request, each with `id`, `effective_from` and `values`, or `null` |
+            | `org_limit_change` | `rpm_limit`, `tpm_limit`, `max_concurrent_requests` |
+            | `setting_change` | `key`, `value`, and `before`, the value at the time of the request |
+
+            Requests that were created without this API, for example by the development seed, can have
+            other fields.
           additionalProperties: true
         amount_micros:
           type: [integer, "null"]
           format: int64
-          description: "`null` for a kind without an amount, such as `org_limit_change`."
+          description: "`null` for a kind without an amount, as all kinds that can be requested now."
         currency:
           type: [string, "null"]
           description: The currency of `amount_micros`.
@@ -2497,6 +5083,189 @@ components:
         created_at:
           type: string
           format: date-time
+    ApprovalDetail:
+      allOf:
+        - $ref: "#/components/schemas/Approval"
+        - type: object
+          properties:
+            review:
+              description: Only for a pending request of the kind `price_change` or `fx_change`.
+              $ref: "#/components/schemas/PriceReview"
+    PriceReview:
+      type: object
+      description: What the approver has to know, computed with every read and never stored.
+      required:
+        - replaces
+        - change_bps
+        - beyond_guard_rail
+        - reasons
+        - obstacle
+        - margin_bps
+        - margin_model
+        - below_cost
+        - other_routes
+      properties:
+        replaces:
+          description: The version that would end now, or `null` for the first one.
+          oneOf:
+            - $ref: "#/components/schemas/ReplacedVersion"
+            - type: "null"
+        change_bps:
+          type: [integer, "null"]
+          format: int64
+          description: |
+            The largest change of a value, up or down, in hundredths of a percent and rounded up. `null`
+            where no percentage exists.
+        beyond_guard_rail:
+          type: boolean
+          description: |
+            Whether the change needs a second person in any case, also while one staff user is active.
+        reasons:
+          type: array
+          description: Why it needs a second person. Empty when it does not.
+          items:
+            $ref: "#/components/schemas/GuardRailReason"
+        obstacle:
+          type: [string, "null"]
+          description: For humans. Why the change could not be applied now, or `null`.
+        margin_bps:
+          type: [integer, "null"]
+          format: int64
+          description: |
+            The lowest margin after the change, over the amounts and the models with an active route that
+            the change concerns, in hundredths of a percent and rounded down. It can be negative. It counts
+            from the beginning of the change on, or from that of a planned version that the change takes away
+            when that is earlier: what is in force goes on in between. `null`
+            with a `margin_model`: an amount is free for customers, and the provider charges for it. `null`
+            without one: no route is active, or a price or the rate is missing.
+        margin_model:
+          type: [string, "null"]
+          description: |
+            The slug of the model with that margin, or of the one with an amount that is free for customers
+            and not at the provider.
+        below_cost:
+          type: boolean
+          description: |
+            Whether customers would pay less than the provider charges: on an active route after the change,
+            or on a stopped one because of the change, over the same time as `margin_bps`. A warning for two
+            people, no refusal. A stopped route that is the cause is in `other_routes`.
+        other_routes:
+          type: array
+          description: |
+            Routes that are not active. For a list price those of the model, and for a provider price those of
+            the provider model. For a rate only those that lose, or lose more, because of the change.
+          items:
+            $ref: "#/components/schemas/ReviewedRoute"
+    ReplacedVersion:
+      type: object
+      required: [id, effective_from, values]
+      properties:
+        id:
+          type: string
+          format: uuid
+        effective_from:
+          type: string
+          format: date-time
+        values:
+          type: object
+          description: The values, under the names that they have in `new` of the payload.
+          additionalProperties: true
+    GuardRailReason:
+      type: string
+      description: |
+        `drift_above_guard_rail`: small steps add up to more than one person may change, counted from the
+        last version that two people approved, or from the first one. `below_cost`: the margin of a model, on
+        an active route or on a stopped one that one person could start, now or from a planned version on,
+        becomes negative and lower than before. A provider price has not this reason.
+      enum:
+        - first_version
+        - pricing_mode_changed
+        - amount_added_or_removed
+        - zero_amount
+        - change_above_guard_rail
+        - drift_above_guard_rail
+        - withdraws_planned_version
+        - below_cost
+    ReviewedRoute:
+      type: object
+      required:
+        - id
+        - model_slug
+        - provider_model_id
+        - provider_slug
+        - upstream_model_id
+        - list_price
+        - margin_bps
+        - below_cost
+        - price_confirmed
+      properties:
+        id:
+          type: string
+          format: uuid
+        model_slug:
+          type: string
+          description: The model that customers name to use this route.
+        provider_model_id:
+          type: string
+          format: uuid
+        provider_slug:
+          type: string
+        upstream_model_id:
+          type: string
+        list_price:
+          description: What customers would pay on this route once the change begins, or `null` without a provider price.
+          oneOf:
+            - $ref: "#/components/schemas/ListPrice"
+            - type: "null"
+        margin_bps:
+          type: [integer, "null"]
+          format: int64
+          description: |
+            The lowest margin of this route over the amounts. `null` when a price or the rate is missing, or
+            with `below_cost` when an amount is free for customers and the provider charges for it.
+        below_cost:
+          type: boolean
+          description: |
+            Whether customers would pay less than the provider charges on this route, over the same time as
+            `margin_bps` of the review.
+        price_confirmed:
+          type: boolean
+          description: |
+            Whether the approval of a second person confirms the list price for this route, so that one person
+            can start it once the price is in force. Never for a provider price or a rate. Not for a list price
+            either when the route is younger than the request, or a provider price at which it would sell below
+            cost.
+    ListPrice:
+      type: object
+      required:
+        - input_usd_per_mtok
+        - output_usd_per_mtok
+        - cached_read_usd_per_mtok
+        - cached_write_usd_per_mtok
+        - per_request_usd
+      properties:
+        input_usd_per_mtok:
+          $ref: "#/components/schemas/ListAmount"
+        output_usd_per_mtok:
+          description: Includes reasoning tokens.
+          $ref: "#/components/schemas/ListAmount"
+        cached_read_usd_per_mtok:
+          description: |
+            Input tokens that came from the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/UsdAmount"
+        cached_write_usd_per_mtok:
+          description: |
+            Input tokens that went into the prompt cache of the provider.
+            `null` means that they cost what other input tokens cost.
+          $ref: "#/components/schemas/UsdAmount"
+        per_request_usd:
+          description: For each request. `null` for none.
+          $ref: "#/components/schemas/UsdAmount"
+    ListAmount:
+      type: string
+      description: |
+        An exact decimal number in USD. With a markup it can have more than 10 digits after the point.
     ApprovalList:
       type: object
       required: [data, next_cursor]
@@ -2838,6 +5607,197 @@ components:
             $ref: "#/components/schemas/AuditLog"
         next_cursor:
           type: [string, "null"]
+    SystemSettingKey:
+      type: string
+      enum:
+        - approval_lifetime_hours
+        - email_verification_required
+        - fx_max_age
+        - inference_drain
+        - max_request_duration
+        - platform_output_cap
+        - price_guard_rail_bps
+        - provider_spend_alarm_usd_micros
+        - reservation_safety_bps
+        - single_operator_daily_cap_micros
+    SystemSettingValue:
+      type: [boolean, integer]
+      format: int64
+      description: |
+        `true` or `false`, or a whole number in its range.
+
+        | Setting | Accepted | Meaning |
+        |---|---|---|
+        | `approval_lifetime_hours` | 1 to 720 | How long an approval request can be decided |
+        | `email_verification_required` | boolean | Whether customers need a verified address to log in |
+        | `fx_max_age` | 1 to 720 | The largest age of the exchange rate, in hours, before customers are refused |
+        | `inference_drain` | boolean | Whether new requests of customers are refused with 503; running ones go on |
+        | `max_request_duration` | 270 to 300 | The longest call to the gateway, in seconds |
+        | `platform_output_cap` | 16 to 2,147,483,647 | The upper bound of every output cap, in tokens |
+        | `price_guard_rail_bps` | 0 to 5,000 | How far one person alone may move a price or a rate, in hundredths of a percent |
+        | `provider_spend_alarm_usd_micros` | 1 to 9,007,199,254,740,991 | The cost of one provider in an hour that raises an alert, in micro-units of USD |
+        | `reservation_safety_bps` | 0 to 10,000 | The margin on top of every hold, in hundredths of a percent |
+        | `single_operator_daily_cap_micros` | 0 to 9,007,199,254,740,991 | What one person alone may approve on a day (UTC), for each currency |
+    SystemSetting:
+      type: object
+      required: [key, value, raise_needs_approval, updated_by, updated_at]
+      properties:
+        key:
+          $ref: "#/components/schemas/SystemSettingKey"
+        value:
+          $ref: "#/components/schemas/SystemSettingValue"
+        raise_needs_approval:
+          type: boolean
+          description: Whether a second person has to approve a higher value.
+        updated_by:
+          type: [string, "null"]
+          format: uuid
+          description: The id of a staff user, or `null` for the value that came with the installation.
+        updated_at:
+          type: string
+          format: date-time
+    SystemSettingList:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SystemSetting"
+        next_cursor:
+          type: "null"
+          description: The list has one page.
+    UpdateSystemSettingRequest:
+      type: object
+      additionalProperties: false
+      required: [value, reason]
+      properties:
+        value:
+          $ref: "#/components/schemas/SystemSettingValue"
+        reason:
+          $ref: "#/components/schemas/Reason"
+    CheckStatus:
+      type: [string, "null"]
+      enum: [ok, failed, unknown, null]
+      description: "`unknown`: the gateway could not be asked. `null`: there was no check yet."
+    CheckTime:
+      type: [string, "null"]
+      format: date-time
+      description: "`null` when there was no check yet."
+    GatewayHealth:
+      type: object
+      required: [gateway, profiles, drift, evidence, drain]
+      properties:
+        gateway:
+          type: object
+          required: [instance, pinned_version, live, reason, checked_at]
+          properties:
+            instance:
+              type: string
+            pinned_version:
+              type: string
+              description: The version that BDRouter expects. Not what was found to run.
+            live:
+              type: [boolean, "null"]
+              description: "`null` when it is not known."
+            reason:
+              type: [string, "null"]
+              enum: [unreachable, unhealthy, null]
+            checked_at:
+              $ref: "#/components/schemas/CheckTime"
+        profiles:
+          type: array
+          description: |
+            A canary for each profile: a request that the gateway has to refuse, with the key of the
+            profile. It shows that the gateway knows the key and applies the rules of the profile.
+          items:
+            type: object
+            required: [name, canary_status, canary_error, canary_checked_at]
+            properties:
+              name:
+                type: string
+              canary_status:
+                $ref: "#/components/schemas/CheckStatus"
+              canary_error:
+                type: [string, "null"]
+                enum: [key_refused, not_refused, unexpected_answer, null]
+              canary_checked_at:
+                $ref: "#/components/schemas/CheckTime"
+        drift:
+          type: object
+          description: Whether every active route still works and the gateway has the expected configuration.
+          required: [checked_at, active_routes, failed, configuration]
+          properties:
+            checked_at:
+              description: The oldest check of an active route, or `null` without an active route.
+              $ref: "#/components/schemas/CheckTime"
+            active_routes:
+              type: integer
+              format: int64
+            failed:
+              type: array
+              description: The active routes whose last check failed.
+              items:
+                type: object
+                required: [route_id, model, error, checked_at]
+                properties:
+                  route_id:
+                    type: string
+                    format: uuid
+                  model:
+                    type: string
+                    description: The slug.
+                  error:
+                    $ref: "#/components/schemas/ProbeError"
+                  checked_at:
+                    type: string
+                    format: date-time
+            configuration:
+              type: object
+              required: [status, differences, checked_at]
+              properties:
+                status:
+                  $ref: "#/components/schemas/CheckStatus"
+                differences:
+                  type: array
+                  description: The names of the settings that are not as expected. Never a value.
+                  items:
+                    type: string
+                checked_at:
+                  $ref: "#/components/schemas/CheckTime"
+        evidence:
+          type: object
+          required: [dropped_logs, checked_at]
+          properties:
+            dropped_logs:
+              type: [integer, "null"]
+              format: int64
+              description: |
+                The log rows that the gateway has lost since its start. A lower number than before means a
+                restart. `null` when it is not known.
+            checked_at:
+              $ref: "#/components/schemas/CheckTime"
+        drain:
+          type: object
+          description: The state now, and not that of the last check.
+          required: ["on", since, open_requests, quiet]
+          properties:
+            "on": # quoted, because older YAML reads it as true
+              type: boolean
+              description: Whether new requests of customers are refused.
+            since:
+              type: [string, "null"]
+              format: date-time
+              description: "`null` when it is off."
+            open_requests:
+              type: integer
+              format: int64
+              description: The requests of customers that still run.
+            quiet:
+              type: boolean
+              description: |
+                Whether the gateway can be restarted: drain mode is on for long enough, and no request of a
+                customer runs.
   responses:
     Problem:
       description: The request failed.
@@ -2872,6 +5832,20 @@ x-bdrouter-permissions:
   approvals.view: [owner, finance, support, catalog, readonly]
   requests.view: [owner, finance, support, catalog, readonly]
   audit.view: [owner, finance, readonly]
+  catalog.view: [owner, finance, support, catalog, readonly]
+  catalog.edit: [owner, catalog]
+  routes.probe: [owner, catalog]
+  prices.view: [owner, finance, support, catalog, readonly]
+  prices.request: [owner, finance, catalog]
+  prices.approve: [owner, finance]
+  settings.view: [owner, readonly]
+  settings.edit: [owner]
+  # Only for the kind setting_change, as org_limits.approve is for org_limit_change.
+  settings.approve: [owner, finance]
+  gateway.view: [owner, finance, support, catalog, readonly]
+  # For every kind of approval request. The kind needs its own permission as well.
+  approvals.decide: [owner, finance, support]
+  approvals.withdraw: [owner, finance, support, catalog]
 # Which roles see the approval requests of a kind.
 x-bdrouter-approval-visibility:
   manual_topup: [owner, finance, support]
@@ -2881,3 +5855,4 @@ x-bdrouter-approval-visibility:
   price_change: [owner, finance, support, catalog, readonly]
   fx_change: [owner, finance, support, catalog, readonly]
   org_limit_change: [owner, finance, support, catalog, readonly]
+  setting_change: [owner, finance, readonly]

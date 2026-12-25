@@ -11,6 +11,7 @@ import (
 	"net/url"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
@@ -31,6 +32,7 @@ const DeviceCookie = "__Host-bdrouter_device"
 
 // Deps are what the API works with.
 type Deps struct {
+	Pool           *pgxpool.Pool // for the public catalog
 	Identity       *identity.Service
 	Keys           *apikeys.Service
 	Idempotency    *idempotency.Store
@@ -46,6 +48,7 @@ type API struct {
 	sessions *webapi.Sessions[identity.Session]
 	changes  *ratelimit.Changes
 	member   func(ctx context.Context, userID, orgID uuid.UUID) error
+	catalog  publicCatalog
 }
 
 // changesPerMinute is how many changes one user makes in a minute in each process: a working default, far
@@ -65,7 +68,7 @@ func newAPI(d Deps, find func(context.Context, string) (identity.Session, bool, 
 	if err != nil {
 		return nil, err
 	}
-	return &API{Deps: d, sessions: sessions, changes: ratelimit.NewChanges(changesPerMinute), member: member}, nil
+	return &API{Deps: d, sessions: sessions, changes: ratelimit.NewChanges(changesPerMinute), member: member, catalog: newPublicCatalog(d)}, nil
 }
 
 // call is a request that has passed the checks of its endpoint.
@@ -115,6 +118,9 @@ func (a *API) endpoints() []endpoint {
 		{"PATCH " + keys + "/{key_id}", webapi.Full, true, a.updateKey},
 		{"DELETE " + keys + "/{key_id}", webapi.Full, true, a.revokeKey},
 		{"POST " + keys + "/{key_id}/rotate", webapi.Full, true, a.rotateKey},
+		{"GET /api/v1/catalog/models", webapi.None, false, a.listCatalogModels},
+		{"GET /api/v1/catalog/models/{slug...}", webapi.None, false, a.getCatalogModel}, // a slug can have a slash
+		{"GET /api/v1/catalog/providers", webapi.None, false, a.listCatalogProviders},
 	}
 }
 

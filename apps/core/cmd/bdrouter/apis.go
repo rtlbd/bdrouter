@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"maps"
 	"runtime"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/admin"
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
 	"github.com/rtlbd/bdrouter/apps/core/internal/backoffice"
+	"github.com/rtlbd/bdrouter/apps/core/internal/control"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/identity"
 	"github.com/rtlbd/bdrouter/apps/core/internal/management"
@@ -17,6 +19,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/health"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey"
+	"github.com/rtlbd/bdrouter/apps/core/internal/pricebook"
 	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/securityevents"
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
@@ -87,6 +90,7 @@ func (b base) managementAPI(cfg config.API, client valkey.Client, events *securi
 	mail := notify.NewQueue(notify.NewSMTP(cfg.Mail), b.log, b.registry)
 	invalidator := apikeys.NewInvalidator(client, b.log, b.registry)
 	api, err := management.New(management.Deps{
+		Pool: b.pool,
 		Identity: identity.New(identity.Deps{
 			Pool: b.pool, Sessions: cfg.Sessions, TOTPKeys: cfg.TOTPKeys, Console: cfg.Console, Passwords: newPasswords(),
 			Throttle: ratelimit.NewThrottle(client, crypto.NewHasher(cfg.Sessions.Key, crypto.ForThrottles), "customer", b.log, b.registry),
@@ -100,7 +104,8 @@ func (b base) managementAPI(cfg config.API, client valkey.Client, events *securi
 }
 
 func (b base) adminAPI(cfg config.Admin, client valkey.Client, events *securityevents.Recorder) (*admin.API, error) {
-	requests := approvals.New(b.pool, backoffice.Kinds())
+	priceAlerts, settingAlerts := pricebook.NewAlerts(b.log, b.registry), control.NewAlerts(b.log, b.registry)
+	requests := approvals.New(b.pool, approvalKinds(priceAlerts, settingAlerts))
 	return admin.New(admin.Deps{
 		Pool: b.pool,
 		Staff: staff.New(staff.Deps{
@@ -109,7 +114,17 @@ func (b base) adminAPI(cfg config.Admin, client valkey.Client, events *securitye
 			Events:   events, Log: b.log,
 		}, b.registry),
 		Approvals: requests, Backoffice: backoffice.New(b.pool, requests),
-		Idempotency: idempotency.New(b.pool, crypto.NewHasher(cfg.Sessions.Key, crypto.ForIdempotency)),
-		Events:      events, Sessions: cfg.Sessions, Console: cfg.Console, TrustedProxies: cfg.TrustedProxies, Log: b.log,
+		Prices: pricebook.New(b.pool, requests, priceAlerts), Control: control.New(b.pool, requests, settingAlerts),
+		GatewayVersion: gatewayVersion(),
+		Idempotency:    idempotency.New(b.pool, crypto.NewHasher(cfg.Sessions.Key, crypto.ForIdempotency)),
+		Events:         events, Sessions: cfg.Sessions, Console: cfg.Console, TrustedProxies: cfg.TrustedProxies, Log: b.log,
 	})
+}
+
+// approvalKinds returns every kind of change that needs a second person.
+func approvalKinds(prices *pricebook.Alerts, settings *control.Alerts) map[string]approvals.Kind {
+	kinds := backoffice.Kinds()
+	maps.Copy(kinds, pricebook.Kinds(prices))
+	maps.Copy(kinds, control.Kinds(settings))
+	return kinds
 }

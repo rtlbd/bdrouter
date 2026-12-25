@@ -35,28 +35,32 @@ type ChatRoute struct {
 	Gateway          aigateway.Route
 	MaxOutputTokens  int64
 	DefaultOutputCap int64
+	Capabilities     Capabilities
 }
 
-// A route is usable only when everything behind it is. cap_verified is part of that,
-// because the hold is only an upper bound when the provider honours the output cap.
+// Capabilities are what a provider model can do, as staff found it. An absent name means no.
+type Capabilities struct {
+	Streaming        bool     `json:"streaming,omitempty"`
+	Sampling         bool     `json:"sampling,omitempty"` // temperature and top_p have an effect
+	Tools            bool     `json:"tools,omitempty"`
+	ForcedToolChoice bool     `json:"forced_tool_choice,omitempty"`
+	JSONObject       bool     `json:"json_object,omitempty"`
+	JSONSchema       bool     `json:"json_schema,omitempty"`
+	Vision           bool     `json:"vision,omitempty"`
+	ImageInputTokens int64    `json:"image_input_tokens,omitempty"` // the most tokens that one image counts
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	PromptCaching    bool     `json:"prompt_caching,omitempty"` // only shown
+}
+
 const chatRoute = `
-SELECT m.id, m.slug, r.id IS NOT NULL,
-       coalesce(r.id, m.id), coalesce(r.provider_model_id, m.id), coalesce(r.gateway_profile_id, m.id),
-       coalesce(r.gateway_instance, ''), coalesce(r.profile, ''), coalesce(r.provider, ''),
-       coalesce(r.upstream_model_id, ''), coalesce(r.max_output_tokens, 0), coalesce(r.default_output_cap, 0)
-  FROM models m
-  LEFT JOIN (
-       SELECT mr.id, mr.model_id, mr.provider_model_id, mr.gateway_profile_id,
-              g.gateway_instance, g.name AS profile, p.gateway_provider_name AS provider,
-              pm.upstream_model_id, pm.max_output_tokens, pm.default_output_cap
-         FROM model_routes mr
-         JOIN provider_models pm  ON pm.id = mr.provider_model_id AND pm.modality = 'chat'
-                                 AND pm.status IN ('active', 'deprecated') AND pm.cap_verified
-         JOIN providers p         ON p.id = pm.provider_id AND p.status = 'active'
-         JOIN gateway_profiles g  ON g.id = mr.gateway_profile_id AND g.status = 'active' AND g.purpose = 'managed'
-        WHERE mr.status = 'active'
-  ) r ON r.model_id = m.id
- WHERE m.slug = $1 AND m.modality = 'chat' AND m.status IN ('active', 'deprecated')`
+SELECT m.id, m.slug, r.id, pm.id, g.id, g.gateway_instance, g.name, p.gateway_provider_name, pm.upstream_model_id,
+       pm.max_output_tokens, pm.default_output_cap, pm.capabilities` + servable + `
+   AND m.slug = $1 AND m.status IN ('active', 'deprecated')`
+
+// A private model is unknown to customers.
+const chatModelExists = `
+SELECT EXISTS (SELECT FROM models
+                WHERE slug = $1 AND modality = 'chat' AND visibility = 'public' AND status IN ('active', 'deprecated'))`
 
 // ChatRoute resolves the slug of a chat model.
 func (c Catalog) ChatRoute(ctx context.Context, slug string) (ChatRoute, error) {
@@ -64,28 +68,46 @@ func (c Catalog) ChatRoute(ctx context.Context, slug string) (ChatRoute, error) 
 		return ChatRoute{}, ErrNotFound // PostgreSQL would refuse the parameter, not the slug
 	}
 	var r ChatRoute
-	var routed bool
 	err := c.Pool.QueryRow(ctx, chatRoute, slug).Scan(
-		&r.ModelID, &r.ModelSlug, &routed, &r.RouteID, &r.ProviderModelID, &r.GatewayProfileID, &r.GatewayInstance,
-		&r.Gateway.Profile, &r.Gateway.Provider, &r.Gateway.Model, &r.MaxOutputTokens, &r.DefaultOutputCap)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return ChatRoute{}, ErrNotFound
-	case err != nil:
+		&r.ModelID, &r.ModelSlug, &r.RouteID, &r.ProviderModelID, &r.GatewayProfileID, &r.GatewayInstance,
+		&r.Gateway.Profile, &r.Gateway.Provider, &r.Gateway.Model, &r.MaxOutputTokens, &r.DefaultOutputCap, &r.Capabilities)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ChatRoute{}, c.whyNoRoute(ctx, slug)
+	}
+	if err != nil {
 		return ChatRoute{}, fmt.Errorf("resolve the model: %w", err)
-	case !routed:
-		return ChatRoute{}, ErrNoRoute
 	}
 	return r, nil
 }
 
-// DisableRoute takes a route out of service. Its model is unavailable until staff enable
-// the route again. A function of the database does it: the catalog is not for the role of the edge,
-// which can disable a route in this way and do nothing else to it.
-func (c Catalog) DisableRoute(ctx context.Context, routeID uuid.UUID) error {
-	_, err := c.Pool.Exec(ctx, "SELECT disable_model_route($1)", routeID)
-	if err != nil {
-		return fmt.Errorf("disable the route: %w", err)
+func (c Catalog) whyNoRoute(ctx context.Context, slug string) error {
+	var exists bool
+	if err := c.Pool.QueryRow(ctx, chatModelExists, slug).Scan(&exists); err != nil {
+		return fmt.Errorf("look for the model: %w", err)
 	}
-	return nil
+	if exists {
+		return ErrNoRoute
+	}
+	return ErrNotFound
+}
+
+// CapFinding says how it showed that a provider model does not keep its output cap.
+type CapFinding string
+
+// The findings. The database knows the same two.
+const (
+	CapNotEnforced CapFinding = "cap_not_enforced" // the gateway did not send the cap to the provider
+	OutputAboveCap CapFinding = "output_above_cap" // the provider counted more output than the cap
+)
+
+// WithdrawCap records that the output cap of a provider model does not hold, so that a hold on it is no
+// upper bound. All its routes stop, until a person verifies the cap again and a new probe passes. True
+// when routes may have stopped by it: then raise the alert route_stopped. A function of the database does
+// it, with an audit row: the catalog is not for the roles of the edge and the worker.
+func (c Catalog) WithdrawCap(ctx context.Context, providerModelID uuid.UUID, found CapFinding) (bool, error) {
+	var stopped bool
+	if err := c.Pool.QueryRow(ctx, "SELECT withdraw_output_cap($1, $2)", providerModelID, string(found)).Scan(&stopped); err != nil {
+		return false, fmt.Errorf("withdraw the output cap: %w", err)
+	}
+	return stopped, nil
 }

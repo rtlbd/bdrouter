@@ -133,6 +133,19 @@ func TestStream(t *testing.T) {
 			sse(`{"choices":[{"index":0,"delta":{"refusal":"No."}}]}`, finalChunk, "[DONE]"),
 			[]aigateway.StreamEvent{aigateway.Delta{Refusal: "No."}, finish, finalUsage}, aigateway.Error{},
 		},
+		// Only the first piece of a call has its name; the index says to which call a piece belongs.
+		"tool calls": {
+			sse(firstChunk, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"type":"function","id":"c2","function":{"name":"read","arguments":""}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{"content":"Dha","tool_calls":[{"index":0,"function":{"arguments":"{\"q"}},{"index":1,"function":{"arguments":"1"}}]}}]}`,
+				`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],`+routed+`}`, "[DONE]"),
+			[]aigateway.StreamEvent{delta1, aigateway.Delta{ToolCalls: []aigateway.ToolCallDelta{{Index: 1, ID: "c2", Name: "read"}}},
+				aigateway.Delta{Content: "Dha", ToolCalls: []aigateway.ToolCallDelta{{Arguments: `{"q`}, {Index: 1, Arguments: "1"}}},
+				aigateway.Finish{Reason: "tool_calls", Served: finish.Served}}, aigateway.Error{},
+		},
+		"a call of another kind": {
+			sse(firstChunk, `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"custom","id":"c1","custom":{"name":"n","input":""}}]}}]}`, finalChunk, "[DONE]"),
+			[]aigateway.StreamEvent{delta1}, lost,
+		},
 		"without output": {
 			sse(`{}`, `{"choices":[]}`, `{"choices":null}`, `{"choices":[{"index":0,"delta":null}]}`, `{"error":null,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"`+marker+`"}}]}`,
 				`{"choices":[{"index":1,"delta":{"content":"`+marker+`"},"finish_reason":"length"}]}`, finalChunk, "[DONE]"),
@@ -397,12 +410,12 @@ func TestStreamIsNotHeldBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e, err := s.Next(); err != nil || e != delta1 {
+	if e, err := s.Next(); err != nil || !reflect.DeepEqual(e, delta1) {
 		t.Fatalf("got %+v, %v", e, err)
 	}
 	send <- struct{}{}
 	time.AfterFunc(50*time.Millisecond, func() { send <- struct{}{} })
-	if e, err := s.Next(); err != nil || e != delta2 {
+	if e, err := s.Next(); err != nil || !reflect.DeepEqual(e, delta2) {
 		t.Fatalf("got %+v, %v", e, err)
 	}
 	if err := errors.Join(s.Close(), s.Close()); err != nil {
@@ -460,7 +473,7 @@ func TestProgress(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	progress := aigateway.Progress{}
 	for i, want := range []aigateway.StreamEvent{progress, progress, delta1, progress, finish, finalUsage} {
-		if got, err := s.Next(); got != want || err != nil {
+		if got, err := s.Next(); !reflect.DeepEqual(got, want) || err != nil {
 			t.Errorf("event %d: got %+v, %v, want %+v", i, got, err, want)
 		}
 	}
@@ -484,7 +497,7 @@ func FuzzStream(f *testing.F) {
 			next := 0
 			switch e := e.(type) {
 			case aigateway.Delta:
-				if e == (aigateway.Delta{}) {
+				if reflect.DeepEqual(e, aigateway.Delta{}) {
 					t.Error("an empty delta")
 				}
 			case aigateway.Finish:

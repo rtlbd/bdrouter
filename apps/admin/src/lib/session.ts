@@ -1,5 +1,6 @@
 import { createAdminClient, type Problem, type Schemas } from '@bdrouter/api-client/admin';
 import { shallowReactive } from 'vue';
+import { noteServerTime } from './clock';
 import { navigate } from './router';
 
 export type Me = Schemas['Me'];
@@ -27,6 +28,7 @@ api.use({
     }
   },
   onResponse({ response }) {
+    noteServerTime(response.headers.get('date'));
     csrfToken = response.headers.get('x-csrf-token') ?? csrfToken;
   },
 });
@@ -36,6 +38,8 @@ export class Refusal extends Error {
   readonly code: string;
   readonly detail: string;
   readonly errors: { field: string; message: string }[];
+  /** What keeps a route or a model from starting, as words of the contract. */
+  readonly unmet: string[];
   readonly requestId: string;
   readonly resourceId: string;
   /** Seconds until the next attempt makes sense, or 0. */
@@ -46,6 +50,7 @@ export class Refusal extends Error {
     this.code = problem.code;
     this.detail = problem.detail ?? '';
     this.errors = problem.errors ?? [];
+    this.unmet = problem.unmet ?? [];
     this.requestId = problem.request_id ?? '';
     this.resourceId = problem.resource_id ?? '';
     this.retryAfter = retryAfter;

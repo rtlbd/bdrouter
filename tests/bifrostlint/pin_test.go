@@ -42,6 +42,48 @@ func TestComposeUsesThePin(t *testing.T) {
 	}
 }
 
+// TestTheAdapterKnowsThePin compares the pin with the version that the Admin API shows.
+func TestTheAdapterKnowsThePin(t *testing.T) {
+	adapter := string(readFile(t, "../../apps/core/internal/aigateway/bifrost/platform.go"))
+	match := regexp.MustCompile(`(?m)^const Version = "(.+)"$`).FindStringSubmatch(adapter)
+	if match == nil || !strings.Contains(string(readFile(t, deployDir+"VERSION")), "\nBIFROST_VERSION="+match[1]+"\n") {
+		t.Errorf("the adapter has %q", match)
+	}
+}
+
+// TestTheAdapterChecksTheTemplate compares the values that the drift check of Core expects with those of
+// the template. A change of the template alone would raise an alarm in every deployment.
+func TestTheAdapterChecksTheTemplate(t *testing.T) {
+	adapter := string(readFile(t, "../../apps/core/internal/aigateway/bifrost/platform.go"))
+	var template struct {
+		Client    map[string]any `json:"client"`
+		Framework struct {
+			Pricing map[string]any `json:"pricing"`
+		} `json:"framework"`
+	}
+	if err := json.Unmarshal(readFile(t, templatePath), &template); err != nil {
+		t.Fatal(err)
+	}
+	pricing, client := template.Framework.Pricing, template.Client
+	for name, want := range map[string]any{
+		"wantPricingURL": pricing["pricing_url"], "wantModelParametersURL": pricing["model_parameters_url"],
+		"wantEnforceAuth": client["enforce_auth_on_inference"], "wantAllowDirectKeys": client["allow_direct_keys"],
+		"wantDisableContentLogging": client["disable_content_logging"],
+	} {
+		match := regexp.MustCompile(`(?m)^\t` + name + `\s*= (.+)$`).FindStringSubmatch(adapter)
+		value, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil || match == nil || match[1] != string(value) {
+			t.Errorf("%s of the adapter is %q, the template has %s", name, match, value)
+		}
+	}
+	if _, set := client["hidden_request_types"]; set {
+		t.Error("the template hides requests from the log, and the adapter expects that none are hidden")
+	}
+}
+
 // TestStopGracePeriods compares how long Docker waits for a process to stop with how
 // long a request in flight may take. Docker kills a process that is slower, and the
 // requests with it.
@@ -93,7 +135,7 @@ func TestJobsStopWithinTheirGrace(t *testing.T) {
 	grace := constantOfCore(t, "cmd/bdrouter/process.go", "jobGrace")
 	for file, name := range map[string]string{
 		"internal/audit/chain.go":                   "writeTimeout",
-		"internal/billing/billing.go":               "attemptTimeout",
+		"internal/billing/billing.go":               "AttemptTimeout",
 		"internal/reconciliation/reconciliation.go": "writeTimeout",
 		"internal/retention/retention.go":           "stopGrace",
 	} {
@@ -120,15 +162,19 @@ func constantOfCore(t *testing.T, file, name string) time.Duration {
 
 // TestTimeoutsOfCore compares the limits that rule 8 uses with those of Core.
 func TestTimeoutsOfCore(t *testing.T) {
-	if got := constantOfCore(t, "internal/inference/inference.go", "longestRequest"); got != maxRequestDuration {
-		t.Errorf("the longest request of Core is %s, the lint has %s", got, maxRequestDuration)
+	if got := constantOfCore(t, "internal/platform/settings/settings.go", "ShortestRequestDuration"); got != shortestRequestDuration {
+		t.Errorf("the shortest limit of Core is %s, the lint has %s", got, shortestRequestDuration)
+	}
+	longest := constantOfCore(t, "internal/inference/inference.go", "longestRequest")
+	if longest < shortestRequestDuration {
+		t.Errorf("the longest request of Core is %s, shorter than the shortest limit %s", longest, shortestRequestDuration)
 	}
 	if got := constantOfCore(t, "internal/inference/inference.go", "streamIdle"); got != streamIdle {
 		t.Errorf("the idle limit of Core is %s, the lint has %s", got, streamIdle)
 	}
 	// A later migration that changes the setting has to change this file name too.
 	migration := string(readFile(t, "../../apps/core/migrations/0011_system_settings.sql"))
-	if want := fmt.Sprintf("('max_request_duration', '%d')", int(maxRequestDuration.Seconds())); !strings.Contains(migration, want) {
+	if want := fmt.Sprintf("('max_request_duration', '%d')", int(longest.Seconds())); !strings.Contains(migration, want) {
 		t.Errorf("the migration does not contain %s", want)
 	}
 }

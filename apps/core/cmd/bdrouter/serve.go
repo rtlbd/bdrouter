@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/rtlbd/bdrouter/apps/core/internal/admin"
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
@@ -80,7 +82,7 @@ func serve(ctx context.Context, env environment) error {
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	records, err := newEvidence(workerCfg.Evidence)
+	forWorker, err := newPlatformGateway(workerCfg.Gateway, workerCfg.Evidence)
 	if err != nil {
 		return invalidConfiguration(err)
 	}
@@ -93,13 +95,15 @@ func serve(ctx context.Context, env environment) error {
 	if err != nil {
 		return err
 	}
-	// The staff part has the role that it has as a process of its own, so that a missing right shows
-	// here and not in staging.
-	forStaff := b
+	// The staff part and the jobs have the role that each has as a process of its own, so that a missing
+	// right shows here and not in staging. The mail job belongs to the Management API.
+	forStaff, forJobs := b, b
 	if forStaff.pool, err = database.OpenPool(ctx, cfg.Admin.Database); err != nil {
 		return err
 	}
-	defer forStaff.pool.Close()
+	if forJobs.pool, err = database.OpenPool(ctx, workerCfg.Database); err != nil {
+		return err
+	}
 	events := securityevents.NewRecorder(b.pool, b.log, b.registry)
 	inferenceAPI, err := b.inferenceAPI(cfg.Edge, client, events, gateway)
 	if err != nil {
@@ -114,13 +118,17 @@ func serve(ctx context.Context, env environment) error {
 		return invalidConfiguration(err)
 	}
 	return b.run(ctx, parts{
-		checks: []health.Check{b.databaseCheck(), {Name: "postgres_staff", Probe: forStaff.pool.Ping}, health.GatewayCheck(gateway)},
+		checks: []health.Check{
+			b.databaseCheck(), {Name: "postgres_staff", Probe: forStaff.pool.Ping}, {Name: "postgres_worker", Probe: forJobs.pool.Ping},
+			health.GatewayCheck(gateway),
+		},
 		surfaces: b.listeners(cfg.Edge.MaxRequestBodyBytes,
 			surfaceAt{cfg.Edge.InferenceAddr, inferenceSurface(inferenceAPI)},
 			surfaceAt{cfg.API.ManagementAddr, managementSurface(managementAPI)},
 			surfaceAt{cfg.Admin.AdminAddr, adminSurface(adminAPI)}),
 		internalAddr: cfg.Edge.InternalAddr, grace: shutdownGrace,
-		jobs: append(b.jobs(records, workerCfg), mail),
+		jobs:  append(forJobs.jobs(forWorker, workerCfg), mail),
+		pools: []*pgxpool.Pool{forStaff.pool, forJobs.pool},
 	})
 }
 

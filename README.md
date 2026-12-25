@@ -7,11 +7,12 @@ which runs unmodified behind a private network and is spoken to over HTTP only.
 
 > **There is no production environment.** No server, domain, hosting account, payment gateway or AI provider
 > account exists. This repository runs on a developer machine and in CI, against a mock provider. The
-> code of Phases 1 to 3 of the [roadmap](docs/DEVELOPMENT_ROADMAP.md) is built and awaits the owner's review: it bills
+> code of Phases 1 to 4 of the [roadmap](docs/DEVELOPMENT_ROADMAP.md) is built and awaits the owner's review: it bills
 > chat requests, with and without streaming, against the mock provider, settles them after crashes and outages, and has
-> customer accounts, API keys, rate limits, staff accounts with a second factor, approvals and an audit log. Customers
+> customer accounts, API keys, rate limits, staff accounts with a second factor, approvals and an audit log. Staff manage
+> models, prices and exchange rates, and customers can list the models. Customers
 > have an API but no console yet, and there are no top-ups. It is not usable as a service. The
-> [Phase 3 report](docs/PHASE3_REPORT.md) has the results, the limits and the open decisions of the current state.
+> [Phase 4 report](docs/PHASE4_REPORT.md) has the results, the limits and the open decisions.
 
 ## Requirements
 
@@ -40,8 +41,9 @@ diff .env.example .env
 
 Copy the lines that are new in `.env.example` to `.env`, or delete `.env` if you changed nothing in it. Then run
 `make dev-up` again. It keeps the data and also works while the environment is running. Compose names a required variable
-that is missing. The latest new ones are `BDROUTER_STAFF_PASSWORD` and `STAFF_DATABASE_URL`, for the database role of the
-staff processes.
+that is missing. The latest new ones are `BDROUTER_WORKER_PASSWORD` and `WORKER_DATABASE_URL`, for the database role of the
+background jobs. After the migrations of Phase 4 no model is served until its route is checked: run `make seed` once, which
+also prints a new API key.
 
 ### Use it
 
@@ -69,7 +71,7 @@ curl http://localhost:8080/v1/chat/completions \
 ```
 
 The answer comes from the mock provider. Add `"stream": true` to receive it as server-sent events. Prices and the
-exchange rate in the seed are illustrative.
+exchange rate in the seed are illustrative, and all limits and percentages are working defaults that await the owner.
 
 A customer of your own signs up through the Management API ([docs/API_SPECIFICATION.md](docs/API_SPECIFICATION.md)
 section 4), and Mailpit shows the emails. Nobody can pay yet, so give the organization development credit. Staff accounts
@@ -101,17 +103,17 @@ make secret-scan      # scan the full Git history
 make test-integration # Core tests against PostgreSQL and Valkey (needs Docker)
 make test-adapter     # Core's gateway adapter against the pinned image (needs Docker)
 make test-contract    # gateway contract tests against the pinned image (needs Docker)
-make test-e2e         # end-to-end tests: sign-up, staff, requests, streams, killed and missing parts (needs Docker)
+make test-e2e         # end-to-end tests: sign-up, staff, prices, drain mode, requests, streams, killed and missing parts (needs Docker)
 make dev-check        # isolation, roles, secrets of each process, recovery, restart, reset on a throwaway stack (needs Docker)
 ```
 
 `make measure-wallet` measures how many requests one busy wallet can take; it prints numbers and is no test.
 `make help` lists every target. CI runs the same targets on every pull request and needs no secret.
 
-The contract tests do not all pass. Of 25 tests, 15 pass and 10 fail with a recorded consequence, most of which await
-the owner's approval. `make test-contract` succeeds as long as every deviation is one of the recorded ones; the
-[Phase 1 report](docs/PHASE1_REPORT.md) explains each, and the [Phase 2 report](docs/PHASE2_REPORT.md) what has changed
-since.
+The contract tests do not all pass. Of 27 tests, 16 pass and 11 fail with a recorded consequence, most of which await
+the owner's approval. `make test-contract` succeeds as long as every deviation is one of the recorded ones. The
+[Phase 1 report](docs/PHASE1_REPORT.md) and the [Phase 2 report](docs/PHASE2_REPORT.md) explain those of the first
+three phases; `tests/contract/dispositions.json` has all of them, with those of CT-29 from Phase 4.
 
 ## Repository layout
 
@@ -125,8 +127,8 @@ since.
 | `tests` | Mock upstream, gateway contract tests, end-to-end tests, configuration lint |
 | `docs` | Product, architecture, database, API, billing and security design, and a report for each phase |
 
-Start reading with the [Phase 3 report](docs/PHASE3_REPORT.md) for the current state, or with
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+Start reading with the [Phase 4 report](docs/PHASE4_REPORT.md) for the present state, or with
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design. The reports of earlier phases are records of their date.
 
 ## Contributing, security, licence
 

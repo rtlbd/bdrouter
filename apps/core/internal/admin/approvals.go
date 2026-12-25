@@ -9,9 +9,9 @@ func (a *API) listApprovals(c call) error {
 	q := webapi.ReadQuery(c.r)
 	page, filter := q.Page(), approvals.Filter{
 		Status: q.One("status", "pending", "approved", "rejected", "cancelled", "expired"),
-		// Every kind can be read: the development seed has approved prices and rates.
-		Kind: q.One("kind", "manual_topup", "wallet_adjustment", "goodwill_credit", "refund", "price_change", "fx_change",
-			approvals.OrgLimitChange),
+		// Every kind can be read, also one that nobody can request yet.
+		Kind: q.One("kind", "manual_topup", "wallet_adjustment", "goodwill_credit", "refund", approvals.PriceChange, approvals.FXChange,
+			approvals.OrgLimitChange, approvals.SettingChange),
 		RequestedBy: q.ID("requested_by"), SingleOperator: q.Bool("single_operator"),
 	}
 	if err := q.Err(); err != nil {

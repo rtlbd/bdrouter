@@ -257,6 +257,10 @@ func TestStreamBranches(t *testing.T) {
 			[]step{delta, broken(aigateway.Error{FaultDomain: provider, BilledUsage: billed(1000, 500, true)})},
 			"Dhaka !upstream_error/upstream_error", "released upstream_error 200 upstream_error -", released, "1000 500 gateway_estimated", "", "",
 		},
+		"truncated, billed above the cap": {
+			[]step{delta, broken(aigateway.Error{FaultDomain: provider, BilledUsage: billed(1000, 4097, false)})},
+			"Dhaka !upstream_error/upstream_error", "released upstream_error 200 upstream_error -", released, "1000 4097 provider_reported", "", "output_above_cap",
+		},
 		"provider limits the rate": {
 			[]step{delta, broken(aigateway.Error{FaultDomain: provider, Reason: aigateway.ReasonRateLimited, UpstreamStatus: 429})},
 			"Dhaka !rate_limit_error/rate_limit_exceeded", "released upstream_error 200 rate_limit_exceeded -", released, "", "", "",
@@ -310,8 +314,13 @@ func TestStreamBranches(t *testing.T) {
 			}
 			e.expect("0", `SELECT count(*)::text FROM usage_records WHERE estimated <> (usage_source = 'gateway_estimated')`)
 			e.invariants()
-			if name == "cap dropped" {
-				e.post(streamBody).expect(t, 503, "model_unavailable")
+			// Without a cap that holds, the next hold would be no upper bound. Nothing else stops a route.
+			next := e.post(streamBody)
+			if name == "cap dropped" || test.alert == "output_above_cap" {
+				next.expect(t, 503, "model_unavailable")
+				e.alerted("route_stopped")
+			} else if next.status != 200 && next.status != 402 && !strings.Contains(next.body, "upstream_error") {
+				t.Errorf("the next request: %d %s", next.status, next.body)
 			}
 		})
 	}

@@ -44,7 +44,7 @@ const create = useAction(async () => {
   }
   intention.done();
   email.value = '';
-  await list.reload();
+  void list.reload();
 });
 </script>
 

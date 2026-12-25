@@ -33,7 +33,8 @@ type fixture struct {
 	*testing.T
 	store *idempotency.Store // of the Management API
 	staff *idempotency.Store // of the Admin API
-	pool  *pgxpool.Pool
+	pool  *pgxpool.Pool      // of the Management API
+	jobs  *pgxpool.Pool      // of the background jobs
 	owner *pgx.Conn
 }
 
@@ -55,7 +56,7 @@ func setUp(t *testing.T) fixture {
 	}
 	hasher := crypto.NewHasher(config.NewSecret("dev-only-idempotency-key"), crypto.ForIdempotency)
 	pool := open(roles.App)
-	return fixture{t, idempotency.New(pool, hasher), idempotency.New(open(roles.Staff), hasher), pool, migrationstest.Connect(t, roles.Owner)}
+	return fixture{t, idempotency.New(pool, hasher), idempotency.New(open(roles.Staff), hasher), pool, open(roles.Worker), migrationstest.Connect(t, roles.Owner)}
 }
 
 func (f fixture) move(change string) {
@@ -360,7 +361,7 @@ func TestDeleteExpired(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []int64{1000, 4, 0} { // the batch of the function
-		if n, err := idempotency.DeleteExpired(t.Context(), f.pool, 1); n != want || err != nil {
+		if n, err := idempotency.DeleteExpired(t.Context(), f.jobs, 1); n != want || err != nil {
 			t.Errorf("deleted %d, %v, want %d", n, err, want)
 		}
 	}

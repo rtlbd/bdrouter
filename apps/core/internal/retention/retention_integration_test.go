@@ -12,7 +12,7 @@ import (
 
 func TestDeleteSecurityEvents(t *testing.T) {
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
+	pool, err := database.OpenPool(t.Context(), roles.Worker)
 	if err != nil {
 		t.Fatal(err)
 	}

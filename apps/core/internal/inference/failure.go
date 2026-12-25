@@ -36,6 +36,10 @@ var (
 	errTimeout         = httpserver.APIError{Status: http.StatusGatewayTimeout, Code: "upstream_timeout", Message: "The model did not answer in time."}
 )
 
+// errUnaskedCalls stands for an answer with tool calls to a request without tools. Core cannot use it, like
+// one that cannot be read, and the provider bills it all the same.
+var errUnaskedCalls = &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonOutcomeUnknown, UpstreamStatus: http.StatusOK}
+
 // failure is what Core does about a call without a complete answer: one row of the failure
 // table in docs/ARCHITECTURE.md section 8.5.
 type failure struct {

@@ -262,8 +262,8 @@ func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
 	owner, _, app := seeded(t)
 	const seededSettings = "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM system_settings"
 	if got := query[string](t, app, seededSettings)[0]; got != "approval_lifetime_hours=168 "+
-		"email_verification_required=true max_request_duration=300 platform_output_cap=32768 reservation_safety_bps=500 "+
-		"single_operator_daily_cap_micros=0" {
+		"email_verification_required=true fx_max_age=168 inference_drain=false max_request_duration=300 platform_output_cap=32768 "+
+		"price_guard_rail_bps=500 provider_spend_alarm_usd_micros=20000000 reservation_safety_bps=500 single_operator_daily_cap_micros=0" {
 		t.Errorf("settings: %s", got)
 	}
 	for key, values := range map[string]struct{ good, bad []string }{
@@ -273,6 +273,9 @@ func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
 
 		"single_operator_daily_cap_micros": {[]string{"0", "9007199254740991"}, []string{"-1", "9007199254740992"}},
 		"approval_lifetime_hours":          {[]string{"1", "720"}, []string{"0", "721"}},
+		"fx_max_age":                       {[]string{"1", "720"}, []string{"0", "721", "1.5"}},
+		"price_guard_rail_bps":             {[]string{"0", "5000"}, []string{"-1", "5001"}},
+		"provider_spend_alarm_usd_micros":  {[]string{"1", "9007199254740991"}, []string{"0", "9007199254740992"}},
 	} {
 		update := func(value string) string {
 			return fmt.Sprintf("UPDATE system_settings SET value = '%s' WHERE key = '%s'", value, key)
@@ -285,7 +288,9 @@ func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
 		}
 	}
 	for value, code := range map[string]string{"true": "", "false": "", "1": checkViolation, "null": checkViolation, `"true"`: checkViolation} {
-		expect(t, owner, code, "", fmt.Sprintf("UPDATE system_settings SET value = '%s' WHERE key = 'email_verification_required'", value))
+		for _, key := range []string{"email_verification_required", "inference_drain"} {
+			expect(t, owner, code, "", fmt.Sprintf("UPDATE system_settings SET value = '%s' WHERE key = '%s'", value, key))
+		}
 	}
 	expect(t, owner, checkViolation, "system_settings_value_check", "INSERT INTO system_settings (key, value) VALUES ('unknown', '1')")
 }
@@ -349,9 +354,10 @@ func TestHoldsOfPhase1SurviveTheMigrations(t *testing.T) {
 
 // The queries that run all the time must be able to use an index: their tables only grow.
 func TestTheWorkerQueriesHaveIndexes(t *testing.T) {
-	_, _, app := seeded(t)
+	roles, _ := seededRoles(t)
+	worker := migrationstest.Connect(t, roles.Worker)
 	// With almost empty tables the planner prefers a scan, so take that choice away.
-	expect(t, app, "", "", "SET enable_seqscan = off", "SET enable_sort = off", "SET enable_bitmapscan = off")
+	expect(t, worker, "", "", "SET enable_seqscan = off", "SET enable_sort = off", "SET enable_bitmapscan = off")
 	const id = "'01a2ce8b-d400-7000-8000-000000000105'"
 	for index, statement := range map[string]string{
 		"wallet_reservations_lease_until_idx": "SELECT FROM wallet_reservations WHERE status = 'held' AND lease_until < now() ORDER BY lease_until",
@@ -363,7 +369,7 @@ func TestTheWorkerQueriesHaveIndexes(t *testing.T) {
 		"_ledger_transaction_id_idx":          "SELECT FROM usage_records WHERE ledger_transaction_id = " + id,
 		"outbox_events_available_at_id_idx":   "SELECT FROM outbox_events WHERE processed_at IS NULL AND available_at <= now() ORDER BY available_at, id",
 	} {
-		plan := strings.Join(query[string](t, app, "EXPLAIN "+statement), "\n")
+		plan := strings.Join(query[string](t, worker, "EXPLAIN "+statement), "\n")
 		if !strings.Contains(plan, strings.TrimSpace(index)) {
 			t.Errorf("%s does not use %s:\n%s", statement, index, plan)
 		}

@@ -45,6 +45,7 @@ const (
 type env struct {
 	*Service
 	t          *testing.T
+	jobs       *pgxpool.Pool // role bdrouter_worker
 	owner      *pgxpool.Pool // may do everything, also move the time of a row
 	statements atomic.Int64  // of the service
 	inbox      chan notify.Message
@@ -95,7 +96,7 @@ func newEnv(t *testing.T) *env {
 	t.Parallel() // each has a database of its own, and addresses and users of its own in Valkey
 	roles := migrationstest.New(t)
 	e := &env{t: t, inbox: make(chan notify.Message, 100)}
-	e.owner = pool(t, roles.Owner, nil)
+	e.owner, e.jobs = pool(t, roles.Owner, nil), pool(t, roles.Worker, nil)
 	log := slog.New(slog.NewTextHandler(&e.logged, nil))
 	registry := prometheus.NewRegistry()
 	client := valkeytest.Open(t)

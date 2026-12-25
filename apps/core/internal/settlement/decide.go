@@ -6,6 +6,7 @@ import (
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
 )
@@ -104,7 +105,24 @@ func (r *round) reported(ctx context.Context, c billing.Claim, e aigateway.Evide
 		return err
 	}
 	r.alert("usage_above_cap", "request_id", c.RequestID.String(), "output_tokens", p.Usage.OutputTokens, "output_cap", c.Quote.OutputCap)
+	r.withdrawCap(ctx, c)
 	return nil
+}
+
+// withdrawCap stops every route of a provider model that does not keep its output cap: the hold of the
+// next request would be no upper bound. The request itself is decided already, so nobody looks at its
+// evidence again: this also happens when the worker is about to stop.
+func (r *round) withdrawCap(ctx context.Context, c billing.Claim) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	defer cancel()
+	stopped, err := r.catalog.WithdrawCap(ctx, c.ProviderModelID, catalog.OutputAboveCap)
+	switch {
+	case err != nil:
+		r.alert("route_not_disabled", "request_id", c.RequestID.String(), "error", err.Error())
+	case stopped:
+		r.alert("route_stopped", "request_id", c.RequestID.String(), "provider_model_id", c.ProviderModelID.String(),
+			"finding", string(catalog.OutputAboveCap))
+	}
 }
 
 // aboveCap says that the count cannot be true for a provider that kept to the cap.

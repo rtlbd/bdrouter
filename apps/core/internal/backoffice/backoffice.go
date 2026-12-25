@@ -1,7 +1,8 @@
-// Package backoffice is what staff see and change of the data of customers. It is the only package
-// of the APIs whose queries cross organizations, so nothing but the Admin API may import it.
+// Package backoffice is what staff see and change of the data of customers and of the catalog. It is
+// the only package of the APIs whose queries cross organizations, so nothing but the Admin API may
+// import it.
 //
-// Reading one user, organization, wallet, ledger or request, searching users or organizations, and
+// The catalog holds nothing of customers, so reading it is not audited; see catalog.go. Reading one user, organization, wallet, ledger or request, searching users or organizations, and
 // listing the wallets or requests of one customer is audited: these methods write their audit row
 // before they return anything.
 package backoffice
@@ -23,7 +24,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/staff"
 )
 
-// Service reads and changes customer data for staff.
+// Service reads and changes customer data and the catalog for staff.
 type Service struct {
 	pool      *pgxpool.Pool
 	approvals *approvals.Service

@@ -21,6 +21,7 @@ import (
 type Roles struct {
 	Owner    config.Database // bdrouter_owner
 	App      config.Database // bdrouter_app
+	Worker   config.Database // bdrouter_worker
 	Staff    config.Database // bdrouter_staff
 	ReadOnly config.Database // bdrouter_ro
 }
@@ -33,11 +34,14 @@ SELECT pg_advisory_xact_lock(hashtext('bdrouter test roles'));
 DO $$
 DECLARE name text;
 BEGIN
-	FOREACH name IN ARRAY ARRAY['bdrouter_owner', 'bdrouter_app', 'bdrouter_staff', 'bdrouter_ro'] LOOP
+	FOREACH name IN ARRAY ARRAY['bdrouter_owner', 'bdrouter_app', 'bdrouter_worker', 'bdrouter_staff', 'bdrouter_ro'] LOOP
 		IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name) THEN
 			EXECUTE format('CREATE ROLE %I', name);
 		END IF;
 	END LOOP;
+	IF NOT pg_has_role('bdrouter_worker', 'bdrouter_app', 'USAGE') THEN
+		GRANT bdrouter_app TO bdrouter_worker WITH INHERIT TRUE, SET FALSE;
+	END IF;
 END $$;`
 
 // New creates a database on the server named by TEST_DATABASE_URL, whose role must
@@ -60,7 +64,7 @@ func NewWithRoles(t *testing.T) Roles {
 		u.RawQuery = q.Encode()
 		return config.Database{Secret: config.NewSecret(u.String()), Role: role}
 	}
-	return Roles{Owner: as(config.RoleOwner), App: as(config.RoleApp), Staff: as(config.RoleStaff), ReadOnly: as("bdrouter_ro")}
+	return Roles{Owner: as(config.RoleOwner), App: as(config.RoleApp), Worker: as(config.RoleWorker), Staff: as(config.RoleStaff), ReadOnly: as("bdrouter_ro")}
 }
 
 func create(t *testing.T, options string) *url.URL {

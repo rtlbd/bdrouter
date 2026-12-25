@@ -6,6 +6,7 @@
 | Phase | 1 (foundation, verification and a walking skeleton) |
 | Date | 2026-12-24 |
 | Later change | 2026-12-24: CT-13 passes since Phase 2, so 15 tests pass and 10 fail, and several proposals below are built as working defaults. This report is kept as it was; the current state is in the [Phase 2 report](./PHASE2_REPORT.md) |
+| Later change | 2026-12-25: `ci.yml` has passed on `main`. Phase 4 is built: the drift check and the refusal of sampling settings, named as open below, exist, and the suite has 27 contract tests, of which 16 pass and 11 fail. See the [Phase 4 report](./PHASE4_REPORT.md) |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Summary

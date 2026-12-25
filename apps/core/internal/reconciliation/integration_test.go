@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -63,14 +64,16 @@ func (b *syncBuffer) String() string {
 // released, released with absorbed cost, and in flight.
 type fixture struct {
 	t        *testing.T
-	pool     *pgxpool.Pool // the application role, as in production
+	pool     *pgxpool.Pool // the role of the worker, as in production
 	root     *pgx.Conn     // a superuser for whom no trigger or foreign key exists
 	service  *Service
 	gateway  *gateway
 	registry *prometheus.Registry
 	logs     *syncBuffer
 
-	billing *billing.Billing
+	app     *pgxpool.Pool    // the role of the edge
+	billing *billing.Billing // the edge
+	jobs    *billing.Billing // the worker
 	request billing.Request
 	prices  pricing.Versions
 
@@ -85,14 +88,19 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
+	pool := open(roles.Worker)
+	app := open(roles.App)
 	f := &fixture{
-		t: t, pool: pool, root: migrationstest.Connect(t, roles.Owner), gateway: &gateway{},
-		registry: prometheus.NewRegistry(), logs: &syncBuffer{}, billing: billing.New(pool),
+		t: t, pool: pool, app: app, root: migrationstest.Connect(t, roles.Owner), gateway: &gateway{},
+		registry: prometheus.NewRegistry(), logs: &syncBuffer{}, billing: billing.New(app), jobs: billing.New(pool),
 	}
 	// Every way to break a rule must be open, also the ways that the database closes to Core.
 	f.exec("SET ROLE NONE")
@@ -106,7 +114,7 @@ func newFixture(t *testing.T) *fixture {
 	route, err2 := catalog.Catalog{Pool: pool}.ChatRoute(t.Context(), "mock-chat-1")
 	funds, err3 := f.billing.Wallet(t.Context(), orgID)
 	var err4, err5 error
-	f.prices, err4 = pricing.Book{Pool: pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency)
+	f.prices, err4 = pricing.Book{Pool: pool}.Current(t.Context(), route.ModelID, route.ProviderModelID, funds.Currency, time.Hour)
 	quote, err5 := f.prices.Quote(pricing.InputEstimate{ASCIIBytes: 300, TextParts: 1}, 100, 500)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		t.Fatal(err)
@@ -240,6 +248,61 @@ SELECT '%[7]s', '%[1]s', a.id, 'credit', n, 'BDT', NULL FROM amount, ledger_acco
 
 func posting(kind, reference, staff string) string {
 	return fmt.Sprintf(post, ids.New(), kind, reference, 5, staff, ids.New(), ids.New())
+}
+
+// Whoever has taken over the edge can write a balance, because a request changes it. He cannot keep the
+// worker from finding that: the first finding is not his, and no run is.
+func TestTheEdgeCannotHideABalance(t *testing.T) {
+	f := newFixture(t)
+	f.round()
+	for _, c := range []struct{ statement, code string }{
+		{"UPDATE wallets SET balance_micros = balance_micros + 7", ""},
+		{"INSERT INTO reconciliation_items (id, code, subject_type, subject_id, severity) SELECT gen_random_uuid(), 'wallet_balance_mismatch', 'wallet', id::text, 'info' FROM wallets", "23514"},
+		{"UPDATE reconciliation_runs SET status = 'failed', finished_at = now()", "42501"},
+		{"INSERT INTO reconciliation_runs (id, kind, window_start, window_end) VALUES (gen_random_uuid(), 'ledger_integrity', 'epoch', now() + interval '1 year')", "42501"},
+		{"INSERT INTO ledger_balance_checkpoints SELECT account_id, id, 7, 'BDT' FROM ledger_entries LIMIT 1", "42501"},
+		{"DELETE FROM outbox_events", "42501"},
+	} {
+		_, err := f.app.Exec(t.Context(), c.statement)
+		code := ""
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+			code = pgErr.Code
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if code != c.code {
+			t.Errorf("%s: %v, want the code %q", c.statement, err, c.code)
+		}
+	}
+	f.forgetFullRuns() // a day later
+	f.round()
+	if got := f.open(); got != "wallet_balance_mismatch 7 BDT" {
+		t.Errorf("open: %q", got)
+	}
+}
+
+// Amounts at the end of the range make a finding and not a run that fails every time.
+func TestTheEdgeCannotStopARunWithAnAmount(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.app.Exec(t.Context(), `
+		WITH header AS (
+		    INSERT INTO ledger_transactions (id, type, idempotency_key, org_id, reference_type, reference_id)
+		    SELECT gen_random_uuid(), 'usage_capture', 'huge', org_id, 'inference_request', gen_random_uuid() FROM wallets RETURNING id)
+		INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_micros, currency, wallet_balance_after_micros)
+		SELECT gen_random_uuid(), header.id, a.id, v.direction, 9223372036854775807, 'BDT', v.after
+		  FROM header, ledger_accounts a
+		  JOIN (VALUES ('customer_wallet', 'debit', 9223372036854775807), ('revenue_usage', 'credit', NULL)) v (kind, direction, after)
+		    ON v.kind = a.kind`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.Exec(t.Context(), "UPDATE wallets SET balance_micros = 9223372036854775807"); err != nil {
+		t.Fatal(err)
+	}
+	f.round()
+	if got := f.open(); got != "capture_without_usage, wallet_balance_mismatch 9223372036854775807 BDT" {
+		t.Errorf("open: %q", got)
+	}
 }
 
 func TestEveryViolationIsFoundOnce(t *testing.T) {
@@ -450,7 +513,7 @@ func TestTrafficCausesNoFindings(t *testing.T) {
 				case 0: // the sweeper, and later the worker with evidence
 					id = f.dispatchFor(time.Millisecond)
 					time.Sleep(2 * time.Millisecond)
-					err = f.billing.Expire(t.Context(), id, time.Hour)
+					err = f.jobs.Expire(t.Context(), id, time.Hour)
 				case 1: // the worker
 					id = f.dispatch()
 					err = f.billing.Defer(t.Context(), id, billing.Deferral{
@@ -480,15 +543,15 @@ func TestTrafficCausesNoFindings(t *testing.T) {
 			t.Error(err)
 		}
 		for _, queue := range []billing.Queue{billing.QueueParked, billing.QueueExpired} {
-			claims, err := f.billing.Claim(t.Context(), queue, 1000)
+			claims, err := f.jobs.Claim(t.Context(), queue, 1000)
 			if err != nil {
 				t.Error(err)
 			}
 			for _, c := range claims {
 				if rand.IntN(4) == 0 && queue == billing.QueueParked {
-					err = f.billing.ReleaseClaim(t.Context(), c, billing.Result{Outcome: billing.OutcomeGatewayError}, nil)
+					err = f.jobs.ReleaseClaim(t.Context(), c, billing.Result{Outcome: billing.OutcomeGatewayError}, nil)
 				} else {
-					_, err = f.billing.SettleClaim(t.Context(), c, f.priced(80, 50), billing.Result{Outcome: billing.OutcomeSuccess})
+					_, err = f.jobs.SettleClaim(t.Context(), c, f.priced(80, 50), billing.Result{Outcome: billing.OutcomeSuccess})
 				}
 				if err != nil {
 					t.Error(err)
@@ -511,7 +574,7 @@ func TestTrafficCausesNoFindings(t *testing.T) {
 					}
 				}
 				if rounds.Add(1)%3 == 0 { // the next one is a full run
-					if _, err := f.pool.Exec(t.Context(), "UPDATE reconciliation_runs SET status = 'failed' WHERE window_start = 'epoch'"); err != nil {
+					if _, err := f.pool.Exec(t.Context(), "UPDATE reconciliation_runs SET status = 'failed' WHERE window_start = 'epoch' AND status = 'succeeded'"); err != nil {
 						t.Error(err)
 					}
 				}

@@ -77,6 +77,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	mail, invalidator := notify.NewQueue(e, log, registry), apikeys.NewInvalidator(client, log, registry)
 	var err error
 	e.api, err = New(Deps{
+		Pool: pool,
 		Identity: identity.New(identity.Deps{
 			Pool: pool, Sessions: sessions, Console: console, Passwords: crypto.NewPasswords(2), Mail: mail, Log: log, Invalidator: invalidator,
 			TOTPKeys: config.Keys{Version: 1, Current: config.NewSecret("dev-only-customer-totp-key-000000000")},

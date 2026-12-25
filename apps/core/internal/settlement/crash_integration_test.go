@@ -20,10 +20,10 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 )
 
-// tracedPool is a pool of its own whose statements the tracer sees. The caller closes it.
-func (f *fixture) tracedPool(tracer pgx.QueryTracer) *pgxpool.Pool {
+// tracedPool is a pool like another one whose statements the tracer sees. The caller closes it.
+func (f *fixture) tracedPool(like *pgxpool.Pool, tracer pgx.QueryTracer) *pgxpool.Pool {
 	f.t.Helper()
-	c := f.pool.Config()
+	c := like.Config()
 	c.ConnConfig.Tracer = tracer
 	pool, err := pgxpool.NewWithConfig(f.t.Context(), c)
 	if err != nil {
@@ -126,7 +126,7 @@ func TestCrashAtEveryStatement(t *testing.T) {
 		"late capture": {func(f *fixture) call {
 			r := f.dispatched()
 			f.holdOver(r.id)
-			if err := f.billing.Expire(ctx, r.id, time.Hour); err != nil {
+			if err := billing.New(f.worker).Expire(ctx, r.id, time.Hour); err != nil {
 				f.t.Fatal(err)
 			}
 			return r
@@ -147,17 +147,18 @@ func TestCrashAtEveryStatement(t *testing.T) {
 				attempt := func(k *killer, want string) int {
 					r := c.prepare(f)
 					f.gateway.record(r.attempt, evidence)
-					pool := f.tracedPool(k)
-					service, _ := f.newService(pool)
+					edge, worker := f.tracedPool(f.pool, k), f.tracedPool(f.worker, k) // of the step only one works
+					service, _ := f.newService(worker)
 					done := make(chan struct{})
 					go func() {
 						defer close(done)
-						if err := c.act(f, billing.New(pool), service, r); err != nil {
+						if err := c.act(f, billing.New(edge), service, r); err != nil {
 							t.Errorf("%v", err)
 						}
 					}()
 					<-done
-					go pool.Close() // waits for ever for a connection that died with its process
+					go edge.Close()
+					go worker.Close() // waits for ever for a connection that died with its process
 					f.invariants(r.id)
 					for range 2 { // the next process, after the lease and after the expiry
 						f.leaseOver(r.id)
@@ -198,7 +199,7 @@ func TestCrashDuringReservation(t *testing.T) {
 		k := &killer{at: at}
 		r := f.request
 		r.ID, r.AttemptID = ids.New(), ids.New()
-		pool := f.tracedPool(k)
+		pool := f.tracedPool(f.pool, k)
 		done := make(chan struct{})
 		go func() { defer close(done); _ = billing.New(pool).Reserve(t.Context(), r) }()
 		<-done

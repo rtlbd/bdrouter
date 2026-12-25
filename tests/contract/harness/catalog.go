@@ -5,14 +5,15 @@ import (
 	"slices"
 )
 
-// GateTest is one contract test of the Phase 1 gate.
+// GateTest is one contract test of the gate.
 type GateTest struct {
 	ID    string
 	Group string
 	Title string
 }
 
-// Gate lists the 25 tests of the Phase 1 gate (roadmap section 4.5).
+// Gate lists the 25 tests of the Phase 1 gate (roadmap section 4.5), and the two that Phase 4 added for
+// the parameters of a chat.
 var Gate = []GateTest{
 	{"CT-01", "A", "Boot from config.json with PostgreSQL stores and pinned datasheets"},
 	{"CT-02", "A", "Inference and the management API refuse a caller without a credential"},
@@ -39,12 +40,14 @@ var Gate = []GateTest{
 	{"CT-28", "E", "Encryption at rest"},
 	{"CT-13", "F", "Restart and crash"},
 	{"CT-27", "F", "Overload, and /health without PostgreSQL"},
+	{"CT-29", "G", "Every shape of a chat request reaches the provider unchanged"},
+	{"CT-30", "G", "Tool calls in answers and in streams"},
 }
 
 func gateTest(id string) (GateTest, error) {
 	i := slices.IndexFunc(Gate, func(g GateTest) bool { return g.ID == id })
 	if i < 0 {
-		return GateTest{}, fmt.Errorf("%q is not a contract test of the Phase 1 gate", id)
+		return GateTest{}, fmt.Errorf("%q is not a contract test of the gate", id)
 	}
 	return Gate[i], nil
 }

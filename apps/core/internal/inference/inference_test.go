@@ -195,6 +195,7 @@ func TestClassify(t *testing.T) {
 		{provider, aigateway.ReasonTimeout, 504, "upstream_timeout", billing.OutcomeTimeout, false},
 		{policy, "", 503, "service_unavailable", billing.OutcomeGatewayError, true},
 		{policy, aigateway.ReasonPolicyLimit, 503, "service_unavailable", billing.OutcomeGatewayError, true},
+		{policy, aigateway.ReasonRouteRefused, 503, "service_unavailable", billing.OutcomeGatewayError, true},
 		{gateway, "", 502, "upstream_error", billing.OutcomeGatewayError, true},
 		{gateway, aigateway.ReasonUnreachable, 503, "service_unavailable", billing.OutcomeGatewayError, true},
 		{gateway, aigateway.ReasonCapNotEnforced, 502, "upstream_error", billing.OutcomeGatewayError, true},

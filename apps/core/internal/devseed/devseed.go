@@ -10,9 +10,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -105,6 +107,9 @@ func (s *seeder) organization() uuid.UUID {
 	}
 	var id uuid.UUID
 	s.err = s.tx.QueryRow(s.ctx, "SELECT id FROM organizations WHERE slug = $1", orgSlug).Scan(&id)
+	if s.err == nil {
+		s.repair()
+	}
 	if !errors.Is(s.err, pgx.ErrNoRows) {
 		return id
 	}
@@ -167,40 +172,119 @@ func (s *seeder) approve(staffID uuid.UUID, kind, subjectType string, subjectID 
 	return id
 }
 
+// What the mock upstream can do. A test of the contract covers it.
+const capabilities = `{"streaming": true, "sampling": true}`
+
 // catalog creates one model, the provider model that serves it, their route and prices.
-// The verification flags and the probe time are fixtures: they describe the mock upstream,
+// The verification flags and the probe are fixtures: they describe the mock upstream,
 // whose behaviour the tests control, and say nothing about any real provider.
 func (s *seeder) catalog(staffID uuid.UUID) {
 	providerID, providerModelID, modelID := ids.New(), ids.New(), ids.New()
 	s.exec(`INSERT INTO providers (id, slug, display_name, gateway_provider_name, kind, status)
 	        VALUES ($1, 'mock-upstream', 'Mock upstream', 'mock-upstream', 'custom', 'active')`, providerID)
 	s.exec(`INSERT INTO provider_models (id, provider_id, upstream_model_id, modality, context_window,
-	                                     max_output_tokens, default_output_cap, usage_reliability, cap_verified, status)
-	        VALUES ($1, $2, 'mock-chat-1', 'chat', 128000, 16384, 4096, 'verified', true, 'active')`,
-		providerModelID, providerID)
+	                                     max_output_tokens, default_output_cap, capabilities, status)
+	        VALUES ($1, $2, 'mock-chat-1', 'chat', 128000, 16384, 4096, $3, 'active')`, providerModelID, providerID, capabilities)
 	s.exec(`INSERT INTO models (id, slug, display_name, modality, status, visibility)
-	        VALUES ($1, 'mock-chat-1', 'Mock chat 1', 'chat', 'active', 'public')`, modelID)
-	s.exec(`INSERT INTO model_routes (id, model_id, provider_model_id, gateway_profile_id, status,
-	                                  last_probe_at, last_probe_status)
-	        SELECT $1, $2, $3, id, 'active', now(), 'development_seed'
-	          FROM gateway_profiles WHERE name = 'managed-default'`,
+	        VALUES ($1, 'mock-chat-1', 'Mock chat 1', 'chat', 'draft', 'public')`, modelID)
+	s.exec(`INSERT INTO model_routes (id, model_id, provider_model_id, gateway_profile_id, status)
+	        SELECT $1, $2, $3, id, 'disabled' FROM gateway_profiles WHERE name = 'managed-default'`,
 		ids.New(), modelID, providerModelID)
+	s.activate()
 
-	approvalID := s.approve(staffID, "price_change", "model", modelID, map[string]string{
-		"provider_model_id":            providerModelID.String(),
-		"provider_input_usd_per_mtok":  providerInputUSD,
-		"provider_output_usd_per_mtok": providerOutputUSD,
-		"list_input_usd_per_mtok":      listInputUSD,
-		"list_output_usd_per_mtok":     listOutputUSD,
-	})
+	// After the route: a price counts for the routes that exist when it is requested.
 	s.exec(`INSERT INTO provider_price_versions (id, provider_model_id, input_usd_per_mtok, output_usd_per_mtok,
 	                                             effective_from, source, approval_request_id, created_by)
 	        VALUES ($1, $2, $3, $4, now(), $5, $6, $7)`,
-		ids.New(), providerModelID, providerInputUSD, providerOutputUSD, source, approvalID, staffID)
+		ids.New(), providerModelID, providerInputUSD, providerOutputUSD, source,
+		s.approve(staffID, "price_change", "provider_model", providerModelID, map[string]string{
+			"input_usd_per_mtok": providerInputUSD, "output_usd_per_mtok": providerOutputUSD,
+		}), staffID)
 	s.exec(`INSERT INTO model_price_versions (id, model_id, pricing_mode, input_usd_per_mtok, output_usd_per_mtok,
 	                                          effective_from, approval_request_id, created_by)
 	        VALUES ($1, $2, 'fixed', $3, $4, now(), $5, $6)`,
-		ids.New(), modelID, listInputUSD, listOutputUSD, approvalID, staffID)
+		ids.New(), modelID, listInputUSD, listOutputUSD,
+		s.approve(staffID, "price_change", "model", modelID, map[string]string{
+			"pricing_mode": "fixed", "input_usd_per_mtok": listInputUSD, "output_usd_per_mtok": listOutputUSD,
+		}), staffID)
+}
+
+// The rows that the seed made, by the names that it gave them.
+const (
+	seededProviderModel = `(SELECT pm.id FROM provider_models pm JOIN providers p ON p.id = pm.provider_id
+	                         WHERE p.slug = 'mock-upstream' AND pm.upstream_model_id = 'mock-chat-1')`
+	seededModel = "(SELECT id FROM models WHERE slug = 'mock-chat-1')"
+)
+
+// activate takes the way that staff take: verify the provider model, probe the route, start the route,
+// start the model. Every step is a statement of its own, because the database looks at the stored row.
+// It changes nothing where all of that is so already.
+func (s *seeder) activate() {
+	// What somebody stopped in the staff console.
+	s.exec("UPDATE providers SET status = 'active', updated_at = now() WHERE slug = 'mock-upstream' AND status <> 'active'")
+	s.exec("UPDATE gateway_profiles SET status = 'active' WHERE name = 'managed-default' AND status <> 'active'")
+	// A new capability takes both flags back, so they come after it.
+	s.exec("UPDATE provider_models SET capabilities = $1, updated_at = now() WHERE id = "+seededProviderModel+
+		" AND NOT capabilities @> $1", capabilities)
+	s.exec(`UPDATE provider_models SET usage_reliability = 'verified', cap_verified = true, status = 'active', updated_at = now()
+	         WHERE id = ` + seededProviderModel + ` AND (usage_reliability, cap_verified, status) IS DISTINCT FROM ('verified', true, 'active')`)
+	s.start()
+}
+
+// start probes and starts the route, and then the model. The database refuses that when somebody has changed
+// what it rests on, for example the prices. The rest of the seed is done all the same, because the caller
+// needs the new API key, and the log says why the model does not serve.
+func (s *seeder) start() {
+	if s.err != nil {
+		return
+	}
+	savepoint, err := s.tx.Begin(s.ctx)
+	if err != nil {
+		s.err = err
+		return
+	}
+	in := seeder{ctx: s.ctx, tx: savepoint}
+	// The oldest is the one of the seed: the price does not count for a later one.
+	theRoute := " WHERE id = (SELECT id FROM model_routes WHERE model_id = " + seededModel + " AND provider_model_id = " + seededProviderModel +
+		" ORDER BY created_at, id LIMIT 1) AND NOT EXISTS (SELECT FROM model_routes o WHERE o.model_id = model_routes.model_id AND o.status = 'active')"
+	in.exec("UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed', last_probe_error = NULL, updated_at = now()" + theRoute)
+	in.exec("UPDATE model_routes SET status = 'active', updated_at = now()" + theRoute)
+	in.exec("UPDATE models SET status = 'active', updated_at = now() WHERE id = " + seededModel + " AND status IN ('draft', 'disabled')")
+	if in.err == nil {
+		s.err = savepoint.Commit(s.ctx)
+		return
+	}
+	s.err = savepoint.Rollback(s.ctx)
+	var refusal *pgconn.PgError
+	if !errors.As(in.err, &refusal) || refusal.Code != checkViolation ||
+		refusal.ConstraintName != "model_routes_activation" && refusal.ConstraintName != "models_activation" {
+		s.err = in.err
+	} else if s.err == nil {
+		slog.WarnContext(s.ctx, "the seeded model does not serve", "reason", refusal.Message)
+	}
+}
+
+const checkViolation = "23514"
+
+// repair makes a database usable again that the seed filled earlier: migration 0018 stops a route that no
+// probe has passed, a test may have withdrawn the output cap, and a rate grows too old.
+func (s *seeder) repair() {
+	s.activate()
+	if s.err != nil {
+		return
+	}
+	// Half of the largest age, so that the new rate lasts for a while. A database before migration 0019
+	// has no such setting, and a planned rate is somebody's work.
+	var old bool
+	s.err = s.tx.QueryRow(s.ctx, `
+		SELECT coalesce((SELECT NOT EXISTS (SELECT FROM fx_rates WHERE base_currency = 'USD' AND quote_currency = $1
+		                                     AND effective_from > now() - value::text::integer * interval '30 minutes')
+		                   FROM system_settings WHERE key = 'fx_max_age'), false)`, currency).Scan(&old)
+	if s.err == nil && old {
+		s.exec(`UPDATE fx_rates SET effective_to = now()
+		         WHERE base_currency = 'USD' AND quote_currency = $1 AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now())`, currency)
+		s.fxRate(s.staff())
+	}
 }
 
 func (s *seeder) fxRate(staffID uuid.UUID) {

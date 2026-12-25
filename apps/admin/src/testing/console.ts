@@ -53,12 +53,14 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
 vi.stubGlobal('fetch', answer);
 const { default: App } = await import('../App.vue');
 const { session } = await import('../lib/session');
+const { noteServerTime } = await import('../lib/clock');
 
 beforeEach(() => {
   handlers = {};
   calls = [];
   unexpected = [];
   window.location.hash = '';
+  noteServerTime(new Date().toISOString()); // the clock of the server, unless a test sends another one
 });
 
 afterEach(() => {
@@ -71,6 +73,21 @@ afterEach(() => {
   expect(document.cookie).toBe('');
   expect(unexpected).toEqual([]);
 });
+
+/** An answer that arrives when the test says so. */
+export function later() {
+  let arrive: (reply: Reply) => void = () => undefined;
+  const reply = new Promise<Reply>((resolve) => {
+    arrive = resolve;
+  });
+  return {
+    reply,
+    async arrive(value: Reply) {
+      arrive(value);
+      await settle();
+    },
+  };
+}
 
 /** Adds or replaces answers. The keys are such as 'GET /admin/v1/me'. */
 export function serve(added: Record<string, Handler>): void {
@@ -129,6 +146,13 @@ const named = (selector: string, name: string) =>
 export const buttons = (): string[] =>
   [...document.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim());
 
+export function button(name: string): HTMLButtonElement {
+  return only(named('button', name) as HTMLButtonElement[], `the button ${name}`);
+}
+
+/** The text of the element that has the focus. */
+export const focused = (): string => (document.activeElement?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
 export const links = (): string[] =>
   [...document.querySelectorAll('a')].map((a) => (a.textContent ?? '').trim());
 
@@ -151,6 +175,12 @@ export async function enter(values: Record<string, string>): Promise<void> {
     input.dispatchEvent(new Event('input'));
     input.dispatchEvent(new Event('change'));
   }
+  await settle();
+}
+
+/** Ticks a box, or takes the tick away. */
+export async function tick(label: string): Promise<void> {
+  field(label).click();
   await settle();
 }
 
@@ -199,6 +229,18 @@ const allPermissions: Schemas['Permission'][] = [
   'approvals.view',
   'requests.view',
   'audit.view',
+  'catalog.view',
+  'catalog.edit',
+  'routes.probe',
+  'prices.view',
+  'prices.request',
+  'prices.approve',
+  'settings.view',
+  'settings.edit',
+  'settings.approve',
+  'gateway.view',
+  'approvals.decide',
+  'approvals.withdraw',
 ];
 
 export const me = (changed: Partial<Schemas['Me']> = {}): Schemas['Me'] => ({
@@ -211,11 +253,27 @@ export const me = (changed: Partial<Schemas['Me']> = {}): Schemas['Me'] => ({
   ...changed,
 });
 
+/** Nothing is wrong, and drain mode is off. */
+export const gatewayHealth = (changed: Partial<Schemas['GatewayHealth']> = {}): Schemas['GatewayHealth'] => ({
+  gateway: { instance: 'gateway-1', pinned_version: 'v1.2.3', live: true, reason: null, checked_at: time },
+  profiles: [{ name: 'managed-default', canary_status: 'ok', canary_error: null, canary_checked_at: time }],
+  drift: {
+    checked_at: time,
+    active_routes: 1,
+    failed: [],
+    configuration: { status: 'ok', differences: [], checked_at: time },
+  },
+  evidence: { dropped_logs: 0, checked_at: time },
+  drain: { on: false, since: null, open_requests: 3, quiet: false },
+  ...changed,
+});
+
 /** Lets GET /me answer that somebody is signed in. */
 export function signedIn(changed: Partial<Schemas['Me']> = {}, csrf = 'csrf-of-me'): void {
   serve({
     'GET /admin/v1/me': () => ok(me(changed), csrf),
     'GET /admin/v1/auth/sessions': () => list([]),
+    'GET /admin/v1/gateway/health': () => ok(gatewayHealth()),
   });
 }
 
@@ -287,7 +345,7 @@ export const user = (changed: Partial<Schemas['UserDetail']> = {}): Schemas['Use
   ...changed,
 });
 
-export const approval = (changed: Partial<Schemas['Approval']> = {}): Schemas['Approval'] => ({
+export const approval = (changed: Partial<Schemas['ApprovalDetail']> = {}): Schemas['ApprovalDetail'] => ({
   id: id('e'),
   kind: 'org_limit_change',
   subject_type: 'organization',
@@ -381,3 +439,176 @@ export const inferenceRequest = (
   ledger_transaction_id: id('0'),
   ...changed,
 });
+
+export const provider = (changed: Partial<Schemas['Provider']> = {}): Schemas['Provider'] => ({
+  id: id('10'),
+  slug: 'example-provider',
+  display_name: 'Example provider',
+  gateway_provider_name: 'example-gateway-name',
+  kind: 'custom',
+  status: 'active',
+  created_at: time,
+  updated_at: time,
+  ...changed,
+});
+
+export const providerModel = (changed: Partial<Schemas['ProviderModel']> = {}): Schemas['ProviderModel'] => ({
+  id: id('11'),
+  provider_id: id('10'),
+  provider_slug: 'example-provider',
+  upstream_model_id: 'example-upstream',
+  modality: 'chat',
+  context_window: 128_000,
+  max_output_tokens: 4096,
+  default_output_cap: 1024,
+  capabilities: { streaming: true, sampling: true },
+  usage_reliability: 'verified',
+  cap_verified: true,
+  status: 'active',
+  created_at: time,
+  updated_at: time,
+  ...changed,
+});
+
+export const modelRoute = (changed: Partial<Schemas['Route']> = {}): Schemas['Route'] => ({
+  id: id('12'),
+  model_id: id('13'),
+  model_slug: 'example/chat',
+  provider_model_id: id('11'),
+  provider_slug: 'example-provider',
+  upstream_model_id: 'example-upstream',
+  gateway_profile_id: id('4'),
+  gateway_profile: 'managed-default',
+  status: 'active',
+  last_probe_at: time,
+  last_probe_status: 'passed',
+  last_probe_error: null,
+  unmet: [],
+  probe: null,
+  created_at: time,
+  updated_at: time,
+  ...changed,
+});
+
+export const modelPrice = (changed: Partial<Schemas['ModelPrice']> = {}): Schemas['ModelPrice'] => ({
+  id: id('14'),
+  model_id: id('13'),
+  pricing_mode: 'fixed',
+  markup_bps: null,
+  input_usd_per_mtok: '2.5',
+  output_usd_per_mtok: '10',
+  cached_read_usd_per_mtok: '0.0000000001',
+  cached_write_usd_per_mtok: null,
+  per_request_usd: null,
+  effective_from: time,
+  effective_to: null,
+  status: 'in_force',
+  approval_request_id: id('e'),
+  created_by: id('a', 2),
+  ...changed,
+});
+
+export const providerPrice = (changed: Partial<Schemas['ProviderPrice']> = {}): Schemas['ProviderPrice'] => ({
+  id: id('15'),
+  provider_model_id: id('11'),
+  input_usd_per_mtok: '1.25',
+  output_usd_per_mtok: '5',
+  cached_read_usd_per_mtok: null,
+  cached_write_usd_per_mtok: null,
+  per_request_usd: null,
+  source: 'Example price page',
+  effective_from: time,
+  effective_to: null,
+  status: 'in_force',
+  approval_request_id: id('e'),
+  created_by: id('a', 2),
+  ...changed,
+});
+
+export const fxRate = (changed: Partial<Schemas['FxRate']> = {}): Schemas['FxRate'] => ({
+  id: id('16'),
+  base_currency: 'USD',
+  quote_currency: 'BDT',
+  mid_rate: '120',
+  spread_bps: 250,
+  rate: '123',
+  source: 'Example bank',
+  effective_from: time,
+  effective_to: null,
+  status: 'in_force',
+  approval_request_id: id('e'),
+  created_by: id('a', 2),
+  ...changed,
+});
+
+export const model = (changed: Partial<Schemas['ModelDetail']> = {}): Schemas['ModelDetail'] => ({
+  id: id('13'),
+  slug: 'example/chat',
+  display_name: 'Example chat',
+  description: null,
+  family: 'example',
+  modality: 'chat',
+  visibility: 'public',
+  status: 'draft',
+  created_at: time,
+  updated_at: time,
+  routes: [modelRoute()],
+  price: modelPrice(),
+  unmet: [],
+  ...changed,
+});
+
+export const setting = (
+  key: Schemas['SystemSettingKey'],
+  value: Schemas['SystemSettingValue'],
+  changed: Partial<Schemas['SystemSetting']> = {},
+): Schemas['SystemSetting'] => ({
+  key,
+  value,
+  raise_needs_approval: key === 'price_guard_rail_bps' || key === 'single_operator_daily_cap_micros',
+  updated_by: null,
+  updated_at: time,
+  ...changed,
+});
+
+export const review = (changed: Partial<Schemas['PriceReview']> = {}): Schemas['PriceReview'] => ({
+  replaces: {
+    id: id('14'),
+    effective_from: time,
+    values: {
+      pricing_mode: 'fixed',
+      markup_bps: null,
+      input_usd_per_mtok: '2.5',
+      output_usd_per_mtok: '10',
+      cached_read_usd_per_mtok: null,
+      cached_write_usd_per_mtok: null,
+      per_request_usd: null,
+    },
+  },
+  change_bps: 400,
+  beyond_guard_rail: false,
+  reasons: [],
+  obstacle: null,
+  margin_bps: 5000,
+  margin_model: 'example/chat',
+  below_cost: false,
+  other_routes: [],
+  ...changed,
+});
+
+/** A pending request for another list price of a model. */
+export const priceRequest = (changed: Partial<Schemas['ApprovalDetail']> = {}): Schemas['ApprovalDetail'] =>
+  approval({
+    kind: 'price_change',
+    subject_type: 'model',
+    subject_id: id('13'),
+    payload: {
+      new: { ...review().replaces?.values, input_usd_per_mtok: '2.6' },
+      effective_from: null,
+      replaces: review().replaces,
+      withdraws: null,
+    },
+    reason: 'The provider charges more.',
+    review: review(),
+    ...changed,
+  });

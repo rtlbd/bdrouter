@@ -56,7 +56,8 @@ type fixture struct {
 	operator *Operator
 	registry *prometheus.Registry
 	owner    *pgx.Conn     // moves the time and sees everything
-	other    *pgxpool.Pool // with the role of the other processes
+	other    *pgxpool.Pool // role bdrouter_app
+	jobs     *pgxpool.Pool // role bdrouter_worker
 	logs     *syncBuffer
 	client   webapi.Client
 }
@@ -64,17 +65,16 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.Staff)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	other, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(other.Close)
-	f := &fixture{T: t, other: other, owner: migrationstest.Connect(t, roles.Owner), logs: &syncBuffer{},
+	pool := open(roles.Staff)
+	f := &fixture{T: t, other: open(roles.App), jobs: open(roles.Worker), owner: migrationstest.Connect(t, roles.Owner), logs: &syncBuffer{},
 		client: webapi.Client{IP: netip.MustParseAddr("192.0.2.7"), UserAgent: "test"}}
 	log := slog.New(slog.NewTextHandler(f.logs, nil))
 	registry := prometheus.NewRegistry()

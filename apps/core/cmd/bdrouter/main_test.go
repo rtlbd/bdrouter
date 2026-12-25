@@ -89,8 +89,8 @@ func closed(role string) string {
 }
 
 // serveEnv returns the settings of a serving process on free local ports, with the addresses of the
-// database for customers and for staff.
-func serveEnv(t *testing.T, appURL, staffURL string) map[string]string {
+// database for customers, for the jobs and for staff.
+func serveEnv(t *testing.T, appURL, workerURL, staffURL string) map[string]string {
 	t.Helper()
 	key, err := os.ReadFile(adapterData + "profile-key") // a valid one that contains secretMarker
 	if err != nil {
@@ -99,6 +99,7 @@ func serveEnv(t *testing.T, appURL, staffURL string) map[string]string {
 	env := map[string]string{
 		"BDROUTER_ENVIRONMENT":                "development",
 		"DATABASE_URL":                        appURL,
+		"WORKER_DATABASE_URL":                 workerURL,
 		"STAFF_DATABASE_URL":                  staffURL,
 		"API_KEY_PEPPER":                      "dev-only-pepper-" + secretMarker,
 		"GATEWAY_BASE_URL":                    "http://127.0.0.1:1",
@@ -138,10 +139,10 @@ var (
 
 // foreign has the secrets that each process refuses (docs/SECURITY.md, section 10.3).
 var foreign = map[string][]string{
-	"edge":   slices.Concat(customerKeys, staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL"}),
-	"api":    slices.Concat(staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
-	"admin":  slices.Concat(customerKeys, gatewayAdmin, []string{"DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
-	"worker": slices.Concat(customerKeys, staffKeys, []string{"STAFF_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT", "VALKEY_URL"}),
+	"edge":   slices.Concat(customerKeys, staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL", "WORKER_DATABASE_URL"}),
+	"api":    slices.Concat(staffKeys, gatewayAdmin, []string{"STAFF_DATABASE_URL", "WORKER_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"admin":  slices.Concat(customerKeys, gatewayAdmin, []string{"DATABASE_URL", "WORKER_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"}),
+	"worker": slices.Concat(customerKeys, staffKeys, []string{"DATABASE_URL", "STAFF_DATABASE_URL", "AUTH_CACHE_MAC_KEY", "API_KEY_PEPPER", "VALKEY_URL"}),
 }
 
 // envOf turns the settings of "bdrouter serve" into those of one of its parts.
@@ -230,7 +231,7 @@ func readiness(t *testing.T, env map[string]string) (int, map[string]string) {
 // A key in a form that the gateway would silently replace stops the start, so that nobody
 // takes the deployment for a good one.
 func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
-	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleWorker), closed(config.RoleStaff))
 	env["GATEWAY_PROFILE_KEY_MANAGED_DEFAULT"] = "dev-only-key-" + secretMarker
 	code, stdout, stderr := command(t.Context(), env, "serve")
 	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "GATEWAY_PROFILE_KEY_MANAGED_DEFAULT must start with") ||
@@ -241,7 +242,7 @@ func TestServeRefusesAKeyThatTheGatewayWouldReplace(t *testing.T) {
 
 // The placeholders of .env.example are public. Every process needs a word before it takes them.
 func TestDevelopmentSecretsNeedDevelopment(t *testing.T) {
-	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleWorker), closed(config.RoleStaff))
 	env["MIGRATE_DATABASE_URL"] = closed(config.RoleOwner)
 	env["BDROUTER_ENVIRONMENT"] = "staging"
 	for _, name := range []string{"serve", "edge", "api", "admin", "worker", "migrate"} {
@@ -272,14 +273,14 @@ func TestEachProcessIsAPart(t *testing.T) {
 		checks map[string]string
 		jobs   int
 	}{
-		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "postgres_staff": "unavailable", "gateway": "unavailable"}, 5},
+		{"serve", []string{"INFERENCE", "MANAGEMENT", "ADMIN"}, map[string]string{"postgres": "unavailable", "postgres_staff": "unavailable", "postgres_worker": "unavailable", "gateway": "unavailable"}, 6},
 		{"edge", []string{"INFERENCE"}, map[string]string{"postgres": "unavailable", "gateway": "unavailable"}, 0},
 		{"api", []string{"MANAGEMENT"}, map[string]string{"postgres": "unavailable"}, 1},
 		{"admin", []string{"ADMIN"}, map[string]string{"postgres": "unavailable"}, 0},
-		{"worker", nil, map[string]string{"postgres": "unavailable"}, 4},
+		{"worker", nil, map[string]string{"postgres": "unavailable"}, 5},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			env := envOf(c.name, serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff)))
+			env := envOf(c.name, serveEnv(t, closed(config.RoleApp), closed(config.RoleWorker), closed(config.RoleStaff)))
 			stop := start(t, env, c.name)
 			if code, checks := readiness(t, env); code != 503 || !maps.Equal(checks, c.checks) {
 				t.Errorf("/readyz: %d %v", code, checks)
@@ -300,7 +301,7 @@ func TestEachProcessIsAPart(t *testing.T) {
 // With the environment of "bdrouter serve" no part of it starts, and each names every secret that
 // it must not have.
 func TestAPartRefusesTheSecretsOfTheOthers(t *testing.T) {
-	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleWorker), closed(config.RoleStaff))
 	for name, secrets := range foreign {
 		code, stdout, stderr := command(t.Context(), env, name)
 		if code != exitFailure || stdout != "" || strings.Contains(stderr, secretMarker) || strings.Count(stderr, "must not be given") != len(secrets) {
@@ -316,7 +317,7 @@ func TestAPartRefusesTheSecretsOfTheOthers(t *testing.T) {
 
 // Core starts, and says that it is alive but not ready, while its dependencies are down.
 func TestServeWithoutDependencies(t *testing.T) {
-	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleStaff))
+	env := serveEnv(t, closed(config.RoleApp), closed(config.RoleWorker), closed(config.RoleStaff))
 	stop := startServe(t, env)
 
 	if code, body := get(t, env["INTERNAL_LISTEN_ADDR"], "/healthz"); code != 200 {

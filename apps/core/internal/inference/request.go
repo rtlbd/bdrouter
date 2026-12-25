@@ -5,15 +5,26 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 )
 
+// Working defaults, but for the stops, whose number is that of the API of OpenAI. The limit of messages
+// and content parts is configuration.
 const (
-	maxStops       = 4   // the limit of messages and parts is configuration
+	maxStops       = 4
+	maxTools       = 128
+	maxCalls       = 128  // of one message
+	maxImages      = 16   // in all messages
+	maxDescription = 4096 // in characters
+	maxLevels      = 32   // of a schema
+	maxBias        = 100  // of a token, up or down
+
 	maxParamLength = 200 // of a field name that an error repeats
 
 	// maxNames bounds one object of the body, metadata and what is in it included: a working default.
@@ -38,6 +49,14 @@ type chatBody struct {
 	Seed             *int64   `json:"seed"`
 	Stop             stopList `json:"stop"`
 
+	LogitBias         map[string]*int64 `json:"logit_bias"`
+	Modalities        modalities        `json:"modalities"`
+	Tools             toolList          `json:"tools"`
+	ToolChoice        toolChoice        `json:"tool_choice"`
+	ParallelToolCalls *bool             `json:"parallel_tool_calls"`
+	ResponseFormat    *responseFormat   `json:"response_format"`
+	ReasoningEffort   *string           `json:"reasoning_effort"`
+
 	N             *int64 `json:"n"`
 	Stream        *bool  `json:"stream"`
 	StreamOptions *struct {
@@ -50,37 +69,30 @@ type chatBody struct {
 	Metadata         jsontext.Value `json:"metadata"`
 }
 
-type chatMessage struct {
-	Role    string      `json:"role"`
-	Content textContent `json:"content"`
-}
-
-type messageList []chatMessage
-
-// textContent is a string or a list of text parts.
-type textContent []string
-
-type textPart struct {
-	Type string  `json:"type"`
-	Text *string `json:"text"`
-}
-
 // stopList is a string or a list of strings.
 type stopList []string
 
-var (
-	errPart     = errors.New("not a text part")
-	errMessages = errors.New("too many messages")
-	errParts    = errors.New("too many content parts")
-	errStops    = errors.New("too many stop sequences")
-)
+// modalities is a list with the one word that is supported.
+type modalities []string
+
+// fault is an answer that a decoder has found. It names the field itself.
+type fault httpserver.APIError
+
+func (f *fault) Error() string { return f.Code }
+
+func tooMany(param, format string, limit int64) error {
+	return (*fault)(invalid(param, fmt.Sprintf(format, limit)))
+}
+
+// errPart is no fault, because the decoder adds the field, which is the whole content.
+var errPart = errors.New("not a content part")
 
 // bounded returns the decoders of the lists. They count while they read and stop at the first
 // element too many: a body of an allowed size has room for millions, each of which takes a
-// multiple of its size in memory. The content parts of all messages count together, so the
-// decoders are for one body only.
+// multiple of its size in memory. The content parts and the images of all messages count together, so
+// the decoders are for one body only.
 func bounded(maxMessages int64) *json.Unmarshalers {
-	parts := int64(0)
+	parts, images := int64(0), 0
 	return json.JoinUnmarshalers(
 		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *messageList) error {
 			if d.PeekKind() != '[' {
@@ -88,7 +100,7 @@ func bounded(maxMessages int64) *json.Unmarshalers {
 			}
 			return decodeList(d, func() error {
 				if int64(len(*list)) == maxMessages {
-					return errMessages
+					return tooMany("messages", "At most %d messages are allowed.", maxMessages)
 				}
 				var m chatMessage
 				err := json.UnmarshalDecode(d, &m)
@@ -96,24 +108,36 @@ func bounded(maxMessages int64) *json.Unmarshalers {
 				return err
 			})
 		}),
-		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *textContent) error {
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, c *content) error {
 			if d.PeekKind() != '[' {
-				return decodeString(d, (*[]string)(list))
+				var text *string
+				if err := json.UnmarshalDecode(d, &text); err != nil || text == nil {
+					return err
+				}
+				*c = content{given: true, parts: aigateway.Text(*text)}
+				return nil
 			}
+			c.given, c.list = true, true
 			strange := false
 			err := decodeList(d, func() error {
 				if parts++; parts > maxMessages {
-					return errParts
+					return tooMany("messages", "At most %d content parts are allowed in all messages together.", maxMessages)
 				}
-				var part textPart
-				if err := json.UnmarshalDecode(d, &part); err != nil {
+				var body contentPart
+				if err := json.UnmarshalDecode(d, &body); err != nil {
 					return err
 				}
-				if part.Type != "text" || part.Text == nil {
-					strange = true
-				} else {
-					*list = append(*list, *part.Text)
+				part, ok, problem := body.decode(fieldPath(d.StackPointer()))
+				if problem != nil {
+					return (*fault)(problem)
 				}
+				if part.Image != nil {
+					if images++; images > maxImages {
+						return tooMany("messages", "At most %d images are allowed in all messages together.", maxImages)
+					}
+				}
+				strange = strange || !ok
+				c.parts = append(c.parts, part)
 				return nil
 			})
 			if err == nil && strange {
@@ -121,13 +145,59 @@ func bounded(maxMessages int64) *json.Unmarshalers {
 			}
 			return err
 		}),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *callList) error {
+			return decodeSome(d, (*[]aigateway.ToolCall)(list), func() error {
+				if len(*list) == maxCalls {
+					return tooMany("messages", "At most %d tool calls are allowed in a message.", maxCalls)
+				}
+				var body callBody
+				if err := json.UnmarshalDecode(d, &body); err != nil {
+					return err
+				}
+				// Checked here and not later: calls that say nothing would take far more room than their text.
+				call, problem := body.decode(fieldPath(d.StackPointer()))
+				if problem != nil {
+					return (*fault)(problem)
+				}
+				*list = append(*list, call)
+				return nil
+			})
+		}),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *toolList) error {
+			return decodeSome(d, (*[]toolBody)(list), func() error {
+				if len(*list) == maxTools {
+					return tooMany("tools", "At most %d tools are allowed.", maxTools)
+				}
+				var tool toolBody
+				err := json.UnmarshalDecode(d, &tool)
+				*list = append(*list, tool)
+				return err
+			})
+		}),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, choice *toolChoice) error { return choice.decode(d) }),
+		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *modalities) error {
+			return decodeSome(d, (*[]string)(list), func() error {
+				if len(*list) == 1 {
+					return (*fault)(wrongModalities)
+				}
+				var word string
+				err := json.UnmarshalDecode(d, &word)
+				*list = append(*list, word)
+				return err
+			})
+		}),
 		json.UnmarshalFromFunc(func(d *jsontext.Decoder, list *stopList) error {
 			if d.PeekKind() != '[' {
-				return decodeString(d, (*[]string)(list))
+				var stop *string
+				if err := json.UnmarshalDecode(d, &stop); err != nil || stop == nil {
+					return err
+				}
+				*list = stopList{*stop}
+				return nil
 			}
 			return decodeList(d, func() error {
 				if len(*list) == maxStops {
-					return errStops
+					return tooMany("stop", "At most %d stop sequences are allowed.", maxStops)
 				}
 				var stop string
 				err := json.UnmarshalDecode(d, &stop)
@@ -152,22 +222,22 @@ func decodeList(d *jsontext.Decoder, element func() error) error {
 	return err
 }
 
-// decodeString reads a string or null.
-func decodeString(d *jsontext.Decoder, list *[]string) error {
-	var s *string
-	if err := json.UnmarshalDecode(d, &s); err != nil || s == nil {
-		return err
+// decodeSome is decodeList for a list that can be null. An empty list is not nil afterwards, null is.
+func decodeSome[T any](d *jsontext.Decoder, list *[]T, element func() error) error {
+	if d.PeekKind() != '[' {
+		return json.UnmarshalDecode(d, list) // null, or an error
 	}
-	*list = []string{*s}
-	return nil
+	*list = []T{}
+	return decodeList(d, element)
 }
 
 // chatCall is a valid request, not yet resolved against the catalog.
 type chatCall struct {
 	model        string
 	requestedCap int64                 // 0 when the customer set none
-	upstream     aigateway.ChatRequest // the messages and the sampling parameters
-	estimate     pricing.InputEstimate
+	upstream     aigateway.ChatRequest // all but the ids, the route and the cap
+	estimate     pricing.InputEstimate // but for the tokens of an image, which the model says
+	needs        []need                // in the order in which they are checked
 	stream       bool
 	includeUsage bool // the customer wants the usage as the last event of the stream
 }
@@ -182,7 +252,7 @@ func parseChat(body []byte, maxMessages int64) (chatCall, *httpserver.APIError) 
 	// Unlike the older decoder, this one refuses duplicate names, names in another case,
 	// invalid UTF-8 and trailing data by itself.
 	if err := json.Unmarshal(body, &b, json.RejectUnknownMembers(true), json.WithUnmarshalers(bounded(maxMessages))); err != nil {
-		return chatCall{}, decodeError(err, maxMessages)
+		return chatCall{}, decodeError(err)
 	}
 
 	streaming := b.Stream != nil && *b.Stream
@@ -236,27 +306,62 @@ func parseChat(body []byte, maxMessages int64) (chatCall, *httpserver.APIError) 
 	}
 
 	call.upstream = aigateway.ChatRequest{
-		Messages:    make([]aigateway.Message, 0, len(b.Messages)),
 		Temperature: b.Temperature, TopP: b.TopP,
 		FrequencyPenalty: b.FrequencyPenalty, PresencePenalty: b.PresencePenalty,
 		Seed: b.Seed, Stop: b.Stop,
 	}
-	for i, m := range b.Messages {
-		switch m.Role {
-		case "system", "developer", "user", "assistant":
-		default:
-			return chatCall{}, invalid(fmt.Sprintf("messages[%d].role", i), "The role must be system, developer, user or assistant.")
-		}
-		if len(m.Content) == 0 {
-			return chatCall{}, invalid(fmt.Sprintf("messages[%d].content", i), "Every message needs text content.")
-		}
-		for _, text := range m.Content {
-			call.estimate.Add(text)
-		}
-		call.upstream.Messages = append(call.upstream.Messages, aigateway.Message{Role: m.Role, Parts: m.Content})
+	if streaming {
+		call.need("stream", canStream, "")
+	}
+	if b.Temperature != nil {
+		call.need("temperature", canSample, "")
+	}
+	if b.TopP != nil {
+		call.need("top_p", canSample, "")
+	}
+	if problem := call.addOptions(b); problem != nil {
+		return chatCall{}, problem
+	}
+	if problem := call.addTools(b.Tools, b.ToolChoice, b.ParallelToolCalls); problem != nil {
+		return chatCall{}, problem
+	}
+	if problem := call.addMessages(b.Messages); problem != nil {
+		return chatCall{}, problem
+	}
+	if problem := call.addFormat(b.ResponseFormat); problem != nil {
+		return chatCall{}, problem
 	}
 	return call, nil
 }
+
+// addOptions checks the fields that are a word or a number each.
+func (c *chatCall) addOptions(b chatBody) *httpserver.APIError {
+	if b.Modalities != nil && !slices.Equal(b.Modalities, modalities{"text"}) {
+		return wrongModalities
+	}
+	if len(b.LogitBias) > 0 {
+		c.upstream.LogitBias = make(map[string]int64, len(b.LogitBias))
+	}
+	for token, bias := range b.LogitBias {
+		if token == "" || strings.Trim(token, "0123456789") != "" || bias == nil || *bias < -maxBias || *bias > maxBias {
+			return invalid("logit_bias", fmt.Sprintf("The field logit_bias needs ids of tokens in digits, each with a whole number from -%d to %[1]d.", maxBias))
+		}
+		c.upstream.LogitBias[token] = *bias
+	}
+	if b.ReasoningEffort != nil {
+		word := *b.ReasoningEffort
+		if !slices.Contains(efforts, word) {
+			return invalid("reasoning_effort", "The field reasoning_effort must be none, minimal, low, medium, high, xhigh or max.")
+		}
+		c.need("reasoning_effort", canReason, catalog.ShapeEffort(word))
+		c.upstream.ReasoningEffort = word
+	}
+	return nil
+}
+
+var wrongModalities = unsupported("modalities", "Only text is supported.")
+
+var efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // crowded reports whether an object has too many names. The decoder keeps every name of an object to
 // refuse a second one, in whatever field the object is, so a body of an allowed size could take a
@@ -298,22 +403,19 @@ func crowded(text []byte) bool {
 
 // decodeError turns an error of the decoder into an answer. Only the position is used: the
 // text of the error can quote the body.
-func decodeError(err error, maxMessages int64) *httpserver.APIError {
+func decodeError(err error) *httpserver.APIError {
+	var found *fault
 	var semantic *json.SemanticError
 	var syntactic *jsontext.SyntacticError
 	switch {
-	case errors.Is(err, errMessages):
-		return invalid("messages", fmt.Sprintf("At most %d messages are allowed.", maxMessages))
-	case errors.Is(err, errParts):
-		return invalid("messages", fmt.Sprintf("At most %d content parts are allowed in all messages together.", maxMessages))
-	case errors.Is(err, errStops):
-		return invalid("stop", fmt.Sprintf("At most %d stop sequences are allowed.", maxStops))
+	case errors.As(err, &found):
+		return (*httpserver.APIError)(found)
 	case errors.Is(err, json.ErrUnknownName) && errors.As(err, &semantic):
 		return unsupported(fieldPath(semantic.JSONPointer), "The request has a field that is not supported.")
 	case errors.Is(err, jsontext.ErrDuplicateName) && errors.As(err, &syntactic):
 		return invalid(fieldPath(syntactic.JSONPointer), "The request has the same field twice.")
 	case errors.Is(err, errPart) && errors.As(err, &semantic):
-		return invalid(fieldPath(semantic.JSONPointer), "Content must be a string or a list of text parts.")
+		return invalid(fieldPath(semantic.JSONPointer), "Content must be a string or a list of text and image parts.")
 	case errors.As(err, &semantic):
 		return invalid(fieldPath(semantic.JSONPointer), "A field has a value of the wrong type or out of range.")
 	default:

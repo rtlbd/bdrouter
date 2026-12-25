@@ -268,8 +268,8 @@ func (f *fixture) everyWayWasTaken() {
 func TestRealConcurrency(t *testing.T) {
 	const rounds, perRound = 30, 6
 	f := newFixture(t)
-	second, _ := f.newService(f.pool)
-	flakyPool := f.tracedPool(&breaker{random: rand.New(rand.NewPCG(1, 2)), oneIn: 40})
+	second, _ := f.newService(f.worker)
+	flakyPool := f.tracedPool(f.pool, &breaker{random: rand.New(rand.NewPCG(1, 2)), oneIn: 40})
 	defer flakyPool.Close()
 	flaky := billing.New(flakyPool)
 	pause := func(random *rand.Rand, most time.Duration) { time.Sleep(time.Duration(random.Int64N(int64(most)))) }

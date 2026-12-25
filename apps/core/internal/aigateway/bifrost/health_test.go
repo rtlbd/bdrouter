@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/health"
 )
 
@@ -193,5 +195,44 @@ func TestAbandonedCanaryIsNotRemembered(t *testing.T) {
 	f.set(respond(403, keyAccepted))
 	if err := c.Health(t.Context()); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestInspect(t *testing.T) {
+	for name, test := range map[string]struct {
+		answer http.HandlerFunc
+		want   string
+	}{
+		"good":                  {respond(403, keyAccepted), ""},
+		"unknown key":           {respond(401, keyUnknown), "key_refused"},
+		"everything allowed":    {respond(200, `{"choices":[{"message":{"content":"x"}}]}`), "not_refused"},
+		"provider not on key":   {respond(403, strings.Replace(keyAccepted, "policy_model_blocked", "policy_provider_blocked", 1)), "unexpected_answer"},
+		"provider undeclared":   {respond(400, `{"error":{},"extra_fields":{"routing_info":{}}}`), "unexpected_answer"},
+		"right type, wrong 5xx": {respond(500, keyAccepted), "unexpected_answer"},
+		"connection cut":        {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "unexpected_answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeBifrost{}
+			f.set(test.answer)
+			c := newClient(t, f.ServeHTTP)
+			want := aigateway.HealthReport{Canaries: map[string]string{"managed-default": test.want}}
+			for n := int64(1); n <= 2; n++ { // nothing is remembered
+				if got := c.Inspect(t.Context()); !reflect.DeepEqual(got, want) || f.canaries.Load() != n {
+					t.Errorf("got %+v after %d canaries", got, f.canaries.Load())
+				}
+			}
+		})
+	}
+
+	f := &fakeBifrost{}
+	f.set(respond(403, keyAccepted))
+	f.unhealthy.Store(true)
+	if got := newClient(t, f.ServeHTTP).Inspect(t.Context()); !reflect.DeepEqual(got, aigateway.HealthReport{Liveness: "unhealthy"}) || f.canaries.Load() != 0 {
+		t.Errorf("unhealthy: %+v", got)
+	}
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	if got := clientFor(t, server.URL).Inspect(t.Context()); !reflect.DeepEqual(got, aigateway.HealthReport{Liveness: "unreachable"}) {
+		t.Errorf("unreachable: %+v", got)
 	}
 }

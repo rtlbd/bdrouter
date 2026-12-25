@@ -44,7 +44,7 @@ func TestTheWorkerCleansUpAndExportsTheAuditChain(t *testing.T) {
 			t.Fatalf("%s: %v", step, err)
 		}
 	}
-	env := workerEnv(serveEnv(t, roles.App.Reveal(), ""))
+	env := workerEnv(serveEnv(t, "", roles.Worker.Reveal(), ""))
 	env["AUDIT_EXPORT_INTERVAL"], env["AUDIT_VERIFY_INTERVAL"], env["CLEAN_UP_INTERVAL"] = "100ms", "100ms", "100ms"
 	stop := start(t, env, "worker")
 

@@ -300,5 +300,410 @@
     }
   ],
   "CT-27": [],
-  "CT-28": []
+  "CT-28": [],
+  "CT-29": [
+    {
+      "check": "a_forced_tool_choice_is_kept_whatever_the_name_of_the_model",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/fable-5.1 function chat": {
+          "tool_choice": "absent"
+        },
+        "mock-upstream/fable-5.1 function stream": {
+          "tool_choice": "absent"
+        },
+        "mock-upstream/fable-5.1 required chat": {
+          "tool_choice": "absent"
+        },
+        "mock-upstream/fable-5.1 required stream": {
+          "tool_choice": "absent"
+        },
+        "openai/fable-5.1 function chat": {
+          "tool_choice": "absent"
+        },
+        "openai/fable-5.1 function stream": {
+          "tool_choice": "absent"
+        },
+        "openai/fable-5.1 required chat": {
+          "tool_choice": "absent"
+        },
+        "openai/fable-5.1 required stream": {
+          "tool_choice": "absent"
+        }
+      },
+      "consequence": "Bifrost removes a forced choice without a report when the name of the model contains fable or mythos with 5.1, or opus with 5.5 (read in core/schemas/utils.go at the tag; observed for the name in this test), at a custom provider as well. The model may then answer without a call. Its list means models that refuse a forced choice. Proposed: the rows tool_choice.required and tool_choice.function may be open, and a model with such a name never gets the capability forced_tool_choice.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.max_chat",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/fable-5.1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-4o": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5-mini": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5.1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-oss-120b": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "xhigh"
+        },
+        "openai/fable-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "high"
+        },
+        "openai/o1": {
+          "reasoning_effort": "high"
+        },
+        "openai/o3": {
+          "reasoning_effort": "high"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "high"
+        }
+      },
+      "consequence": "Row reasoning_effort.max of the catalog stays closed. A custom provider gets xhigh and the built-in provider openai gets high, for every name of the test, without a report.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.max_stream",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/fable-5.1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-4o": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5-mini": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-5.1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/gpt-oss-120b": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "xhigh"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "xhigh"
+        },
+        "openai/fable-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "high"
+        },
+        "openai/o1": {
+          "reasoning_effort": "high"
+        },
+        "openai/o3": {
+          "reasoning_effort": "high"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "high"
+        }
+      },
+      "consequence": "Row reasoning_effort.max of the catalog stays closed. A custom provider gets xhigh and the built-in provider openai gets high, for every name of the test, without a report.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.minimal_chat",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/fable-5.1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-4o": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-5.1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-oss-120b": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "low"
+        },
+        "openai/fable-5.1": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "low"
+        },
+        "openai/o1": {
+          "reasoning_effort": "low"
+        },
+        "openai/o3": {
+          "reasoning_effort": "low"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "low"
+        }
+      },
+      "consequence": "Row reasoning_effort.minimal of the catalog stays closed. Bifrost has a list of words for each name of a model and takes the nearest one. Its list has minimal only for gpt-5 and gpt-5-mini; every other name gets low, at a custom provider as well, without a report.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.minimal_stream",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/fable-5.1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-4o": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-5.1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/gpt-oss-120b": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "low"
+        },
+        "openai/fable-5.1": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "low"
+        },
+        "openai/o1": {
+          "reasoning_effort": "low"
+        },
+        "openai/o3": {
+          "reasoning_effort": "low"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "low"
+        }
+      },
+      "consequence": "Row reasoning_effort.minimal of the catalog stays closed. Bifrost has a list of words for each name of a model and takes the nearest one. Its list has minimal only for gpt-5 and gpt-5-mini; every other name gets low, at a custom provider as well, without a report.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.none_chat",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/gpt-5": {
+          "reasoning_effort": "minimal"
+        },
+        "mock-upstream/gpt-5-mini": {
+          "reasoning_effort": "minimal"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "minimal"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "minimal"
+        },
+        "openai/o1": {
+          "reasoning_effort": "low"
+        },
+        "openai/o3": {
+          "reasoning_effort": "low"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "low"
+        }
+      },
+      "consequence": "Row reasoning_effort.none of the catalog stays closed. For the names gpt-5, gpt-5-mini, o1, o3 and o4-mini Bifrost replaces the word by minimal or low, at a custom provider as well, and reports nothing: the model reasons, and bills for it, although the customer switched it off. The other names of the test keep the word. The models concerned are those for which the word is not meant, so an open row with a correct list of efforts for each model would also work; that is for the owner to decide.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.none_stream",
+      "outcome": "fail",
+      "observed": {
+        "mock-upstream/gpt-5": {
+          "reasoning_effort": "minimal"
+        },
+        "mock-upstream/gpt-5-mini": {
+          "reasoning_effort": "minimal"
+        },
+        "mock-upstream/o1": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o3": {
+          "reasoning_effort": "low"
+        },
+        "mock-upstream/o4-mini": {
+          "reasoning_effort": "low"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "minimal"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "minimal"
+        },
+        "openai/o1": {
+          "reasoning_effort": "low"
+        },
+        "openai/o3": {
+          "reasoning_effort": "low"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "low"
+        }
+      },
+      "consequence": "Row reasoning_effort.none of the catalog stays closed. For the names gpt-5, gpt-5-mini, o1, o3 and o4-mini Bifrost replaces the word by minimal or low, at a custom provider as well, and reports nothing: the model reasons, and bills for it, although the customer switched it off. The other names of the test keep the word. The models concerned are those for which the word is not meant, so an open row with a correct list of efforts for each model would also work; that is for the owner to decide.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.xhigh_chat",
+      "outcome": "fail",
+      "observed": {
+        "openai/fable-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "high"
+        },
+        "openai/o1": {
+          "reasoning_effort": "high"
+        },
+        "openai/o3": {
+          "reasoning_effort": "high"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "high"
+        }
+      },
+      "consequence": "Row reasoning_effort.xhigh of the catalog stays closed. A custom provider gets the word, but the built-in provider openai gets high for every name of the test, without a report. The catalog cannot open a row for custom providers alone.",
+      "basis": "proposed"
+    },
+    {
+      "check": "reasoning_effort.xhigh_stream",
+      "outcome": "fail",
+      "observed": {
+        "openai/fable-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-4o": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5-mini": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-5.1": {
+          "reasoning_effort": "high"
+        },
+        "openai/gpt-oss-120b": {
+          "reasoning_effort": "high"
+        },
+        "openai/o1": {
+          "reasoning_effort": "high"
+        },
+        "openai/o3": {
+          "reasoning_effort": "high"
+        },
+        "openai/o4-mini": {
+          "reasoning_effort": "high"
+        }
+      },
+      "consequence": "Row reasoning_effort.xhigh of the catalog stays closed. A custom provider gets the word, but the built-in provider openai gets high for every name of the test, without a report. The catalog cannot open a row for custom providers alone.",
+      "basis": "proposed"
+    }
+  ],
+  "CT-30": []
 }

@@ -73,14 +73,82 @@ export function useList<T>(load: (page: { cursor?: string }) => Promise<Page<T>>
   return list as List<T>;
 }
 
+/** Rows that came with something else, for the parts that show a list. */
+export const fixedList = <T>(rows: readonly T[]): List<T> => ({
+  rows,
+  loaded: true,
+  busy: false,
+  more: false,
+  refusal: undefined,
+  reload: () => Promise.resolve(),
+  loadMore: () => Promise.resolve(),
+});
+
+/** Reads every page. For the things of the catalog, which staff make by hand, and for short periods. */
+export async function readAll<T>(
+  load: (page: { limit: number; cursor?: string }) => Promise<Page<T>>,
+  enough: (last: T) => boolean = () => false,
+): Promise<T[]> {
+  const rows: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: Page<T> = await load({ limit: 200, ...(cursor === null ? {} : { cursor }) });
+    rows.push(...page.data);
+    cursor = page.next_cursor;
+    const last = page.data.at(-1);
+    if (last === undefined || enough(last)) {
+      break;
+    }
+  } while (cursor !== null);
+  return rows;
+}
+
 /** Reads one thing at once. */
 export function useItem<T>(load: () => Promise<T>) {
   const value = shallowRef<T>();
-  const action = useAction(async () => {
-    value.value = await load();
-  });
+  let run = 0;
+
+  /** The answer counts only when nothing newer was stored or asked for since it was requested. */
+  const read = async () => {
+    const mine = ++run;
+    try {
+      const found = await load();
+      if (mine === run) {
+        value.value = found;
+      }
+    } catch (error) {
+      const refusal = asRefusal(error);
+      if (mine === run) {
+        throw refusal;
+      }
+    }
+  };
+  const action = useAction(read);
   void action.start();
-  return { value, action };
+
+  return {
+    value: value as Readonly<typeof value>,
+    action,
+    /** Stores what a write returned. A read that is still on its way may be older. */
+    set(changed: T) {
+      run++;
+      value.value = changed;
+    },
+    /**
+     * Reads it again after a write was refused, also while an older read is on its way. False when that failed.
+     * A write does not wait for it: a reading that hangs would keep the next one from starting.
+     */
+    async renew(): Promise<boolean> {
+      action.refusal = undefined;
+      try {
+        await read();
+        return true;
+      } catch (error) {
+        action.refusal = asRefusal(error);
+        return false;
+      }
+    },
+  };
 }
 
 export interface Field<Name extends string = string> {
@@ -121,8 +189,10 @@ export function useFilters<Q extends object>(fields: Field<keyof Q & string>[]) 
   });
 }
 
+const inUTC = (field: Field, value: string): string => (field.time === true ? timeInUTC(value) : value);
+
 /** The value of a datetime-local field has no zone; the console shows and reads UTC only. */
-function inUTC(field: Field, value: string): string {
-  const time = field.time === true ? new Date(`${value}Z`) : undefined;
-  return time === undefined || Number.isNaN(time.getTime()) ? value : time.toISOString();
+export function timeInUTC(value: string): string {
+  const time = new Date(`${value}Z`);
+  return Number.isNaN(time.getTime()) ? value : time.toISOString();
 }

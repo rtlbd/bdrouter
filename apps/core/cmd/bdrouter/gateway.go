@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
+
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway/bifrost"
+	"github.com/rtlbd/bdrouter/apps/core/internal/gatewaywatch"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 )
 
@@ -11,11 +14,25 @@ import (
 // newGateway returns the AI data plane, or an error when its settings cannot work.
 func newGateway(cfg config.Gateway) (aigateway.Gateway, error) { return bifrost.New(cfg) }
 
-// evidence is the gateway as the background jobs see it.
-type evidence interface {
+// platformGateway is the gateway as the background jobs see it: its records, and the calls that Core
+// makes for itself.
+type platformGateway interface {
+	gatewaywatch.Gateway
 	aigateway.EvidenceReader
-	aigateway.EvidenceHealthReader
 }
 
-// newEvidence returns the records of the gateway, which only the worker may read.
-func newEvidence(cfg config.GatewayEvidence) (evidence, error) { return bifrost.NewEvidence(cfg) }
+// newPlatformGateway returns the gateway for the worker, which alone may read the records.
+func newPlatformGateway(calls config.Gateway, records config.GatewayEvidence) (platformGateway, error) {
+	client, clientErr := bifrost.New(calls)
+	evidence, evidenceErr := bifrost.NewEvidence(records)
+	if err := errors.Join(clientErr, evidenceErr); err != nil {
+		return nil, err
+	}
+	return struct {
+		*bifrost.Client
+		*bifrost.Evidence
+	}{client, evidence}, nil
+}
+
+// gatewayVersion is the release that BDRouter expects.
+func gatewayVersion() string { return bifrost.Version }

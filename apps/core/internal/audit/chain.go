@@ -138,7 +138,7 @@ func (s *Service) alert(event string, attrs ...any) {
 }
 
 // Export copies the present head, unless the store has it already. What was exported before is what
-// the store says: every process with the role bdrouter_app can add a row to audit_head_exports. It
+// the store says: every process with the role bdrouter_worker can add a row to audit_head_exports. It
 // verifies the whole chain before, and refuses a head that does not follow from it or that
 // contradicts the store.
 func (s *Service) Export(ctx context.Context) error {

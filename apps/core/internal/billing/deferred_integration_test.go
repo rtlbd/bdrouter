@@ -29,7 +29,7 @@ func (f *fixture) exec(sql string, args ...any) {
 func (f *fixture) expect(want, sql string, args ...any) {
 	f.t.Helper()
 	var got string
-	if err := f.pool.QueryRow(f.t.Context(), sql, args...).Scan(&got); err != nil {
+	if err := f.worker.QueryRow(f.t.Context(), sql, args...).Scan(&got); err != nil {
 		f.t.Fatal(err)
 	}
 	if got != want {
@@ -51,7 +51,7 @@ func (f *fixture) holdOver(id uuid.UUID) {
 
 func (f *fixture) claim(queue Queue) Claim {
 	f.t.Helper()
-	claims, err := f.billing.Claim(f.t.Context(), queue, 10)
+	claims, err := f.jobs.Claim(f.t.Context(), queue, 10)
 	if err != nil || len(claims) != 1 {
 		f.t.Fatalf("%d claims, %v", len(claims), err)
 	}
@@ -163,23 +163,23 @@ func TestLeaseRenewal(t *testing.T) {
 
 	// A live lease protects the hold from everybody who claimed it before.
 	before := f.state(id)
-	if err := f.billing.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("expired in spite of the lease: %v", err)
 	}
-	if err := f.billing.ReleaseClaim(t.Context(), overdue, success, nil); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.ReleaseClaim(t.Context(), overdue, success, nil); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("released in spite of the lease: %v", err)
 	}
-	if _, err := f.billing.SettleClaim(t.Context(), overdue, f.priced(1000, 500), success); !errors.Is(err, wallet.ErrClosed) {
+	if _, err := f.jobs.SettleClaim(t.Context(), overdue, f.priced(1000, 500), success); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("captured in spite of the lease: %v", err)
 	}
-	if err := f.billing.ReviewClaim(t.Context(), overdue, *review.Reported); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.ReviewClaim(t.Context(), overdue, *review.Reported); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("taken over in spite of the lease: %v", err)
 	}
 	if after := f.state(id); after != before {
 		t.Errorf("before %s\nafter  %s", before, after)
 	}
 	for _, queue := range []Queue{QueueOrphaned, QueueOverdue} {
-		if claims, err := f.billing.Claim(t.Context(), queue, 10); err != nil || len(claims) != 0 {
+		if claims, err := f.jobs.Claim(t.Context(), queue, 10); err != nil || len(claims) != 0 {
 			t.Errorf("%s: %d claims, %v", queue, len(claims), err)
 		}
 	}
@@ -221,7 +221,7 @@ func TestDefer(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.leaseOver(reviewed)
-	if err := f.billing.ReviewClaim(t.Context(), f.claim(QueueOrphaned), *review.Reported); err != nil {
+	if err := f.jobs.ReviewClaim(t.Context(), f.claim(QueueOrphaned), *review.Reported); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []uuid.UUID{settled, reviewed, ids.New()} {
@@ -256,7 +256,7 @@ func TestClaimsGoToOneWorkerAndComeBackLater(t *testing.T) {
 	for range 6 {
 		group.Go(func() {
 			for {
-				claims, err := New(f.pool).Claim(t.Context(), QueueParked, 4)
+				claims, err := New(f.worker).Claim(t.Context(), QueueParked, 4)
 				if err != nil {
 					t.Error(err)
 				}
@@ -273,7 +273,7 @@ func TestClaimsGoToOneWorkerAndComeBackLater(t *testing.T) {
 	}
 	group.Wait()
 	// A worker may leave while others still hold locks, so ask once more for what was skipped.
-	rest, err := f.billing.Claim(t.Context(), QueueParked, requests)
+	rest, err := f.jobs.Claim(t.Context(), QueueParked, requests)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,14 +304,14 @@ func TestClaimsGoToOneWorkerAndComeBackLater(t *testing.T) {
 	if want := []int{10, 20, 40, 80, 160, 300, 300, 300, 300}; !slices.Equal(pauses, want) {
 		t.Errorf("pauses %v, want %v", pauses, want)
 	}
-	if n, oldest, err := f.billing.Backlog(t.Context(), QueueParked); n != requests || oldest <= 0 || err != nil {
+	if n, oldest, err := f.jobs.Backlog(t.Context(), QueueParked); n != requests || oldest <= 0 || err != nil {
 		t.Errorf("backlog of %d, %s, %v", n, oldest, err)
 	}
 }
 
 func (f *fixture) claimAll(queue Queue) []Claim {
 	f.t.Helper()
-	claims, err := f.billing.Claim(f.t.Context(), queue, 1000)
+	claims, err := f.jobs.Claim(f.t.Context(), queue, 1000)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestWhatAClaimTells(t *testing.T) {
 	if c := again(""); !c.EvidenceOver || !c.Overdue {
 		t.Errorf("overdue: %+v", c)
 	}
-	if err := f.billing.Expire(t.Context(), id, time.Hour); err != nil {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if c := f.claim(QueueExpired); c.EvidenceOver || !c.Overdue {
@@ -358,7 +358,7 @@ func TestWhatAClaimTells(t *testing.T) {
 	if c := f.claim(QueueExpired); !c.EvidenceOver {
 		t.Errorf("after the search: %+v", c)
 	}
-	if err := errors.Join(f.billing.StopLooking(t.Context(), id), f.billing.StopLooking(t.Context(), id)); err != nil {
+	if err := errors.Join(f.jobs.StopLooking(t.Context(), id), f.jobs.StopLooking(t.Context(), id)); err != nil {
 		t.Error(err)
 	}
 	f.expect("released abandoned - gateway_error gateway_connection_lost f", requestState, id)
@@ -388,7 +388,7 @@ func TestUndispatchedReleaseLosesAgainstDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := Result{Outcome: OutcomePlatformError}
-	if err := f.billing.ReleaseClaim(t.Context(), c, failed, nil); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.ReleaseClaim(t.Context(), c, failed, nil); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("released a running request: %v", err)
 	}
 	f.expect("held - -1", holdState, r.ID)
@@ -398,7 +398,7 @@ func TestUndispatchedReleaseLosesAgainstDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.leaseOver(r.ID)
-	if err := f.billing.ReleaseClaim(t.Context(), f.claim(QueueOrphaned), failed, nil); err != nil {
+	if err := f.jobs.ReleaseClaim(t.Context(), f.claim(QueueOrphaned), failed, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.expect("none", itemsOf, r.ID)
@@ -446,14 +446,14 @@ func TestEstimatesAreCappedAndNeedPermission(t *testing.T) {
 	c.Rule = RuleEstimateAllowed
 	before := f.state(c.RequestID)
 	for _, p := range []Priced{core, estimated(1, 1)} {
-		if _, err := f.billing.SettleClaim(t.Context(), c, p, success); !errors.Is(err, ErrEstimateNotAllowed) {
+		if _, err := f.jobs.SettleClaim(t.Context(), c, p, success); !errors.Is(err, ErrEstimateNotAllowed) {
 			t.Errorf("an estimate was charged after a fault: %v", err)
 		}
 	}
 	if after := f.state(c.RequestID); after != before {
 		t.Errorf("before %s\nafter  %s", before, after)
 	}
-	if err := f.billing.ReleaseClaim(t.Context(), c, lostAnswer.Result, &core); err != nil {
+	if err := f.jobs.ReleaseClaim(t.Context(), c, lostAnswer.Result, &core); err != nil {
 		t.Fatal(err)
 	}
 	f.expect(`core_estimate t 0 5769750 0 {"fields": ["input_tokens", "output_tokens"], "method": "core_upper_bound", "uncapped_charge_micros": 500000}`, usageState, c.RequestID)
@@ -464,7 +464,7 @@ func TestEstimatesAreCappedAndNeedPermission(t *testing.T) {
 
 	f.deferred(unknownUsage)
 	c = f.claim(QueueParked)
-	if closed, err := f.billing.SettleClaim(t.Context(), c, core, success); err != nil || closed.ChargeMicros != 500_000 {
+	if closed, err := f.jobs.SettleClaim(t.Context(), c, core, success); err != nil || closed.ChargeMicros != 500_000 {
 		t.Errorf("got %+v, %v", closed, err)
 	}
 	f.expect("settled success estimate_allowed success - f", requestState, c.RequestID)
@@ -477,19 +477,19 @@ func TestReleaseThenCapture(t *testing.T) {
 	f := newFixture(t)
 	id := f.deferred(unknownUsage)
 	c := f.claim(QueueParked)
-	if err := f.billing.ReleaseClaim(t.Context(), c, success, nil); err != nil {
+	if err := f.jobs.ReleaseClaim(t.Context(), c, success, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := f.state(id)
 	for _, late := range []error{
 		func() error {
-			_, err := f.billing.SettleClaim(t.Context(), c, f.priced(1000, 500), success)
+			_, err := f.jobs.SettleClaim(t.Context(), c, f.priced(1000, 500), success)
 			return err
 		}(),
 		func() error { _, err := f.billing.Settle(t.Context(), id, f.priced(1000, 500), success); return err }(),
-		f.billing.ReleaseClaim(t.Context(), c, success, nil),
-		f.billing.ReviewClaim(t.Context(), c, *review.Reported),
-		f.billing.Expire(t.Context(), id, time.Hour),
+		f.jobs.ReleaseClaim(t.Context(), c, success, nil),
+		f.jobs.ReviewClaim(t.Context(), c, *review.Reported),
+		f.jobs.Expire(t.Context(), id, time.Hour),
 	} {
 		if !errors.Is(late, wallet.ErrClosed) {
 			t.Errorf("after the release: %v", late)
@@ -507,16 +507,16 @@ func TestExpiryThenLateCapture(t *testing.T) {
 	f := newFixture(t)
 	other := f.dispatched() // its hold must survive
 	id := f.dispatched()
-	if err := f.billing.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("expired before its time: %v", err)
 	}
 	f.leaseOver(id)
-	if err := f.billing.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("a lapsed lease alone expired the hold: %v", err)
 	}
 	f.holdOver(id)
 	overdue := f.claim(QueueOverdue)
-	if err := f.billing.Expire(t.Context(), id, time.Hour); err != nil {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	f.expect("released abandoned - - - t", requestState, id)
@@ -528,11 +528,11 @@ func TestExpiryThenLateCapture(t *testing.T) {
 	if _, err := f.billing.Settle(t.Context(), id, f.priced(1000, 500), success); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("inline settlement of an expired hold: %v", err)
 	}
-	if err := f.billing.ReleaseClaim(t.Context(), overdue, success, nil); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.ReleaseClaim(t.Context(), overdue, success, nil); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("release of an expired hold: %v", err)
 	}
 	c := f.claim(QueueExpired)
-	closed, err := f.billing.SettleClaim(t.Context(), c, f.priced(1000, 500), success)
+	closed, err := f.jobs.SettleClaim(t.Context(), c, f.priced(1000, 500), success)
 	if err != nil || !closed.Late || closed.ChargeMicros != 937_500 {
 		t.Fatalf("got %+v, %v", closed, err)
 	}
@@ -542,7 +542,7 @@ func TestExpiryThenLateCapture(t *testing.T) {
 	f.expect("499062500 5769750", walletState)
 	f.expect("warning hold_expired, info late_capture", itemsOf, id)
 	f.expect("request_released, request_settled", eventsOf, id)
-	if _, err := f.billing.SettleClaim(t.Context(), c, f.priced(1000, 500), success); !errors.Is(err, wallet.ErrClosed) {
+	if _, err := f.jobs.SettleClaim(t.Context(), c, f.priced(1000, 500), success); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("second late capture: %v", err)
 	}
 	f.expect("held - -1", holdState, other)
@@ -556,7 +556,7 @@ func TestExpiryThenLateCapture(t *testing.T) {
 	}
 	for _, id := range []uuid.UUID{reviewed, never.ID} {
 		f.holdOver(id)
-		if err := f.billing.Expire(t.Context(), id, time.Hour); err != nil {
+		if err := f.jobs.Expire(t.Context(), id, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -569,16 +569,16 @@ func TestReviewOfAnExpiredHoldEndsTheSearch(t *testing.T) {
 	f := newFixture(t)
 	id := f.dispatched()
 	f.holdOver(id)
-	if err := f.billing.Expire(t.Context(), id, time.Hour); err != nil {
+	if err := f.jobs.Expire(t.Context(), id, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	c := f.claim(QueueExpired)
-	if err := f.billing.ReviewClaim(t.Context(), c, *review.Reported); err != nil {
+	if err := f.jobs.ReviewClaim(t.Context(), c, *review.Reported); err != nil {
 		t.Fatal(err)
 	}
 	f.expect("released abandoned manual_review - - f", requestState, id)
 	f.expect("warning hold_expired, critical usage_above_cap", itemsOf, id)
-	if _, err := f.billing.SettleClaim(t.Context(), c, f.priced(1, 1), success); !errors.Is(err, wallet.ErrClosed) {
+	if _, err := f.jobs.SettleClaim(t.Context(), c, f.priced(1, 1), success); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("captured without a person: %v", err)
 	}
 }
@@ -590,16 +590,14 @@ func TestDeferAfterALostAnswer(t *testing.T) {
 	f := newFixture(t)
 	id := f.dispatched()
 	other := *f
-	config := f.pool.Config()
-	config.ConnConfig.Tracer = &commitTracer{lose: func() {
+	f.billing = New(f.traced(f.pool, &commitTracer{lose: func() {
 		if err := other.billing.Defer(t.Context(), id, unknownUsage); err != nil {
 			t.Error(err)
 		}
-		if err := other.billing.ReleaseClaim(t.Context(), other.claim(QueueParked), success, nil); err != nil {
+		if err := other.jobs.ReleaseClaim(t.Context(), other.claim(QueueParked), success, nil); err != nil {
 			t.Error(err)
 		}
-	}}
-	f.withPool(config)
+	}}))
 	if err := f.billing.Defer(t.Context(), id, unknownUsage); err != nil {
 		t.Errorf("the first try had succeeded: %v", err)
 	}
@@ -629,7 +627,7 @@ func TestItemsStayOneWhileOpen(t *testing.T) {
 	item := Item{Code: "test_code", SubjectType: SubjectWallet, SubjectID: "w", Expected: 1, Observed: map[string]int{"n": 2}, DeltaMicros: &delta, Currency: "BDT", Severity: SeverityInfo}
 	open := func() {
 		t.Helper()
-		if err := AddItem(t.Context(), f.pool, item); err != nil {
+		if err := AddItem(t.Context(), f.worker, item); err != nil {
 			t.Error(err)
 		}
 	}
@@ -640,7 +638,7 @@ func TestItemsStayOneWhileOpen(t *testing.T) {
 	open()
 	f.expect("2", "SELECT count(*)::text FROM reconciliation_items")
 	item.Code, item.Expected = "Not a code", nil
-	if err := AddItem(t.Context(), f.pool, item); err == nil || !strings.Contains(err.Error(), "Not a code") {
+	if err := AddItem(t.Context(), f.worker, item); err == nil || !strings.Contains(err.Error(), "Not a code") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -649,10 +647,8 @@ func TestItemsStayOneWhileOpen(t *testing.T) {
 // clock of the host changes none. No statement may therefore carry a time.
 func TestNoHostTimeReachesTheDatabase(t *testing.T) {
 	f := newFixture(t)
-	config := f.pool.Config()
 	tracer := &argumentTracer{t: t}
-	config.ConnConfig.Tracer = tracer
-	f.withPool(config)
+	f.billing, f.jobs = New(f.traced(f.pool, tracer)), New(f.traced(f.worker, tracer))
 
 	settled, parked, expired := f.dispatched(), f.dispatched(), f.dispatched()
 	_, err1 := f.billing.Settle(t.Context(), settled, f.priced(1, 1), success)
@@ -660,8 +656,8 @@ func TestNoHostTimeReachesTheDatabase(t *testing.T) {
 	err3 := f.billing.Defer(t.Context(), parked, review)
 	f.holdOver(expired)
 	f.claim(QueueOverdue)
-	err4 := f.billing.Expire(t.Context(), expired, time.Hour)
-	_, err5 := f.billing.SettleClaim(t.Context(), f.claim(QueueExpired), f.priced(1, 1), success)
+	err4 := f.jobs.Expire(t.Context(), expired, time.Hour)
+	_, err5 := f.jobs.SettleClaim(t.Context(), f.claim(QueueExpired), f.priced(1, 1), success)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		t.Fatal(err)
 	}
@@ -698,14 +694,14 @@ func TestStaleClaimLosesAgainstDefer(t *testing.T) {
 	if err := f.billing.Defer(t.Context(), id, unknownUsage); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.billing.ReleaseClaim(t.Context(), c, Result{Outcome: OutcomePlatformError}, nil); !errors.Is(err, wallet.ErrClosed) {
+	if err := f.jobs.ReleaseClaim(t.Context(), c, Result{Outcome: OutcomePlatformError}, nil); !errors.Is(err, wallet.ErrClosed) {
 		t.Errorf("released a request for which an estimate may be charged: %v", err)
 	}
 	f.expect("settling - estimate_allowed success - t", requestState, id)
 	f.expect("none", itemsOf, id)
 
 	// Usage of the provider is charged all the same, with the outcome that the process saw.
-	if _, err := f.billing.SettleClaim(t.Context(), c, f.priced(1000, 500), Result{Outcome: OutcomeUpstreamError}); err != nil {
+	if _, err := f.jobs.SettleClaim(t.Context(), c, f.priced(1000, 500), Result{Outcome: OutcomeUpstreamError}); err != nil {
 		t.Fatal(err)
 	}
 	f.expect("settled success estimate_allowed success - f", requestState, id)

@@ -120,7 +120,8 @@ const auditRow = `INSERT INTO audit_logs (id, actor_type, actor_id, org_id, acti
 // The chain is recomputed here without the function of the database. The verification job
 // does the same: the format is a contract between the two.
 func TestTheAuditChainCanBeRecomputedOutsideTheDatabase(t *testing.T) {
-	owner, staff, app := seeded(t)
+	roles, owner := seededRoles(t)
+	staff, app, worker := migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.Worker)
 	for _, values := range []string{
 		`'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`,
 		`'staff', gen_random_uuid(), gen_random_uuid(), 'org.suspend', 'organization', 'x', '192.0.2.1', 'agent; "é"', '{"b": 1, "aa": "é"}', '{"status": null}'`,
@@ -145,7 +146,7 @@ func TestTheAuditChainCanBeRecomputedOutsideTheDatabase(t *testing.T) {
 	expect(t, staff, "", "", fmt.Sprintf(auditRow, `'system', NULL, NULL, 'last', 'b', NULL, NULL, NULL, NULL, NULL`))
 
 	verify := func() string {
-		rows, err := app.Query(t.Context(), `
+		rows, err := worker.Query(t.Context(), `
 			SELECT ARRAY[seq::text, id::text, actor_type, actor_id::text, org_id::text, action, target_type, target_id, ip::text,
 			             user_agent, before::text, after::text, (extract(epoch FROM created_at) * 1000000)::bigint::text],
 			       prev_hash, row_hash FROM audit_logs ORDER BY seq`)
@@ -221,7 +222,7 @@ func TestAuditRowsOfConcurrentTransactionsAreChained(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	linked := query[int](t, migrationstest.Connect(t, roles.App), `
+	linked := query[int](t, migrationstest.Connect(t, roles.Worker), `
 		SELECT count(*) FROM (SELECT seq, prev_hash, created_at, lag(row_hash) OVER w AS before, lag(created_at) OVER w AS earlier,
 		                             row_number() OVER w AS n FROM audit_logs WINDOW w AS (ORDER BY seq)) AS log
 		 WHERE seq = n AND (n = 1 OR prev_hash = before AND created_at >= earlier)`)[0]
@@ -249,12 +250,15 @@ func TestTheReadOnlyRoleCannotHoldUpTheAuditLog(t *testing.T) {
 }
 
 func TestExportedHeadsAndSecurityEvents(t *testing.T) {
-	owner, _, app := seeded(t)
+	roles, owner := seededRoles(t)
+	app, worker := migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.Worker)
 	const head = "INSERT INTO audit_head_exports (seq, row_hash) VALUES (%d, sha256('a'))"
-	expect(t, app, foreignKeyMissing, "audit_head_exports_seq_fkey", fmt.Sprintf(head, 1)) // a head of no row
-	expect(t, app, "", "", fmt.Sprintf(auditRow, "'user', gen_random_uuid(), NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL"), fmt.Sprintf(head, 1))
-	expect(t, app, uniqueViolation, "audit_head_exports_pkey", fmt.Sprintf(head, 1))
-	expect(t, app, checkViolation, "row_hash_check", "INSERT INTO audit_head_exports (seq, row_hash) VALUES (2, 'short')")
+	expect(t, worker, foreignKeyMissing, "audit_head_exports_seq_fkey", fmt.Sprintf(head, 1)) // a head of no row
+	expect(t, app, "", "", fmt.Sprintf(auditRow, "'user', gen_random_uuid(), NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL"))
+	expect(t, app, noPrivilege, "audit_head_exports", fmt.Sprintf(head, 1))
+	expect(t, worker, "", "", fmt.Sprintf(head, 1))
+	expect(t, worker, uniqueViolation, "audit_head_exports_pkey", fmt.Sprintf(head, 1))
+	expect(t, worker, checkViolation, "row_hash_check", "INSERT INTO audit_head_exports (seq, row_hash) VALUES (2, 'short')")
 
 	const event = "INSERT INTO security_events (id, kind, actor_type, detail) VALUES (gen_random_uuid(), '%s', '%s', '%s')"
 	expect(t, app, "", "", fmt.Sprintf(event, "login_failed", "user", `{"reason": "unknown"}`))
@@ -265,7 +269,7 @@ func TestExportedHeadsAndSecurityEvents(t *testing.T) {
 	expect(t, owner, "", "", `INSERT INTO security_events (id, kind, actor_type, created_at)
 		SELECT gen_random_uuid(), 'login_failed', 'user', now() - make_interval(days => days) FROM unnest(ARRAY[89, 91, 400]) AS days`)
 	const removed = "SELECT delete_expired_security_events()"
-	if first, second := query[int](t, app, removed)[0], query[int](t, app, removed)[0]; first != 2 || second != 0 {
+	if first, second := query[int](t, worker, removed)[0], query[int](t, worker, removed)[0]; first != 2 || second != 0 {
 		t.Errorf("removed %d, then %d events, want 2 and 0", first, second)
 	}
 	if left := query[int](t, owner, "SELECT count(*) FROM security_events")[0]; left != 2 {

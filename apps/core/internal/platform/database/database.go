@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,11 @@ import (
 
 const connectTimeout = 5 * time.Second
 
+// maxPoolConns bounds a pool, whose size follows the number of CPUs by default: each role has a limit
+// of connections (deploy/compose/postgres/init.sql). A working default; pool_max_conns in the address
+// replaces it.
+const maxPoolConns = 8
+
 // errInvalidURL replaces the parser's own error, which quotes the connection string.
 var errInvalidURL = errors.New("the database URL is not valid")
 
@@ -26,6 +32,9 @@ func OpenPool(ctx context.Context, db config.Database) (*pgxpool.Pool, error) {
 	c, err := pgxpool.ParseConfig(db.Reveal())
 	if err != nil {
 		return nil, errInvalidURL
+	}
+	if !strings.Contains(db.Reveal(), "pool_max_conns") {
+		c.MaxConns = min(c.MaxConns, maxPoolConns)
 	}
 	prepare(c.ConnConfig)
 	c.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

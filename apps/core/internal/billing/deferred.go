@@ -222,6 +222,7 @@ const (
 type Claim struct {
 	RequestID       uuid.UUID
 	AttemptID       uuid.UUID
+	ProviderModelID uuid.UUID
 	GatewayInstance string
 	Queue           Queue
 
@@ -300,7 +301,7 @@ func (b *Billing) Claim(ctx context.Context, queue Queue, limit int) ([]Claim, e
 		       settle_after = now() + interval '5 seconds' * least(60, power(2, least(r.settle_attempts, 6)))
 		  FROM due JOIN wallet_reservations h ON h.request_id = due.id
 		 WHERE r.id = due.id
-		RETURNING r.id, r.attempt_id, coalesce(r.gateway_instance, ''), r.status <> 'reserved',
+		RETURNING r.id, r.attempt_id, r.provider_model_id, coalesce(r.gateway_instance, ''), r.status <> 'reserved',
 		          coalesce(r.settle_rule, 'provider_usage_only'), coalesce(r.termination_cause, ''), r.settle_attempts,
 		          coalesce(r.pending_outcome, ''), coalesce(r.http_status, 0), coalesce(r.error_type, ''),
 		          coalesce(r.error_code, ''), coalesce(r.fault_domain, ''), coalesce(r.upstream_status, 0),
@@ -316,7 +317,7 @@ func (b *Billing) Claim(ctx context.Context, queue Queue, limit int) ([]Claim, e
 		c := Claim{Queue: queue}
 		r := &c.Result
 		var firstByteMillis int64
-		err := row.Scan(&c.RequestID, &c.AttemptID, &c.GatewayInstance, &c.Dispatched, &c.Rule, &c.Cause, &c.Attempts,
+		err := row.Scan(&c.RequestID, &c.AttemptID, &c.ProviderModelID, &c.GatewayInstance, &c.Dispatched, &c.Rule, &c.Cause, &c.Attempts,
 			&r.Outcome, &r.HTTPStatus, &r.ErrorType, &r.ErrorCode, &r.FaultDomain, &r.UpstreamStatus,
 			&r.Served.Provider, &r.Served.Model, &firstByteMillis,
 			&c.Quote, &c.Quote.HoldMicros, &c.Currency, &c.OutputEstimate, &c.EvidenceOver, &c.Overdue)

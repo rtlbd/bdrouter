@@ -1,0 +1,6 @@
+# An override for tests/e2e: the gateway reads a configuration that the tests write, which has one model
+# more than the tracked one. The mount replaces that of the development environment.
+services:
+  bifrost:
+    volumes:
+      - ${E2E_GATEWAY_CONFIG:?}:/app/data/config.json:ro

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
 	"github.com/rtlbd/bdrouter/apps/core/internal/wallet"
@@ -25,6 +26,7 @@ import (
 const (
 	batchSize     = 50
 	lookupTimeout = 10 * time.Second
+	stopTimeout   = 5 * time.Second // to stop the routes of a provider model
 
 	// lateEvidence is how long the worker looks for evidence after a hold has expired.
 	lateEvidence = 24 * time.Hour
@@ -39,6 +41,7 @@ const (
 type Service struct {
 	billing   *billing.Billing
 	prices    pricing.Book
+	catalog   catalog.Catalog
 	evidence  aigateway.EvidenceReader
 	intervals config.Intervals
 	log       *slog.Logger
@@ -54,6 +57,7 @@ func New(pool *pgxpool.Pool, evidence aigateway.EvidenceReader, intervals config
 	s := &Service{
 		billing:   billing.New(pool),
 		prices:    pricing.Book{Pool: pool},
+		catalog:   catalog.Catalog{Pool: pool},
 		evidence:  evidence,
 		intervals: intervals,
 		log:       log,

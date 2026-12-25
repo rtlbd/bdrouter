@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
-| Date | 2026-12-20; Phase 1, Phase 2 and Phase 3 notes added 2026-12-24; the database role of staff (P3-16) added 2026-12-25 |
+| Phase | 0 (architecture planning); updated in Phases 1 to 4 |
+| Date | 2026-12-20; Phase 1, Phase 2 and Phase 3 notes added 2026-12-24; the database role of staff (P3-16) and the Phase 4 notes added 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -14,14 +14,17 @@ are, which controls are required at each boundary, how secrets are handled, what
 security risks remain open. It is a design document. The repository holds a development environment, CI workflows,
 migrations, contract tests of the gateway and a Core that bills chat requests, streamed or not, against a mock
 provider. Since Phase 3 it also holds customer accounts, API keys, limits, staff accounts with approvals, the audit
-chain and a staff console. The console pages for customers are not built, and neither is the staging milestone of
-Phase 2. There is still no production server, domain, hosting environment, payment gateway, provider account, email
-provider or customer. A control below is a requirement, not a description of something that runs, unless a note
-marked **Phase 1 status**, **Phase 2 status** or **Phase 3 status** says that it exists. Nothing here assumes a
-domain or a server; base URLs are written as placeholders such as `{INFERENCE_BASE_URL}`.
+chain and a staff console, and since Phase 4 the catalog, prices, settings and a watch over the gateway. The console
+pages for customers are not built, and neither is the staging milestone of Phase 2. There is still no production
+server, domain, hosting environment, payment gateway, provider account, email provider or customer. A control below is
+a requirement, not a description of something that runs, unless a note marked **Phase 1 status** to **Phase 4 status**
+says that it exists. Nothing here assumes a domain or a server; base URLs are written as placeholders such as
+`{INFERENCE_BASE_URL}`.
 
-Every number that Phase 3 chose is a **working default, awaiting the owner**. This holds for all lifetimes, limits,
-waits, counts and intervals below, also where the words are not repeated.
+Every number that Phase 3 or Phase 4 chose is a **working default, awaiting the owner**. This holds for all lifetimes,
+limits, waits, counts and intervals below, also where the words are not repeated. What a note of Phase 4 says about
+the gateway was tested against the pinned image with the mock provider, never against a real provider: CT-17 has not
+run.
 
 This document owns the security architecture, the secrets inventory, the privacy and data-retention
 proposals, the abuse-response procedure and the security risk register. Topics owned by other documents
@@ -67,7 +70,7 @@ A fact that running the gateway confirmed or contradicted keeps its Phase 0 labe
 made on 2026-12-24 on the image `maximhq/bifrost:v2.9.2` with the digest
 `sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e`. A note without a test id is a single
 observation and not a contract-test result. A contract test with a deviation is a failure, also when its
-consequence is agreed; section 7.13 gives the outcomes.
+consequence was defined in advance; section 7.13 gives the outcomes.
 
 The overview tables in sections 2, 3, 17 and 19 repeat Bifrost facts in short form. The label for each fact
 is given where the fact is explained, mainly in sections 6 and 7.
@@ -314,7 +317,7 @@ deliberately compact; the controls are specified in the sections named in the la
 | TB-2 | R | Staff member denies an action | Hash-chained audit log with an externally exported chain head | 14.1 |
 | TB-2 | I | Staff browse tenant data without need | Permission matrix, no impersonation, no stored content; reads of customer data are audited | 5.4, 5.6 |
 | TB-3 | S | Anything that can reach Bifrost with a profile credential spends platform keys with no Core billing | Bifrost port never published, segmented network, credential held only by `core-edge` and `core-worker`, reconciliation of gateway logs without a Core request (R3b) | 7, 8, 14.3 |
-| TB-3 | T | Gateway configuration changed through its admin API or dashboard | Configuration file authoritative on every start; drift check; admin credential only in `core-worker` | 7.3, 7.4 |
+| TB-3 | T | Gateway configuration changed through its admin API or dashboard | Configuration file authoritative on every start; drift check (since Phase 4, section 7.4 says what it compares); admin credential only in `core-worker` | 7.3, 7.4 |
 | TB-3 | T | Gateway silently alters a request (drops the output cap, converts the request type) | Compatibility plugin fully disabled; adapter treats any reported drop or conversion as a gateway fault | 6.3, 7.7 |
 | TB-3 | I | Admin API discloses credentials; gateway metadata reaches customers | Admin credential custody; response re-encoding | 7.3, 6.6 |
 | TB-3 | D | Bifrost is a single replica and can fail or be restarted | Core returns 503 and releases holds; drain mode for planned restarts | 7.12 |
@@ -322,8 +325,8 @@ deliberately compact; the controls are specified in the sections named in the la
 | TB-4 | T | Valkey poisoning (forged cache entry, flipped revocation, reset counters) | Sealed cache entries with a Core-held MAC key and a Core-enforced maximum age; no money or identity decisions from Valkey alone | 4.3, 9.3 |
 | TB-4 | T | Rewriting ledger or audit history | The running processes do not have the owner role; no UPDATE/DELETE grants, triggers, hash chain | 9.1, 9.2, 14.1 |
 | TB-4 | I | Database dump or backup theft | Secrets stored as hashes or ciphertext; encrypted backups; keys held outside the backup | 9.4, 16.1 |
-| TB-4 | E | A flaw in a customer process writes a staff account, an approval, a limit or a price | A database role of its own for the staff processes (`bdrouter_staff`); `bdrouter_app` has no right on the staff tables and only reads what staff decide | 9.1 |
-| TB-4 | T | A flaw in a customer process changes a balance without a ledger entry and hides it from reconciliation | **Open.** `edge`, `api` and `worker` share `bdrouter_app`. A role of its own for the worker is planned as the first step of Phase 4 | 9.1 |
+| TB-4 | E | A flaw in a customer process writes a staff account, an approval, a limit or a price | A database role of its own for the staff processes (`bdrouter_staff`); `bdrouter_app` has no right on the staff tables and only reads what staff decide. The one thing it can do is to take a model out of service | 9.1 |
+| TB-4 | T | A flaw in a customer process changes a balance without a ledger entry | **Not prevented, but found.** `bdrouter_app` can still write a balance. Since Phase 4 the worker has a role of its own (`bdrouter_worker`), so a customer process can no longer hide the change from reconciliation | 9.1 |
 | TB-4 | E | The `bifrost` database role reaching Core's tables, or the reverse | No cross-database grants; connection rights restricted per role | 9.1 |
 | TB-4 | D | PostgreSQL unavailable | Fail closed for new requests; settlement recovers from the reservation lease and gateway evidence | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | TB-5 | I | Customer prompts are sent to third-party providers | By design; disclosed as sub-processing; provider-side storage disabled where the provider honours it | 12.4 |
@@ -393,8 +396,9 @@ those documents implement.
   because the browser then enforces these properties: `__Host-bdrouter_session` for customers (`SameSite=Lax`) and
   `__Host-bdrouter_staff_session` for staff (`SameSite=Strict`).
 - A login, the verification of the address and a password reset also set `__Host-bdrouter_device` for ninety days. It
-  is no credential and opens nothing. It is bound to the email address and gives this browser a count of its own for failed
-  logins, so that a stranger who types wrong passwords cannot keep the owner out. It stays after a logout, so it is personal data (section 12.2).
+  is no credential and opens nothing. It is bound to the email address and gives this browser a count of its own for
+  failed logins, so that a stranger who types wrong passwords cannot keep the owner out. It stays after a logout, so
+  it is personal data (section 12.2).
 - The recommended deployment (ADR-30) serves the console and the management API from one origin with
   path routing, so cookies can be `SameSite=Lax` and no cross-origin resource sharing (CORS) is needed. If
   the owner later chooses separate origins, CORS must use an exact-origin allow-list with credentials for
@@ -805,9 +809,23 @@ in `security_events`.
 
 **Phase 3 status.** The endpoints for staff, organizations, users, limits, wallets and ledger (view), requests,
 approvals and the audit log exist, and each checks its permission before the handler runs. A test compares the
-permissions with the contract (`TestTheMatrixIsEnforcedCellByCell`). Catalog, prices, top-ups, reconciliation and
-settings have no endpoint yet, so those rows are requirements. Users follow the row for organizations: all roles view
-them, `owner` and `support` disable them.
+permissions with the contract (`TestTheMatrixIsEnforcedCellByCell`). Users follow the row for organizations: all roles
+view them, `owner` and `support` disable them.
+
+**Phase 4 status.** The endpoints for the catalog, routes and probes, prices and exchange rates, settings, drain mode and
+the health of the gateway exist too. Top-ups and reconciliation have none yet, so those rows are requirements. How the
+rows were read:
+
+- A probe is requested by `owner` and `catalog`. All roles see the health of the gateway.
+- `finance` and `owner` decide about prices and rates, and withdraw a planned version. `catalog` can request a price, not
+  approve one, and withdraws its own request.
+- Only `owner` changes a setting. `owner` and `finance` can approve the raise of a guard (section 5.5); otherwise a
+  company with one owner could never raise one.
+- `support` still has no `finance` rights: it decides about limits only.
+
+One person of the role `catalog` or `owner` can say that a provider model keeps its output cap and reports its usage. The
+request needs a reason, is refused with 409 when the row changed since it was read, and leaves an audit row. That CT-17
+ran before is a rule for people: Core cannot see it.
 
 ### 5.5 Maker-checker and single-operator mode
 
@@ -823,6 +841,7 @@ it. In BDRouter the pending change is a row in `approval_requests`, not a conven
 | `price_change` | A new provider-cost or customer price version |
 | `fx_change` | A new exchange-rate version |
 | `org_limit_change` | Changing an organization's rate or concurrency limits |
+| `setting_change` | Raising a setting that bounds what one person may do alone: `price_guard_rail_bps` or `single_operator_daily_cap_micros` |
 
 ```mermaid
 stateDiagram-v2
@@ -867,29 +886,50 @@ Rules:
 **Single-operator mode.** A new business may have only one staff member. `single_operator = true` on an
 approval is allowed only while exactly one active staff user exists, and only under a per-day amount cap
 (`system_settings.single_operator_daily_cap_micros`). It never applies to a price or FX change beyond the
-guard-rail percentage. Both limits are `system_settings` values that the `owner` role changes with
-immediate effect and without an approval request (section 5.4). No API changes a setting yet; until Phase 4 only the
-role that owns the schema can write one. While single-operator mode applies, the one
-operator can therefore widen the guard-rail percentage or the daily cap before approving their own request.
-In v1 every change of either setting is audited, is listed in the daily review and raises an alert
-(section 14.3). A stronger control, in which such a change must itself wait for a second staff user, is an
-open design question tied to OD-17 (section 20.2, item 19). Every single-operator approval appears in a
-daily review list, together with the reviews of customer top-up claims. This is a temporary exception with
-weaker protection against insider error and misuse; when it ends is an owner decision (OD-17). The risk is
-recorded as SR-13 in section 17.
+guard-rail percentage. Both limits are `system_settings` values. Since Phase 4 two people are needed to **raise** either
+of them (kind `setting_change`), and one person alone never is enough, whatever the mode; otherwise the one operator
+could widen a limit and then approve their own request. The `owner` role lowers them with immediate effect. This is a
+working default, awaiting the owner (OD-17; section 20.2, item 19). Every change is audited, is listed in the daily
+review and raises an alert (section 14.3). Every single-operator approval appears in a daily review list, together
+with the reviews of customer top-up claims. This is a temporary exception with weaker protection against insider error
+and misuse; when it ends is an owner decision (OD-17). The risk is recorded as SR-13 in section 17.
 
-**Phase 3 status.** The mechanism is built (`apps/core/internal/approvals`), and one kind uses it: `org_limit_change`.
-No request with an amount can be made yet. These rules are in force:
+**Phase 3 status.** The mechanism is built (`apps/core/internal/approvals`). Four kinds use it: `org_limit_change`, and
+since Phase 4 `price_change`, `fx_change` and `setting_change`. No request with an amount can be made yet. These rules
+are in force:
 
 | Rule | Detail |
 |---|---|
 | The requester never approves or rejects | Withdrawing one's own request is possible |
 | Approving alone | Only while exactly one staff user is active, and not before one week after another one was disabled in the Admin API. The approval is marked `single_operator` |
-| Cap when alone | `single_operator_daily_cap_micros` per currency and day (UTC). It is 0 as delivered, so nothing with an amount can be approved alone. A limit change has no amount, so the cap does not bound it |
+| Cap when alone | `single_operator_daily_cap_micros` per currency and day (UTC). It is 0 as delivered, so nothing with an amount can be approved alone. A change of a limit, a price or a rate has no amount, so the cap does not bound it. For prices and rates the guard rail does |
 | New accounts do not count as a second person | An approval is refused while the requester or the approver is an account that was created, enabled, disabled or given a role in the Admin API within the last week. Such an account can still request, reject and cancel, because nothing changes by it. Accounts made on the command line take part at once |
 | Expiry | An undecided request expires after 168 hours (`approval_lifetime_hours`) |
-| The change must still fit | If the limits changed after the request was made, the approval is refused with 409 and the request stays pending |
+| The change must still fit | If the limits, the price, the rate or the setting changed after the request was made, the approval is refused with 409 and the request stays pending |
+| The guard rail | Nobody approves their own request when the price or the rate changes by more than `price_guard_rail_bps` (5 %), and in the further cases below |
 | Decided is decided | A trigger refuses every change of a decided request, and every change of what was requested, for every role |
+
+**Phase 4 status: prices, rates and settings** (`apps/core/internal/pricebook`, `apps/core/internal/control`).
+
+- *A second person is always needed* for the first version of a price or rate, a change of the way a price is made, an
+  amount that appears, disappears, becomes zero or was zero, a version that replaces a planned one, and a list price or
+  rate at which a route, active or not, would sell below cost, or further below it than before, now or by a plan. When a
+  plan is put off, the time in between counts too. Small steps do not add up: the change is
+  measured from the last version that two people approved ([BILLING_DESIGN.md](./BILLING_DESIGN.md) section 3.6).
+- *One person can record a higher provider price*, also when a model then sells below cost, because it is a fact and
+  not a decision. It raises the alert `below_cost`, and a stopped route that would sell below cost at this price does not
+  start until two people approve the list price again.
+- *One person can withdraw a planned version* (`owner` or `finance`), except in its last minute. It is audited and
+  raises the alert `plan_withdrawn`, and `below_cost` as well when a route then loses. Withdrawals wait for each other, so
+  two at the same moment cannot both miss a loss (`TestTwoWithdrawalsAtOnce`).
+- *The guard rail is measured for each price alone.* A change of the provider price, of the mark-up and of the rate at
+  the same time can move what a customer pays by up to 15.8 % (1.05 three times).
+- *One person can raise* `fx_max_age` and the level of the spend alarm. Each raises the alert `money_guard_changed`.
+  Whether they belong under two people as well is open (section 20.2, item 19).
+
+The tests are `TestTheGuardRailOfOnePerson`, `TestSmallStepsDoNotAddUp`, `TestWhatAlwaysNeedsASecondPerson`,
+`TestBelowCost` and `TestOnePersonWithdrawsAPlan` (`pricebook`), and `TestARaiseNeedsTwoPeople` and
+`TestAnApprovalOfAnOldValueIsNotApplied` (`control`).
 
 What these rules do not prevent, stated plainly:
 
@@ -900,10 +940,14 @@ What these rules do not prevent, stated plainly:
   an alert.
 - An `owner` who disables everybody else can approve alone after a week.
 - The database does not count people. Whoever controls a staff process, or has the password of `bdrouter_staff`, can
-  decide a request in the name of any staff user. A customer process can no longer do this (section 9.1).
-- The daily review list is `GET /admin/v1/approvals?single_operator=true`. Nobody is reminded to read it, and it does
-  not name approvals between two accounts of one person. The review by hand is therefore also about
-  `staff_user.created` and `staff_user.updated`.
+  decide a request in the name of any staff user, insert the version of a price for it, and raise a guard with no request
+  at all. A customer process can do none of this (section 9.1). **That two people are needed is a rule of Core, not of
+  the database.**
+- The daily review is a page of the staff console. It has the approvals of a single operator
+  (`GET /admin/v1/approvals?single_operator=true`), the requests to raise a guard, and the settings that one person
+  changed (audit action `system_setting.updated`). Nobody is reminded to read it, and it does not name approvals between
+  two accounts of one person. It does not show new or changed staff accounts either. The review by hand is therefore
+  also about the audit actions `staff_user.created` and `staff_user.updated`.
 
 The tests are next to the code. They include decisions at the same time (`TestOneOfManyDecisionsCounts`,
 `TestTheCapHoldsForDecisionsAtTheSameTime`, `TestTwoOwnersCannotDisableEachOther`).
@@ -947,8 +991,8 @@ is specified in [ARCHITECTURE.md](./ARCHITECTURE.md); the public contract is in
 
 Requests rejected before a hold exists (400, 401, 402, 403, 404, 413, 429, and 503 for drain mode,
 unavailable pricing or an unavailable model) store nothing per request; they are to be counted in
-`request_rejections_hourly`, and security-relevant ones recorded in `security_events`. Phase 3 status: every step above
-exists except the drain-mode check and the check of the age of the exchange rate (no maximum age is chosen yet).
+`request_rejections_hourly`, and security-relevant ones recorded in `security_events`. Phase 4 status: every step above
+exists. A rate older than `fx_max_age` (168 hours after it began) gives 503 `pricing_unavailable` before a hold.
 `security_events` gets one row for a burst of refused keys (section 14.2); `request_rejections_hourly` does not exist
 yet, so a single refusal leaves only metrics. The per-IP limiter, the key checks and the limits on requests come before
 the body is read; the limit on tokens comes after pricing and before the hold.
@@ -965,17 +1009,33 @@ Chat completions in v1 (the authoritative table is in [API_SPECIFICATION.md](./A
 
 | Handling | Parameters | Security reason |
 |---|---|---|
-| Forwarded | `model`, `messages` (text parts; image parts only as `data:` URIs and only for vision-capable models), `stream`, `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `response_format` (`json_object` or `json_schema`, when the model is capable), `tools` (type `function` only), `tool_choice`, `parallel_tool_calls`, `reasoning_effort` (when capable) | Cost is covered by input and output token prices |
+| Forwarded, when the conditions below the table are met | `model`, `messages` (text parts; image parts only as `data:` URIs and only for vision-capable models), `stream`, `temperature`, `top_p`, `stop`, `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `response_format` (`json_object` or `json_schema`, when the model is capable), `tools` (type `function` only), `tool_choice`, `parallel_tool_calls`, `reasoning_effort` (when capable) | Cost is covered by input and output token prices |
 | Normalised by Core | `max_tokens` / `max_completion_tokens` → one effective cap, sent upstream as `max_completion_tokens`; `stream_options.include_usage` → recorded; it controls only whether Core emits the usage chunk to the client (the gateway always collects usage) | The customer cannot remove the cap or switch off usage collection |
-| Rejected with 400 `unsupported_parameter` | `n` > 1, `service_tier`, `store`, `audio`, `modalities` other than `["text"]`, non-function tools, `web_search_options`, `prediction`, `prompt_cache_retention`, `fallbacks`, http(s) content URLs, any unknown field | Each multiplies cost, adds an unpriced fee, stores content at the provider, or steers the gateway |
+| Rejected with 400 `unsupported_parameter` | `n` > 1, `service_tier`, `store`, `audio`, `modalities` other than `["text"]`, non-function tools, `web_search_options`, `prediction`, `prompt_cache_retention`, `fallbacks`, `logprobs`, `top_logprobs`, http(s) content URLs, any unknown field | Each multiplies cost, adds an unpriced fee, stores content at the provider, or steers the gateway |
 | Dropped silently | `user`, `safety_identifier`, `metadata` | Customer-chosen identifiers are not passed to providers under the platform's account |
 
 For embeddings, `input` is a string or an array of strings (token-array input is rejected), with configured
 maxima for item count and bytes.
 
 **Phase 2 status.** The allow-list exists for chat with text parts, with and without streaming. Unknown members,
-repeated members and members in another letter case get 400. Image parts, tools and `response_format` are refused as
-not supported yet.
+repeated members and members in another letter case get 400.
+
+**Phase 4 status.** Tools, response formats, images and reasoning effort are open under two conditions: the model of the
+route has the capability in the catalog, and a contract test has shown on the wire that the pinned gateway passes the
+form on unchanged. Without either the answer is 400 `unsupported_parameter`, before a price is read or a hold is
+placed. The list of the forms, each with its test, is `apps/core/internal/catalog/shapes.go`; a form that is not in it
+is closed (`TestAShapeIsClosedUntilATestOpensIt`, `TestParametersReachTheGateway`,
+`TestUnsupportedParametersLeaveNoTrace`).
+
+- *CT-29 (failed)* found that the gateway changes some forms without a report. They are closed for every model: a forced
+  `tool_choice`, and `reasoning_effort` with `none`, `minimal`, `xhigh` or `max`. The dispositions are proposals.
+- The gateway decides by the **name** of the model whether it removes `temperature` and `top_p` or a forced choice.
+  Whoever sets the capability `sampling` must therefore know the name (CT-20, CT-29). Nothing compares the catalog
+  with the gateway in this point.
+- `logprobs` and `top_logprobs` stay closed.
+- A `$ref` in a schema must begin with `#`, so the provider has nothing to fetch.
+- The names of functions and their arguments are content of the customer. Core stores neither. The gateway keeps the
+  names in its log (section 12.1).
 
 `fallbacks` deserves a note: it is a body field through which a caller can tell Bifrost to try other
 providers (BF-55, Verified (main; identifier present at tag)). Core rejects it from customers and never
@@ -992,7 +1052,9 @@ unpredictable.
   `max_completion_tokens`. The hold is computed from that cap, so the worst-case output cost is reserved
   before dispatch. The applied cap is returned to the customer in `x-bdrouter-max-output-tokens`.
 - A model may be listed only if its cap has been shown to be honoured by the real provider
-  (`provider_models.cap_verified`, set by contract test CT-17, a smoke test against the real provider).
+  (`provider_models.cap_verified`, set by a person after contract test CT-17, a smoke test against the real provider).
+  Since Phase 4 the database starts no route and no model without it, and takes the mark back when the model may do more
+  than before (section 9.2).
 - Bifrost contains a compatibility plugin that is on by default when its flags are omitted and that may
   convert a chat request to another API, drop parameters that a vendor datasheet marks unsupported —
   including `max_completion_tokens` — and rewrite parameter values (BF-63, Verified (tag)). BDRouter sets
@@ -1010,6 +1072,14 @@ smaller value is raised or refused is a proposal that awaits the owner (P1-01 in
 The second line of defence has a limit: when the provider answers with an error, the gateway does not report a
 dropped parameter, and it never reports a cap that its value-converting flag lowered. The flags must stay false.
 
+**Phase 4 status: what happens when the cap does not hold.** Three processes can find it: `core-edge` in an answer,
+`core-worker` when it settles, and `core-worker` in a probe or drift check. Either the gateway reports that it dropped
+the cap, or the provider reports more output than was allowed. The function `withdraw_output_cap()` then takes back
+`cap_verified`, stops every route of the provider model, makes their check results `failed` and writes the audit row
+`provider_model.cap_withdrawn`, in one step. No passed probe undoes this: a person has to verify the cap again, a
+probe has to pass, and a person activates the route (`TestAnOutputCapIsWithdrawn`, `TestWithdrawCap`,
+`TestTheWayBackAfterAWithdrawnCap`). If the function cannot be called, the alert `route_not_disabled` says so.
+
 ### 6.4 Content URLs and server-side request forgery
 
 Bifrost can fetch customer-supplied content URLs (for example image URLs) from its own network position for
@@ -1020,9 +1090,11 @@ bandwidth that is not billed.
 
 v1 rule: **Core rejects every `http://` and `https://` URL inside message content.** Images are accepted
 only as `data:` URIs, only for models with the vision capability, and their size feeds the input estimate
-through a worst-case per-image token figure. Any protection that may exist inside Bifrost's own fetch code
-is not relied on. If remote URLs are offered later, Core must fetch them itself through a dedicated egress
-path with its own allow and deny rules, size cap and billing, and pass bytes to the gateway.
+through a worst-case per-image token figure. Since Phase 4 this is built: a model without the number `image_input_tokens`
+in the catalog takes no image. Nobody has checked such a number against a real provider. Any protection that may exist
+inside Bifrost's own fetch code is not relied on. If remote URLs are offered later, Core must fetch them itself
+through a dedicated egress path with its own allow and deny rules, size cap and billing, and pass bytes to the
+gateway.
 
 Defence in depth: Bifrost's outbound network access is restricted to the configured provider hosts and the
 datasheet mirror (section 8.3), so even an unexpected fetch cannot reach arbitrary destinations.
@@ -1069,8 +1141,8 @@ headers have the effects that make the list necessary.
   removes the output cap, even with every flag false. `x-bf-passthrough-extra-params` sends unknown body fields to
   the provider. Only an allow-list protects against a header that nobody has found yet.
 - A duplicate request id is worse than read: when the two calls overlap, the one that ends last can overwrite the
-  tokens of the finished row of the other, and nothing counts it. The predefined consequence applies: uniqueness is enforced in Core only,
-  and an `attempt_id` is never used twice.
+  tokens of the finished row of the other, and nothing counts it. The predefined consequence applies: uniqueness is
+  enforced in Core only, and an `attempt_id` is never used twice.
 
 ### 6.6 Response re-encoding and Core-authored errors (ADR-04, ADR-13)
 
@@ -1168,8 +1240,11 @@ fire before Core's 300 s. Three points differ from the reading:
 
 **Phase 2 status.** Core ends a call after `max_request_duration` (300 s, a system setting) and a stream that is silent
 for 90 s after its first event. Rule 8 of the configuration lint computes the longest time that Bifrost can take, with
-the retries and the keys, and refuses a template that exceeds 300 s, or whose idle timeout is not below Core's. It does
-not see a smaller `max_request_duration` in the database, nor the time that a request waits in the gateway's queue.
+the retries and the keys, and refuses a template that is too slow, or whose idle timeout is not below Core's. It does not
+see the time that a request waits in the gateway's queue.
+
+**Phase 4 status.** The Admin API accepts 270 to 300 s for `max_request_duration`, and rule 8 calculates with the 270 s,
+because the lint cannot see the database.
 
 When Valkey is unavailable, Core falls back to a conservative in-process limiter. Money safety never depends
 on Valkey: the wallet hold is taken in PostgreSQL.
@@ -1201,7 +1276,23 @@ table lists the known patterns and the control for each. The billing mechanics a
 | Drive the wallet negative through an estimator shortfall and abandon the account | Upper-bound estimate plus safety margin; overage metric and alert; the organization is blocked from new requests while its available balance is zero or negative; no free credit in v1 |
 | Trigger gateway retries that are billed upstream several times | `max_retries` is 1, and one key per provider at first, because each further key allows a further call (6.7); Core makes one gateway call per customer request (ADR-12); absorbed cost is recorded and reconciled |
 | Farm free credit with throw-away accounts | No automatic sign-up or promotional credit in v1 (OD-06) |
-| Exhaust a platform provider key for everyone | Per-organization rate and concurrency limits; per-provider spend-rate alarm computed from Core's usage records |
+| Exhaust a platform provider key for everyone | Per-organization rate and concurrency limits; per-provider spend-rate alarm (below) |
+| Send an image, tool schemas or a long reasoning task whose tokens the estimate misses | The estimate counts schemas and calls by their bytes and each image with the number of the catalog; reasoning tokens are output and stay below the cap |
+
+**Phase 4 status: the spend-rate alarm** (`apps/core/internal/gatewaywatch/spend.go`). Every minute the worker adds up
+what each provider cost in the last hour and compares it with `provider_spend_alarm_usd_micros` (20 USD per provider
+and hour). The sum has three parts: what the usage records hold, charged or absorbed; the worst case of requests whose
+cost nobody knows yet; and the calls that Core made for itself, from the marked records of the gateway.
+
+- **The alarm only alerts. It stops nothing**, and nobody receives the alert until monitoring exists (section 14.4).
+- Without the gateway's records the third part is missing. The alarm says so (`spend_evidence_unavailable`) and judges
+  the rest.
+- It believes Core. A customer process that somebody has taken over can write usage records with a cost that is too low.
+  A provider key that is used outside BDRouter does not appear at all. For both only the invoice of the provider helps
+  (R4, not built).
+
+The tests are `TestTheSpendAlarm`, `TestCostThatWaitsForSettlement`, `TestReleasedRequestsStayInTheAlarm` and
+`TestTheSpendAlarmWithoutTheGateway`.
 
 Residual risk in v1: per-key spend limits do not exist yet. A stolen key can therefore spend up to its
 organization's available balance, and by holding funds in many concurrent requests it can temporarily starve
@@ -1317,10 +1408,11 @@ Rules:
 - The worker logs in once with `POST /api/session/login` and reuses the session cookie, logging in again on
   a 401. HTTP Basic is not used on hot paths because it runs a bcrypt comparison on every request (BF-69,
   Verified (tag)).
-- Core only reads through the admin API: single log rows, log rows by time window, the dropped-log counter
-  and health (the log routes are BF-45 and the dropped-log counter route is BF-67; both Verified (tag) for
-  the routes). Core never writes to `/api`. The one exception is an optional, one-time provisioning call by
-  operators to switch off the announcements feed (7.10).
+- Core only reads through the admin API: single log rows, log rows by time window, the dropped-log counter, health
+  and, since Phase 4, the configuration, the number of skills and the prompt folders for the drift check (the log
+  routes are BF-45 and the dropped-log counter route is BF-67; both Verified (tag) for the routes). Core never writes
+  to `/api`. The one exception is an optional, one-time provisioning call by operators to switch off the announcements
+  feed (7.10).
 - The dashboard is not used. Operators change the gateway through the configuration file and a restart
   (ADR-29).
 
@@ -1333,13 +1425,19 @@ tampering.
 endpoint. It keeps one session, logs in again at most once per call, and after a failed login waits 1 second, doubling
 up to 1 minute. Tests against the pinned image cover the reading and an outage of the gateway's database.
 
+**Phase 4 status.** It reads three more things for the watch over the gateway: the log rows of platform calls by time
+window, `GET /api/config` with the skills and prompt folders, and the counter for `GET /admin/v1/gateway/health`. Of the
+configuration only the names of settings that differ leave the adapter, never a value. They go to `gateway_observations`,
+where `core-admin` reads them.
+
 Accepted risk: Bifrost OSS has no read-only admin role (finer-grained admin access is Enterprise-only,
 BF-10), so the worker holds a full-control credential in order to read logs. Reading Bifrost's log tables
 with a read-only SQL role would give less privilege, but it is excluded by ADR-03 and ADR-19: Core must not
 depend on Bifrost's internal schema. The compensating controls are the worker having no public listener,
 the configuration file reverting any change at the next start, the drift check, and the
-path-filtering proxy (section 8.2) that limits the worker to the few read routes it needs. **The drift check and the
-proxy do not exist yet.** Until then only Core's own code limits what the worker does with the credential.
+path-filtering proxy (section 8.2) that limits the worker to the few read routes it needs. The drift check exists since
+Phase 4. **The proxy does not exist yet.** Until then only Core's own code limits what the worker does with the
+credential.
 
 ### 7.4 Configuration authority and drift
 
@@ -1382,9 +1480,30 @@ section survived every restart. A restart does **not** repair these:
 
 The predefined consequence is the re-evaluation of ADR-06 and ADR-29. The proposal is to keep both, with extra rules
 instead of a provisioning through the management API: nobody uses the API route that rotates a key, the drift check
-also compares the three items above, and the canary runs periodically. The owner decides (P1-04 in
-[DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3). Until the drift check exists in Phase 4, only
-the canary notices a changed key, and nothing notices changed datasheet URLs.
+also compares the datasheet URLs, the skills and the prompt folders, and the canary runs periodically. The owner decides
+(P1-04 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3).
+
+**Phase 4 status: the drift check is built** (`apps/core/internal/gatewaywatch/drift.go`). Every 15 minutes the worker
+makes one small call for each active route, because only a call uses the key, the provider and the model together, and
+compares the configuration that the gateway reports.
+
+| What it sees | What it does |
+|---|---|
+| A route that the gateway refuses, or that answers without usage or from another place | The result is stored on the route and the alert `route_failed` is raised. **The route stays active**, so that a short fault of a provider needs nobody to bring it back. It cannot be started again before a probe passes |
+| A cap that does not hold | Stops the routes of the provider model (section 6.3) |
+| Another value of `pricing_url`, `model_parameters_url`, `enforce_auth_on_inference`, `allow_direct_keys`, `disable_content_logging` or `hidden_request_types`; any skill or prompt folder | The alert `gateway_configuration_changed` with the names, not the values |
+| A gateway that does not answer | An alert. It says nothing about the routes, and they keep their results |
+
+A probe and a check of the same route can overlap. A result does not replace one that was stored after its own call
+began (`TestAnOldCheckDoesNotReplaceANewerProbe`, `TestAnOldProbeDoesNotReplaceANewerCheck`). Only the finding that a cap
+does not hold always counts.
+
+Its limits: it sees no other setting, for example an added provider, a wider virtual key, another `base_url`, a
+compatibility flag, or a stored prompt outside a folder. A restart with the reviewed file reverts the first four, not
+the prompt. Between two checks a change goes unnoticed. In drain mode the alerts about the gateway are silent, because its restart is expected.
+The tests are `TestTheConfigurationOfTheGateway`, `TestARouteThatTheGatewayLost` and `TestDrainModeIsQuiet`, and for
+the pinned image `TestAdapter` in `tests/adapter`. R3b does not exist yet; until then the cost of marked rows is part
+of the spend-rate alarm, and unmarked rows without a request go unnoticed.
 
 ### 7.5 Silent virtual-key failure and the canary
 
@@ -1418,7 +1537,8 @@ Controls:
 - **Phase 1 status.** The canary is a chat request for a model that the profile does not allow. Only the refusal
   `policy_model_blocked` passes: Bifrost gives it after it has accepted the key and found the provider on it.
   `/v1/models` cannot serve as a canary, because it answers 200 without a credential (CT-02). The canary runs when
-  something asks Core for `/readyz`, at most every 15 s. A deployment must therefore poll `/readyz`.
+  something asks Core for `/readyz`, at most every 15 s. A deployment must therefore poll `/readyz`. Since Phase 4 the
+  worker also runs it every minute with its own copy of the credential, stores the result and raises `canary_failed`.
 - **Phase 1 status.** Core refuses to start when its profile credential lacks the prefix `sk-bf-`. This covers Core's
   copy only. If only Bifrost's copy is wrong, the canary finds it.
 - **Changing the value of the variable is a hard cut-over.** The reading was that the previous value stays valid for
@@ -1474,7 +1594,8 @@ conversion. Contract test CT-20 covers it.
 **Observed by CT-20 (failed).** Two changes happen outside the plugin, with every flag false and without a report: caps
 below 16 are raised (section 6.3), and for a reasoning model of the built-in OpenAI provider `temperature`, `top_p`,
 `logprobs` and `top_logprobs` are removed. The second does not raise the cost, but the customer does not get what was
-asked for. The proposal is a mark in the catalog and a 400 `unsupported_parameter` (P1-08).
+asked for. The proposal is a mark in the catalog and a 400 `unsupported_parameter` (P1-08). Phase 4 built it
+as a working default: the capability `sampling`, set by a person, and no `logprobs` at all.
 
 ### 7.8 Passthrough closed
 
@@ -1550,7 +1671,8 @@ Rules:
   identifier present at tag)). The primary guard against runaway provider spend is on Core's side: a
   per-provider spend-rate alarm computed from Core's usage records as total provider cost,
   `provider_cost_usd + coalesce(absorbed_cost_usd, 0)` ([BILLING_DESIGN.md](./BILLING_DESIGN.md),
-  section 15.4). The cost of platform-initiated calls is added to it as platform expense (section 7.4).
+  section 15.4). The cost of platform-initiated calls is added to it as platform expense (section 7.4). It exists since
+  Phase 4 and only alerts (section 6.8).
 
 ### 7.11 Supply chain of the gateway image
 
@@ -1607,7 +1729,11 @@ Rules (ADR-26):
 - **Drain mode.** Changing gateway configuration needs a restart (ADR-29). The restart is done under
   `system_settings.inference_drain`: the edge returns 503 with `retry-after` to new requests, waits for
   in-flight requests, the operator restarts Bifrost, the canaries and probes pass, and drain ends. Only the
-  `owner` role can switch drain mode.
+  `owner` role can switch drain mode. **Phase 4 status: built.** The statement that places a hold reads the switch
+  itself, so no request that is admitted after it slips through; `GET /admin/v1/gateway/health` says how many are still
+  running. Drain mode never ends by itself. Switching it raises an alert. `TestDrainRehearsal` in
+  `tests/e2e/catalog_test.go` restarts the pinned gateway with a changed configuration while a request runs, with the
+  mock provider.
 - **BYOK later, on a separate instance (ADR-23).** When direct keys are allowed, a direct key alone
   satisfies inference authentication with no virtual-key restrictions, and a header value starting with
   `sk-bf-` is never treated as a direct key but is consumed as a virtual key instead (BF-56, BF-68; both
@@ -1620,7 +1746,7 @@ Rules (ADR-26):
 
 These contract tests gate security controls. All run against the pinned image with a mock upstream unless
 stated; the full list is in [ARCHITECTURE.md](./ARCHITECTURE.md). Consequences marked with an asterisk are
-proposed by this document; the others are the agreed dispositions recorded in
+proposed by this document; the others are the predefined dispositions recorded in
 [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Test | What it proves | If it fails |
@@ -1634,6 +1760,7 @@ proposed by this document; the others are the agreed dispositions recorded in
 | CT-22 | With content logging disabled, log rows hold tokens, cost, status and metadata but no content | "No content at rest in the gateway" (ADR-25) cannot be claimed until resolved *. Separately, if the cancel estimate is absent, cancel is never enabled and drain is the only disconnect policy |
 | CT-24 | An explicit `provider/model` with no fallbacks causes exactly one provider attempt | ADR-14 is re-evaluated * |
 | CT-25 | Session-cookie login works for the log routes | The worker's access pattern is redesigned * |
+| CT-29, CT-30 (Phase 4) | Each form of a chat request reaches the provider as Core wrote it, and tool calls come back whole, also in a stream | The form stays closed for customers * |
 | CT-28 | Stored provider keys and virtual-key values are not plaintext when the encryption key is set | Database `bifrost` is treated as a secret store |
 | CT-16 (Phase 8) | BYOK on the separate instance; a `sk-bf-` value is not a direct key; the key value never appears in logs or errors | BYOK does not ship * |
 | CT-17 (per launch model, real provider) | Usage and cap behaviour of the real provider | The model is not listed |
@@ -1654,6 +1781,12 @@ since Phase 2 the template switches the cause off, and CT-13 has no recorded fai
 `/v1/models` answer without any credential. The gateway thus identifies itself and its version to anyone who
 reaches the port, which is one more reason for the isolation of section 8. The outcomes of all 25 tests are in
 [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 7.5.
+
+**Results of Phase 4.** CT-30 passed. **CT-29 failed** with nine deviations: a forced tool choice and four words of
+`reasoning_effort`, with and without streaming, are changed without a report. Core keeps all of these forms closed
+(section 6.2). The dispositions await the owner. They propose to keep the four words closed, and to open the forced
+choice as long as no model with an affected name gets the capability. Such changes depend on the name of a model: a new
+model with a name that the gateway knows needs these tests again.
 
 ---
 
@@ -1748,8 +1881,8 @@ exists, and every deployment has to keep the separation (section 20.2, item 20).
   every `/openai/...`, `/anthropic/...` and `*_passthrough` route stay closed. The proxy must also be the only way to
   Bifrost: no other service may share a network with it, except PostgreSQL (section 8.1). Until the proxy exists,
   `core-edge` and `core-worker` can reach every route of the gateway.
-  The extended drift check of section 7.4, if the owner approves it, needs `GET /api/config` and the read routes of
-  skills and prompt folders in addition; `core-worker` would then read more than logs and health (section 7.3).
+  The drift check of section 7.4 needs `GET /api/config`, `GET /api/skills` and `GET /api/prompt-repo/folders` in
+  addition, so these belong on the list for `core-worker`.
 
 ### 8.3 Egress rules
 
@@ -1831,15 +1964,16 @@ One PostgreSQL server (version 16 or newer) holds two databases with separate ro
 | Role | Database | Used by | Privileges | Must not have |
 |---|---|---|---|---|
 | `bdrouter_owner` | `bdrouter` | `bdrouter migrate`; in development also the seed | Owns all objects; runs forward-only migrations | Use by any long-running process |
-| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`, `core-worker`; `bdrouter staff rotate-totp-keys` for the secrets of customers | Data of customers, holds, charges and background jobs; reads limits, the catalog, prices, rates and settings; may execute the five maintenance functions of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 | DDL; any right on `staff_users`, `staff_sessions`, `staff_recovery_codes`; writing approvals, limits, catalog, prices or rates; posting anything but a `usage_capture`; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
-| `bdrouter_staff` | `bdrouter` | `core-admin`; the `bdrouter staff` commands | Accounts and sessions of staff, approvals, limits, the status of organizations and users; reads wallets, ledger and requests | DDL; any hash or encrypted secret of a customer; writing a balance, a hold, the ledger, the catalog, prices, rates or settings; the maintenance functions; ownership of any object |
+| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`; `bdrouter staff rotate-totp-keys` for the secrets of customers | Data of customers, holds and charges; reads limits, the catalog, prices, rates and settings; opens one kind of finding; may execute `withdraw_output_cap()` | DDL; reading the audit log, usage records, findings or mail that waits; writing checkpoints or runs; any right on `staff_users`, `staff_sessions`, `staff_recovery_codes`; writing approvals, limits, catalog, prices or rates; posting anything but a `usage_capture`; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
+| `bdrouter_worker` | `bdrouter` | `core-worker` | What `bdrouter_app` may do, by membership, and what only the background jobs need: checkpoints, runs, findings, the queue of mail, reading the audit log and usage records, clean-up, probes and observations of the gateway, and the functions of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 | DDL; the staff tables; approvals, limits, catalog, prices, rates or settings, except through those functions; writing an audit row itself; `SET ROLE`; ownership of any object |
+| `bdrouter_staff` | `bdrouter` | `core-admin`; the `bdrouter staff` commands | Accounts and sessions of staff, approvals, limits, the status of organizations and users, the catalog, new versions of prices and rates, the values of settings; reads wallets, ledger and requests | DDL; any hash or encrypted secret of a customer; writing a balance, a hold, the ledger or the result of a probe; changing a version other than its end; the maintenance functions; ownership of any object |
 | `bdrouter_ro` | `bdrouter` | Reporting and support read-only tools | `SELECT` | Any write; reading secret-bearing columns (section 9.4) |
 | `bifrost` | `bifrost` | The `bifrost` container | Owns database `bifrost`; Bifrost runs its own migrations there | Any right on database `bdrouter` |
 
 Requirements:
 
-- Because neither `bdrouter_app` nor `bdrouter_staff` owns the tables, a compromised Core process cannot disable
-  triggers, re-grant itself privileges or truncate history. Neither can become the other role.
+- Because none of `bdrouter_app`, `bdrouter_worker` and `bdrouter_staff` owns the tables, a compromised Core process
+  cannot disable triggers, re-grant itself privileges or truncate history. None can become another role.
 - PostgreSQL grants `CONNECT` on a new database to every role by default. "No cross grants" therefore
   includes revoking that default on both databases and restricting host-based authentication so that role
   `bifrost` can connect only to database `bifrost`.
@@ -1857,7 +1991,7 @@ Illustrative statement of the privilege intent (not a migration):
 ```sql
 -- ILLUSTRATIVE
 REVOKE CONNECT ON DATABASE bdrouter FROM PUBLIC;
-GRANT  CONNECT ON DATABASE bdrouter TO bdrouter_app, bdrouter_staff, bdrouter_ro;
+GRANT  CONNECT ON DATABASE bdrouter TO bdrouter_app, bdrouter_worker, bdrouter_staff, bdrouter_ro;
 
 GRANT SELECT ON ledger_transactions, ledger_entries TO bdrouter_app, bdrouter_staff;
 GRANT INSERT ON ledger_entries TO bdrouter_app; -- and on six columns of ledger_transactions
@@ -1866,13 +2000,13 @@ GRANT INSERT ON ledger_entries TO bdrouter_app; -- and on six columns of ledger_
 ```
 
 **Phase 1 status.** `deploy/compose/postgres/init.sql` creates the roles and both databases and revokes the default
-`CONNECT` right. Since P3-16 a new table gives nothing to `bdrouter_app` and `bdrouter_staff` by default; each
+`CONNECT` right. Since P3-16 a new table gives nothing to the roles of running processes by default; each
 migration grants what each role needs, so a forgotten grant fails visibly. On `wallets` `bdrouter_app` may read,
 insert, and change only the balance, the reserved amount, the non-refundable amount and the update time; it cannot
 move a wallet to another organization, change its status or delete it. Since Phase 2 the same holds for
 `wallet_reservations` and `inference_requests`: the role changes only the columns of their state, so a hold or a
 request keeps its organization, wallet, amount and price, and it deletes neither. It reads `system_settings` and
-cannot change them, and it can add reconciliation items and ledger checkpoints but not change them. A later function
+cannot change them. A later function
 that needs more, such as freezing a wallet, needs a migration that grants it. The host-based rules (`pg_hba.conf`)
 list every allowed pair of role and database and refuse the rest. Connections in development are not encrypted.
 
@@ -1886,61 +2020,81 @@ database too. Before it, SQL in a customer process could set the password hash o
 
 | Rule | How it is enforced |
 |---|---|
-| A customer process has no way to staff rights | `bdrouter_app` has no right on the three staff tables. Of `approval_requests` it reads `id`, `kind` and `status` only. It cannot write limits, the catalog, prices, rates or settings, nor the status of an organization or a user |
+| A customer process has no way to staff rights | `bdrouter_app` has no right on the three staff tables. It has no right on `approval_requests` either (since Phase 4; the worker reads three columns). It cannot write limits, the catalog, prices, rates or settings, nor the status of an organization or a user |
 | Staff processes do not act for customers | `bdrouter_staff` sees no password hash, TOTP secret or hash of a key, token or code of a customer, and it writes no balance, hold or ledger row. It can end a customer's session, and undo that, but not see or set the token |
-| What the jobs and the edge still do on tables that they cannot write | Functions with the rights of the owner and a fixed `search_path`: `expire_approval_requests()`, `delete_expired_staff_sessions()`, `delete_expired_idempotency_keys()`, `disable_model_route(uuid)`, next to `delete_expired_security_events()`. Only `bdrouter_app` may call them. None can approve anything or enable a route |
+| What the jobs and the edge still do on tables that they cannot write | Functions with the rights of the owner and a fixed `search_path`: `expire_approval_requests()`, `delete_expired_staff_sessions()`, `delete_expired_idempotency_keys()`, next to `delete_expired_security_events()`; since Phase 4 also `withdraw_output_cap()`, `finish_route_probe()` and `record_route_check()`. The worker may call them all, `bdrouter_app` only `withdraw_output_cap()`. None can approve anything or enable a route |
 | Who may claim to be whom | A trigger on `audit_logs` and `security_events`: `bdrouter_app` writes rows of the actor `user`, `bdrouter_staff` those of `staff` and `system`. One exception: `bdrouter_app` may write the `system` row about the rotation of the customers' TOTP keys |
 | Stored answers | Row-level security on `idempotency_keys`: each API sees and writes its own rows only |
-| One credential for each process | `admin` and `bdrouter staff` read `STAFF_DATABASE_URL`; `edge`, `api` and `worker` read `DATABASE_URL`; each refuses the other. Two exceptions need both: `rotate-totp-keys`, and `serve` in development. The address must name the right role, or the process does not start |
+| One credential for each process | `admin` and `bdrouter staff` read `STAFF_DATABASE_URL`; `edge` and `api` read `DATABASE_URL`; `worker` reads `WORKER_DATABASE_URL`; each refuses the others. Two exceptions need more than one: `rotate-totp-keys`, and `serve` in development. The address must name the right role, or the process does not start |
 | The server has to agree | Every new connection asks for `current_user`. With another role a command fails, a process is not ready, and the log names both roles |
 | No superuser in disguise | Outside development an address may not have the parameters `options`, `role`, `session_authorization` or `user` |
 
-`TestPrivileges` compares every right of the three roles that are not the owner, and every function and policy, with a
+`TestPrivileges` compares every right of the four roles that are not the owner, and every function and policy, with a
 list. `TestTheRoleOfCustomersIsNoWayToTheRightsOfStaff` and `TestTheRoleOfStaffDoesNotActForCustomers` try the attacks
 (all in `apps/core/migrations/privileges_integration_test.go`). `TestEachAddressHasItsRole` (`platform/config`) and
 `TestNoProcessWorksWithTheRoleOfAnotherOne` (`cmd/bdrouter`) cover the credentials, and `make dev-check` the running
 containers. On an existing server the administrator runs `init.sql` before the migration; without the new role migration
 `0017` stops with a message and changes nothing.
 
-**Known gap: one role for `edge`, `api` and `worker`.** All three connect as `bdrouter_app`, so each has the rights of
-the other two. Whoever can run SQL in one of them, or has its password, can still do the following:
+**Phase 4 status: a role of its own for the worker** (`bdrouter_worker`, `init.sql` and migration `0018`). Before it,
+whoever could run SQL in `core-edge` or `core-api` could change a balance and also write the checkpoints, runs and
+findings that keep reconciliation silent.
 
-- **Change a balance without a ledger entry and hide it from reconciliation.** The role updates
-  `wallets.balance_micros`, because every charge needs it. It also writes the checkpoints, runs and findings of
-  reconciliation, because the worker needs that, so it can add false ones that keep the job silent. This follows from
-  the rights and the code of the job; no test shows it.
-- Charge a wallet for a request that never ran.
-- Read and change all accounts of customers, their sessions and keys, and write audit rows in the name of any customer.
-- Read the whole audit log, also the rows of staff, and add false heads to `audit_head_exports`, which raises an alert
-  that stays (section 14.1).
-- Take routes out of service with `disable_model_route`, which writes no audit row.
+| Rule | How it is enforced |
+|---|---|
+| A customer process cannot hide a change from the jobs | `bdrouter_app` has no right on checkpoints, runs and exported heads, and does not read findings, usage records, the audit log or the outbox |
+| Its findings stop no finding of the worker | It can open one kind only, `usage_above_cap` about a request. The database stores who opened a finding (`opened_by`), and nobody can write that column. The same finding of another role is a finding of its own |
+| The worker writes no history in the name of others | The trigger on `audit_logs` and `security_events` refuses it every row. Only the functions of the owner write the rows of the jobs |
+| The worker gets no more by its membership | It inherits the rights of `bdrouter_app` and can neither become that role nor pass the membership on. It may post a `usage_capture` only, like `bdrouter_app`, and credits no wallet |
+| Staff activate only what is fit | Triggers, for every role (section 9.2). `bdrouter_staff` can ask for a probe and cannot write its result |
 
-A role of its own for the worker is planned as the first step of Phase 4; it is not built. It should come before real
-money is in the system. It would take the checkpoints and runs of reconciliation and the reading of the audit log away
-from `edge` and `api`. `edge` keeps two rights: it writes balances, and it opens findings when it settles a request. So
-the design also has to make sure that a finding opened by `edge` cannot take the place of a real one. Then a wrong
-balance would be found, not prevented. This is SR-32 in section 17.
+The tests are `TestTheRoleOfCustomersCannotHideWhatTheJobsFind` and `TestAFindingOfTheEdgeStopsNoFindingOfTheWorker` in
+`apps/core/migrations/catalog_integration_test.go`, and `TestTheEdgeCannotHideABalance` in
+`apps/core/internal/reconciliation`.
 
-Three smaller gaps hold for both running roles, and rights on tables do not close them:
+**What is left for somebody who can run SQL as `bdrouter_app`**, in `core-edge` or `core-api` or with its password:
 
-- A role can change its own password and its own lasting settings, for example make every session read-only.
-  `init.sql` sets the password again at every start, but not the settings.
-- A role can use up all connections of the server, because it has no `CONNECTION LIMIT`.
-- A role can hold the end of the audit chain or lock `idempotency_keys`. Audited work of customers and staff then fails
-  until an administrator ends that session.
+- **Change a balance without a ledger entry.** The role updates `wallets.balance_micros`, because every charge needs it.
+  Reconciliation R1 reports it at its next run (`wallet_balance_mismatch`). It is found, not prevented, and the money
+  may be spent by then. This is SR-32 in section 17.
+- Charge a wallet for a request that never ran, or write a usage record with a cost that is too low. The spend alarm
+  believes it.
+- Read and change all accounts of customers, their sessions and keys, and write audit rows in the name of any customer,
+  with any name of an action. A real `provider_model.cap_withdrawn` has the actor type `system`, a forged one `user`.
+- Take models out of service with `withdraw_output_cap`. The audit row says that the database role `bdrouter_app` did it.
+- Write rows that reconciliation reports as wrong. After 1,000 findings a check stops, so false ones can keep a real
+  one out, and the summary of the run names that check.
+
+Two smaller gaps hold for every running role, and rights on tables do not close them:
+
+- A role can change its own password and its own lasting settings, for example make every session read-only. `init.sql`
+  sets the password again and removes the settings (`ALTER ROLE ... RESET ALL`), but only when it runs.
+- A role can hold the end of the audit chain, or a row that others need. Whoever waits gives up after 3 seconds, so
+  audited work fails with 503 until an administrator ends that session. Two places are protected better: requests of
+  probes and withdrawals of planned versions wait for a row of `system_settings` that only `bdrouter_staff` can lock, not
+  for an advisory lock, which every role could take (`TestNoOtherRoleHoldsUpTheProbes`); and a change of staff gives up in the same way
+  (`TestStaffDoNotWaitForeverForTheEdge`). The login of staff has no such limit.
+
+Each role now has a limit of connections, so one login cannot use up the server: 5 for `bdrouter_owner`, 40 for
+`bdrouter_app`, 20 each for `bdrouter_worker` and `bdrouter_staff`, 5 for `bdrouter_ro` and 105 for `bifrost`.
+
+An existing environment needs `BDROUTER_WORKER_PASSWORD` and `WORKER_DATABASE_URL` in its `.env`, and `init.sql`
+before the migration. After `0018` every active route is stopped until it is probed.
 
 ### 9.2 Append-only tables and integrity constraints
 
 | Table | Protection |
 |---|---|
-| `ledger_transactions`, `ledger_entries` | No `UPDATE`/`DELETE` grant for the running roles and a trigger that blocks both; `bdrouter_app` posts only the type `usage_capture` and cannot credit a customer wallet, and `bdrouter_staff` posts nothing; per transaction and currency the debits equal the credits (deferred constraint trigger, invariant I1); corrections are new `reversal` or `adjustment` transactions |
+| `ledger_transactions`, `ledger_entries` | No `UPDATE`/`DELETE` grant for the running roles and a trigger that blocks both; `bdrouter_app` and `bdrouter_worker` post only the type `usage_capture` and cannot credit a customer wallet, and `bdrouter_staff` posts nothing; per transaction and currency the debits equal the credits (deferred constraint trigger, invariant I1); corrections are new `reversal` or `adjustment` transactions |
 | `audit_logs` | Append-only; hash-chained (section 14.1); the actor must fit the role (section 9.1) |
-| `security_events` | Append-only for the running roles, and neither can read it; the actor must fit the role |
-| Price and FX version tables | Version rows are immutable; a change inserts a new version; overlapping effective ranges are excluded by constraint |
+| `security_events` | Append-only for the running roles, and none can read it; the actor must fit the role |
+| Price and FX version tables | Version rows are immutable except their end, which can move while the version has not ended, and never into the past; a change inserts a new version; overlapping effective ranges are excluded by constraint; one approval makes one version |
 | `wallet_reservations` | Every close is one compare-and-set on the row (ADR-17); only the winning transaction may touch the wallet and the ledger. A trigger allows only the designed changes of state, freezes a closed row and applies to the owner role too |
 | `payment_intents` | One transaction reference can credit only once (partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`) |
 | `approval_requests` | The requester cannot decide their own request (section 5.5). A trigger freezes what was requested, and the whole row once it is decided |
 | `audit_head_exports` | Append-only; the list of heads that were copied outside (section 14.1) |
+| `model_routes`, `models`, `provider_models` | Nothing starts that is not fit: provider, model and profile active, usage and cap verified, a price that two people approved with knowledge of this route, a probe that passed within the last hour. What a route rests on is withdrawn, and the route stops. A model that may do more loses its verified marks. The triggers apply to every role |
+| `system_settings` | Only the ten known keys, each within its range; no key can be added or removed |
 
 The financial invariants I1–I9 and the reconciliation jobs that verify them are specified in
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) and [BILLING_DESIGN.md](./BILLING_DESIGN.md).
@@ -1948,8 +2102,8 @@ The financial invariants I1–I9 and the reconciliation jobs that verify them ar
 **Phase 1 status.** The migrations contain the ledger rows of the table (grants, append-only and balance triggers) and
 the version-table row, including a trigger that refuses a version without an approved request. That trigger protects
 against mistakes. Since P3-16 it also holds against a compromised customer process, because `bdrouter_app` cannot
-write `approval_requests`; `bdrouter_staff` can. No running role can add a version today. Entries cannot be added to a
-committed transaction, the rows of `ledger_accounts` cannot be changed or deleted, and the kind and status of an
+write `approval_requests`; `bdrouter_staff` can, and since Phase 4 it also adds the versions. Entries cannot be added
+to a committed transaction, the rows of `ledger_accounts` cannot be changed or deleted, and the kind and status of an
 approval are checked when the posting commits (section 10.3 of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 
 **Phase 2 status.** Migrations `0008` to `0011` add the trigger on `wallet_reservations`, the rule that every entry of
@@ -1964,12 +2118,17 @@ changed, one approval covers one posting of each type, and an API key keeps its 
 
 What the database does not prevent today: the amount and the organization of an approval are not compared with the
 posting, and a top-up, a reversal or a chargeback started by staff is accepted without an approval. Since P3-16 no
-running role can post these types: `bdrouter_app` is refused by a trigger and by its rights on columns
-(`TestTheRoleOfCustomersCreditsNoWallet`), and `bdrouter_staff` has no write right on the ledger. That
-`bdrouter_app` posts nothing but `usage_capture` is a working default, awaiting the owner; the migration that brings
-payments has to extend it. The two checks have to exist before a role gets the right to post such a type (Phase 5;
-open question 23 of section 20.2). Nothing in the database compares `wallets.balance_micros` with the ledger at the
-time of a change either: only reconciliation does, with the gap of section 9.1.
+running role can post these types: `bdrouter_app` and `bdrouter_worker` are refused by a trigger and by its rights on
+columns (`TestOnlyStaffCreditAWallet`), and `bdrouter_staff` has no write right on the ledger. That they
+post nothing but `usage_capture` is a working default, awaiting the owner; the migration that brings payments has to
+extend it. The two checks have to exist before a role gets the right to post such a type (Phase 5; open question 23 of
+section 20.2). Nothing in the database compares `wallets.balance_micros` with the ledger at the time of a change
+either: only reconciliation does, afterwards.
+
+**Phase 4 status.** Migrations `0018` and `0019` add the rules for the catalog, the versions and the settings of the
+table. The tests are in `apps/core/migrations/catalog_integration_test.go` and `schema_integration_test.go`. What they
+do not do: the database does not know whether a price needed two people, whether a cap was really tested, or whether a
+request for a price described the model correctly. Core and the people who approve answer for that.
 
 ### 9.3 Valkey (ADR-18)
 
@@ -2044,8 +2203,9 @@ Rules for JSON and replay columns:
   `idempotency_replay` with the resource id.
 - `audit_logs.before` and `audit_logs.after` are redacted through one central list (hashes, ciphertext,
   wrapped keys, tokens, credential values) before they are written. As built, Core refuses the row, and with it the
-  change, when a field name sounds like a secret. It does not look at values: the name that a customer gives a key can
-  say anything.
+  change, when a field name sounds like a secret. The two numbers `max_output_tokens` and `image_input_tokens` of a
+  model are the only exceptions, by their exact names. It does not look at values: the name that a customer gives a
+  key can say anything.
 - `outbox_events.payload` carries identifiers only.
 - Gateway evidence snapshots kept by reconciliation hold tokens, served route, cost and status only, never
   error text or content.
@@ -2071,8 +2231,9 @@ hold IP addresses.
    a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 3 status: it does.
    `edge`, `api`, `admin` and `worker` each refuse to start with a secret of another process, also with an old value
    in a `_PREVIOUS` variable, and all of them refuse `MIGRATE_DATABASE_URL`. `edge`, `api` and `worker` refuse
-   `STAFF_DATABASE_URL`; `admin` and the `bdrouter staff` commands refuse `DATABASE_URL`, except `rotate-totp-keys`,
-   which needs both. `worker` also refuses a `VALKEY_URL`, which holds a password
+   `STAFF_DATABASE_URL`; `edge`, `api`, `admin` and the `bdrouter staff` commands refuse `WORKER_DATABASE_URL`;
+   `worker` refuses `DATABASE_URL`; `admin` and the `bdrouter staff` commands refuse `DATABASE_URL`, except
+   `rotate-totp-keys`, which needs both. `worker` also refuses a `VALKEY_URL`, which holds a password
    (`TestEveryProcessHasItsOwnSecrets`, `TestAPartRefusesTheSecretsOfTheOthers`, `TestEachAddressHasItsRole`).
 4. **Gateway secrets are environment references.** The Bifrost configuration file contains `env.VAR`
    references only (BF-54, Verified (tag)); vault secret back ends in Bifrost are Enterprise-only (BF-10).
@@ -2097,8 +2258,9 @@ hold IP addresses.
 | CSRF key (one per surface) | `core-api`, `core-admin` | Secret store; process environment | Replace; open pages fetch a new token | CSRF tokens can be forged; still requires the victim's browser session |
 | Auth-cache MAC key | `core-edge` | Secret store; process environment | Replace at any time; old entries become cache misses | Together with Valkey write access, forged cache entries: impersonation of any tenant's key for up to the entry maximum age per forged entry |
 | TOTP encryption key (customer; staff) | `core-api`; `core-admin` | Secret store; process environment | Versioned; a one-off operator-run rotation command (`bdrouter staff` command line, given both key versions for that run only) re-encrypts every row | With a database copy, every TOTP secret: the second factor is defeated |
-| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`, `core-worker`; `bdrouter staff rotate-totp-keys` for its run | Secret store; process environment | Change in PostgreSQL, redeploy | Data of all customers, and **balances, with a way to hide the change from reconciliation** (section 9.1). No staff account, approval, limit or price; no history rewrite, no DDL |
-| PostgreSQL password, `bdrouter_staff` | `core-admin`; `bdrouter staff` | Secret store; process environment | Change in PostgreSQL, redeploy | Staff accounts, approvals in any staff name, limits, suspensions, the names and addresses of customers. No customer secret, no write to money, no history rewrite, no DDL |
+| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`; `bdrouter staff rotate-totp-keys` for its run | Secret store; process environment | Change in PostgreSQL, redeploy | Data of all customers, and **balances**; reconciliation reports the change at its next run (section 9.1). Models can be taken out of service. No staff account, approval, limit or price; no history rewrite, no DDL |
+| PostgreSQL password, `bdrouter_worker` (since Phase 4) | `core-worker` | Secret store; process environment | Change in PostgreSQL, redeploy | What `bdrouter_app` can do, **with a way to hide it from reconciliation**; the audit log and the findings can be read; a route can be called fit that is not. No staff account, approval, limit or price; no audit row, no history rewrite, no DDL |
+| PostgreSQL password, `bdrouter_staff` | `core-admin`; `bdrouter staff` | Secret store; process environment | Change in PostgreSQL, redeploy | Staff accounts, approvals in any staff name, limits, suspensions, **the catalog, prices, rates and settings**, the names and addresses of customers. No customer secret, no write to money, no history rewrite, no DDL |
 | PostgreSQL password, `bdrouter_owner` | `bdrouter migrate`; in development also the seed | Secret store; supplied only for the migration run | Change after staff changes and periodically | Full control of database `bdrouter`, including history |
 | PostgreSQL password, `bdrouter_ro` | Reporting and support tools | Secret store | Change, redeploy the tools | Read of tenant and financial data |
 | PostgreSQL password, `bifrost` | `bifrost` | Secret store; `bifrost` environment | Change, restart Bifrost under drain | Bifrost's database: stored provider keys and profile credentials (ciphertext if the encryption key is set), evidence logs |
@@ -2107,7 +2269,7 @@ hold IP addresses.
 | Bifrost admin credential (username and password) | `core-worker`; `bifrost` | Secret store; both environments | Change the environment values, restart Bifrost under drain, update the worker | Full control of the data plane; disclosure of profile credentials; tampering with evidence (section 7.3) |
 | Bifrost setup token | `bifrost` | Secret store; `bifrost` environment | Change, restart under drain | Access to `/api` whenever admin authentication is not active: with a configuration store but no admin authentication, the setup token is what locks `/api` (BF-53, Verified (tag)) |
 | `BIFROST_ENCRYPTION_KEY` | `bifrost` | Secret store; `bifrost` environment; backed up separately from database backups | **Non-rotatable**; compromise procedure in 10.5 | With a copy of database `bifrost`, every platform provider key and profile credential |
-| Profile credential values (`managed-default`; later `byok`) | `core-edge`; `bifrost`; later `core-worker` (section 10.3) | Secret store; those environments. Core's database stores only the secret's name (`credential_ref`) | Hard cut-over under drain, or an overlap through a second variable (section 10.5) | Unbilled use of platform provider keys by anything that can reach Bifrost |
+| Profile credential values (`managed-default`; later `byok`) | `core-edge`, `core-worker`; `bifrost` (section 10.3) | Secret store; those environments. Core's database stores only the secret's name (`credential_ref`) | Hard cut-over under drain, or an overlap through a second variable (section 10.5) | Unbilled use of platform provider keys by anything that can reach Bifrost |
 | Platform provider keys | `bifrost` only | Secret store; `bifrost` environment; database `bifrost` | New key at the provider, update the environment, restart under drain, revoke the old key at the provider | Direct spend on the platform's provider account, outside BDRouter; possible account suspension |
 | Payment gateway credentials (later) | `core-api`, and the process that runs the polling job | Secret store | Per the gateway's procedure | Forged checkout or refund calls; depends on the gateway (OD-04) |
 | Mail provider credentials (later) | `core-api`, the only process that sends mail | Secret store | Per the provider's procedure | Sending mail as BDRouter: phishing of customers; reading reset links in transit at the provider |
@@ -2123,7 +2285,8 @@ they have an owner.
 
 | Secret | `core-edge` | `core-api` | `core-admin` | `core-worker` | `migrate` | `bifrost` |
 |---|---|---|---|---|---|---|
-| `bdrouter_app` password | yes | yes | — | yes | — | — |
+| `bdrouter_app` password | yes | yes | — | — | — | — |
+| `bdrouter_worker` password | — | — | — | yes | — | — |
 | `bdrouter_staff` password | — | — | yes | — | — | — |
 | `bdrouter_owner` password | — | — | — | — | yes | — |
 | `bifrost` database password | — | — | — | — | — | yes |
@@ -2133,7 +2296,7 @@ they have an owner.
 | Session key and CSRF key, customer | — | yes | — | — | — | — |
 | Session key and CSRF key, staff | — | — | yes | — | — | — |
 | TOTP encryption key | — | customer | staff | — | — | — |
-| Profile credential | yes (inference, canary) | — | — | later (probes, drift checks); refused today | — | yes |
+| Profile credential | yes (inference, canary) | — | — | yes (probes, drift checks, canary) | — | yes |
 | Bifrost admin credential | — | — | — | yes | — | yes |
 | Bifrost setup token, encryption key | — | — | — | — | — | yes |
 | Platform provider keys | — | — | — | — | — | yes |
@@ -2144,14 +2307,14 @@ Notes:
 
 - `core-edge` holds the profile credential for inference requests and for the authenticated canary per
   profile behind its readiness check ([ARCHITECTURE.md](./ARCHITECTURE.md), section 12.3). `core-worker`
-  will need it when it executes route probes (including those requested through the admin API, which are
-  queued for it, section 8.1) and drift checks. Neither is built, so today it refuses the credential. `core-api` and
-  `core-admin` hold no gateway credential.
+  holds it since Phase 4, for route probes (including those requested through the admin API, which are
+  queued for it, section 8.1), drift checks and a canary of its own. `core-api` and `core-admin` hold no gateway
+  credential and refuse one.
 - Phase 3 status: the four processes exist with the split of the table. `make dev-check` starts them apart and
   searches the environment of every container for the value of every secret.
 - In `bdrouter serve` mode one process holds every Core secret except the migration credential. Its staff part still
-  works with the role `bdrouter_staff`, through a pool of its own. That mode removes the
-  per-process separation described here, so `serve` refuses to start outside development.
+  works with the role `bdrouter_staff`, and its jobs with `bdrouter_worker`, each through a pool of its own. That mode
+  removes the per-process separation described here, so `serve` refuses to start outside development.
 - `core-api` sends all email. Mail provider credentials (later) go to it alone.
 - The `bdrouter staff` commands get the credential of `bdrouter_staff` only. `rotate-totp-keys` needs the credential of
   `bdrouter_app` and the TOTP keys of customers and staff in addition, for that run.
@@ -2170,8 +2333,8 @@ Notes:
   known example value. **Phase 2 status: Core does this.** Every subcommand that reads a secret refuses to start when
   the value contains `dev-only-`, unless `BDROUTER_ENVIRONMENT` is `development`. A missing or any other value counts
   as non-development. The text is found anywhere in the value: in `sk-bf-dev-only-`, in the password inside
-  `DATABASE_URL`, `STAFF_DATABASE_URL` and `MIGRATE_DATABASE_URL`, and also when it is percent-encoded. A test checks
-  that the guard recognises every secret of `.env.example`.
+  `DATABASE_URL`, `WORKER_DATABASE_URL`, `STAFF_DATABASE_URL` and `MIGRATE_DATABASE_URL`, and also when it is
+  percent-encoded. A test checks that the guard recognises every secret of `.env.example`.
 - **Still missing:** the secrets of the PostgreSQL roles and of the gateway, which Core never sees. A deployment script
   has to check them; no such script and no deployment exists. This is required before the first staging deployment.
 - The opposite guard exists as well: the development seed refuses an `API_KEY_PEPPER` *without* the prefix, so that it
@@ -2199,7 +2362,8 @@ variables listed for it.
 | Session and CSRF keys, staff | `STAFF_SESSION_KEY`, `STAFF_CSRF_KEY` (the same rules) | `core`, `core-admin` |
 | TOTP encryption keys | `CUSTOMER_TOTP_KEY`, `STAFF_TOTP_KEY` (at least 32 bytes), each with `_VERSION` and `_PREVIOUS` | `core`; `core-api` and `core-admin`, each its own |
 | Valkey ACL passwords | `VALKEY_EDGE_PASSWORD`, `VALKEY_API_PASSWORD`, `VALKEY_ADMIN_PASSWORD`, `VALKEY_SERVE_PASSWORD`, `VALKEY_MONITOR_PASSWORD`; for Core inside `VALKEY_URL` | `valkey`; the URL to the process of that name |
-| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core`, `core-edge`, `core-api` and `core-worker` |
+| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core`, `core-edge` and `core-api` |
+| PostgreSQL password, `bdrouter_worker` | `BDROUTER_WORKER_PASSWORD`, and inside `WORKER_DATABASE_URL` | `postgres-init`; the URL to `core` and `core-worker` |
 | PostgreSQL password, `bdrouter_staff` | `BDROUTER_STAFF_PASSWORD`, and inside `STAFF_DATABASE_URL` | `postgres-init`; the URL to `core`, `core-admin` and `staff` |
 | PostgreSQL password, `bdrouter_owner` | `BDROUTER_OWNER_PASSWORD`, and inside `MIGRATE_DATABASE_URL` | `postgres-init`; the URL to `migrate` and `seed` |
 | PostgreSQL password, `bdrouter_ro` | `BDROUTER_RO_PASSWORD` | `postgres-init` |
@@ -2208,8 +2372,11 @@ variables listed for it.
 | Bifrost admin credential | `BIFROST_ADMIN_USERNAME`, `BIFROST_ADMIN_PASSWORD` for the gateway, `GATEWAY_ADMIN_USERNAME`, `GATEWAY_ADMIN_PASSWORD` for Core; the same values | `bifrost`; `core`, `core-worker` |
 | Bifrost setup token | `BIFROST_SETUP_TOKEN` | `bifrost` |
 | Bifrost encryption key | `BIFROST_ENCRYPTION_KEY` | `bifrost` |
-| Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core`, `core-edge` |
+| Profile credential `managed-default` | `BIFROST_VK_MANAGED_DEFAULT` for the gateway, `GATEWAY_PROFILE_KEY_MANAGED_DEFAULT` for Core; the same value | `bifrost`; `core`, `core-edge`, `core-worker` |
 | Platform provider key | `MOCK_UPSTREAM_API_KEY`, for the mock upstream only; it accepts any value | `bifrost` |
+
+An `.env` that was made before Phase 4 needs two more lines, `BDROUTER_WORKER_PASSWORD` and `WORKER_DATABASE_URL`.
+Compose stops with a message that says so.
 
 `BDROUTER_ENVIRONMENT` is not a secret. Compose sets it to `development` for `core`, its four split processes, `migrate`,
 `staff` and `seed`.
@@ -2239,12 +2406,14 @@ keys; the other changes are made outside Core.
 | BYOK key-encryption key (later) | Introduce a new `kek_version`; a one-off operator-run rotation command, given both key versions for that run only, re-wraps every data key; retire the old version |
 
 **Changing a profile credential.** The steps rest on what CT-21 observed. They have not been exercised as a runbook,
-and they are part of proposal P1-04. The new value is random, starts with `sk-bf-` and was never used before.
+also not in Phase 4, whose rehearsal of drain mode changed the configuration and not the credential. They are part of
+proposal P1-04. The new value is random, starts with `sk-bf-` and was never used before.
 
 *Standard way, with a short interruption* (also for a compromise, because the old value stops at once):
 
-1. Switch on drain mode and wait for requests in flight. Drain mode exists from Phase 4; before that, stop Core.
-2. Set the new value in the environment of Bifrost **and** of every Core process that holds it.
+1. Switch on drain mode and wait until `GET /admin/v1/gateway/health` says that nothing is in flight.
+2. Set the new value in the environment of Bifrost **and** of every Core process that holds it: `core-edge` and
+   `core-worker`.
 3. Restart Bifrost, then Core.
 4. Wait until the canary passes, then end drain mode.
 
@@ -2253,7 +2422,7 @@ and they are part of proposal P1-04. The new value is random, starts with `sk-bf
 1. Put the new value into a second variable of Bifrost. Keep the first one set.
 2. Let the configuration file refer to the second variable and restart Bifrost. Both values now work until
    `client.vk_rotation_cooldown` ends.
-3. Within that time, switch Core to the new value and check the canary.
+3. Within that time, switch `core-edge` and `core-worker` to the new value and check the canary.
 4. After the cooldown, check the canary again. Only then remove the first variable.
 
 *Rules:*
@@ -2362,7 +2531,8 @@ Limits of this claim, stated plainly:
   exceptions, both in the table `logs`, are:
   - the text of a provider's error, up to 2,048 bytes (the limit was read in the source). A provider may quote a part
     of the request in it;
-  - the names of the functions that a model called. The customer chooses these names.
+  - the names of the functions that a model called. The customer chooses these names. Since Phase 4 customers can send
+    tools, so this is no longer only a possibility.
 
   No setting that prevents this was found. The rule for CT-22 is to stop and review. "No content at rest in the
   gateway" (ADR-25) therefore **cannot be claimed without these exceptions**. The proposal is to accept them, name them
@@ -2431,7 +2601,8 @@ it has to be settled before the first real customer.
 
 **Phase 3 status.** The worker deletes sessions, email tokens, idempotency records and security events after the periods
 of the table, and it ends API keys and approval requests that are due. A step that fails raises an alert. The other rows
-of the table have no job yet.
+of the table have no job yet. Phase 4 adds `route_probes`, which names the staff user who asked for a probe; nothing
+deletes its rows, and a period has to be set with OD-14.
 
 ### 12.4 Sub-processors and third parties
 
@@ -2490,7 +2661,7 @@ Whether this satisfies the applicable rules is part of the legal review (OD-14).
 | Manual top-up claim limits | Claims are rate-limited per organization |
 | Sign-up, login and reset throttling | Limits automated account creation and guessing |
 | Acceptable-use policy | Gives the right to suspend; to be written with legal input |
-| Per-provider spend-rate alarm | Detects runaway spend on a platform key, whatever the cause |
+| Per-provider spend-rate alarm (built in Phase 4) | Detects runaway spend that passes through Core. It only alerts, and it does not see a key that is used elsewhere (section 6.8) |
 
 Thresholds and heuristics used for abuse detection are operational settings (`system_settings`) and are not
 published in the repository.
@@ -2556,7 +2727,7 @@ kind `org_limit_change`).
 
 **Phase 3 status.** In step 3, suspending an organization and disabling a user exist in the Admin API. Staff cannot
 revoke a single key of a customer: the customer does that, or staff suspends the whole organization. Freezing a wallet
-does not exist, and neither running role has the right to do it. No email tells the owner about a suspension. Exempting
+does not exist, and no running role has the right to do it. No email tells the owner about a suspension. Exempting
 rows from the scheduled deletion (step 4) is not built, so security events of a case must be copied before their
 period ends (section 12.3).
 
@@ -2592,17 +2763,21 @@ development only.
 
 - *Coverage.* Every write through the Admin API; approval requests, decisions and expiries; staff reads of customer
   data (section 5.6); the operator commands; the security actions of customers (registration, verification, password,
-  second factor, sessions, API keys, settings of the organization); the rotation of the TOTP keys. Not covered: a
-  change made with SQL, a change of `system_settings`, which only SQL can make today, a route that Core takes out of
-  service (question 32 of section 20.2), and rotations of other secrets.
-  Wrong attempts are in `security_events`. A successful login of a customer is in neither: the session row shows it.
+  second factor, sessions, API keys, settings of the organization); the rotation of the TOTP keys. Since Phase 4 also
+  every change of the catalog, a requested probe, a withdrawn version, a changed setting, and an output cap that the
+  database withdrew (`provider_model.cap_withdrawn`, actor `system`, with the routes that stopped and the database
+  role that found it). Not covered: a change made with SQL, the result of a probe or drift check, an active route that
+  stops because staff disabled its provider, model or profile (the row about that change is there), and rotations of
+  other secrets. Wrong attempts are in `security_events`. A successful login of a customer is in neither: the session
+  row shows it.
 - *One transaction.* The row is written with the change or not at all. The database gives it the position, the time and
   the hashes. `UPDATE`, `DELETE` and `TRUNCATE` are refused for everybody by a trigger, which only the owner of the
   schema can remove. An id that exists is an error and is never skipped, because a skipped row would break the chain
   (`TestARowThatIsLeftOutBreaksNoAuditChain`).
 - *One writer at a time.* Writers wait for each other on one row (`audit_chain`). Whoever waits longer than 3 seconds
-  gives up, and the change with it: the caller gets 503. A stuck transaction therefore stops audited work and does
-  not take every connection. No load has been measured.
+  gives up, and the change with it: the caller gets 503. Since Phase 4 every change of staff waits at most as long for
+  each of its other locks too. A stuck transaction therefore stops audited work and does not take every connection. No
+  load has been measured.
 - *Verification.* The worker computes the hashes itself, not in the database. It reads the whole log at the start and
   once a day, and the new rows every 15 minutes, and compares them with every exported head.
 - *Export.* Every 5 minutes, after a verification, the head goes to a file (`AUDIT_HEAD_FILE`) and then into
@@ -2618,7 +2793,8 @@ outside. Whoever controls the database can remove or replace the newest ones and
 defaults this is up to 5 minutes, and longer when the worker does not run or the export fails. A shorter interval makes
 the window smaller; only an export with every row would close it. A row that is false when it is written is not found
 either. Since P3-16 the type of the actor has to fit the role (section 9.1), but not the person: `bdrouter_app` can add
-rows in the name of any customer, `bdrouter_staff` in the name of any staff user or of the system.
+rows in the name of any customer, `bdrouter_staff` in the name of any staff user or of the system. `bdrouter_worker`
+can add none.
 
 **Rules for operators: alerts about the audit log.** Each is a log line with `audit alert` and a count in
 `bdrouter_audit_alerts_total`. It comes back in every round until the cause is gone.
@@ -2626,7 +2802,7 @@ rows in the name of any customer, `bdrouter_staff` in the name of any staff user
 | Event | Meaning | What to do |
 |---|---|---|
 | `chain_broken`, `chain_gap`, `head_mismatch` | A row was changed, inserted or removed, or the database was restored from an older backup | Treat it as an attack until the opposite is shown. Keep the database, the file of heads and the logs as they are. Compare the row at `seq` with a backup. Change the credentials of the owner role and of the superuser. The export of new heads stops meanwhile |
-| `head_store_incomplete` | The file of heads was lost, cut or changed; or somebody with `bdrouter_app` added a false row to `audit_head_exports` | Do not begin with an empty file: then nothing proves the older rows. Restore the file from its own copy. Without a copy, compare the log with a backup and write down that the proof begins anew |
+| `head_store_incomplete` | The file of heads was lost, cut or changed; or somebody with `bdrouter_worker` added a false row to `audit_head_exports` | Do not begin with an empty file: then nothing proves the older rows. Restore the file from its own copy. Without a copy, compare the log with a backup and write down that the proof begins anew |
 | `export_stale` | Rows older than three intervals have no head outside | See whether the worker runs and can write to the place. The window above grows until this is solved |
 | `export_failed`, `verify_failed` | The round itself failed, for example because the database or the file could not be read | See the error in the log line |
 
@@ -2659,17 +2835,17 @@ appears in a daily list.
 | Authenticated canary fails for a gateway profile | The profile credential is not accepted: silent virtual-key failure, wrong rotation or tampering | Page |
 | Alert class "gateway misconfiguration" (gateway refuses access, model or provider) | Gateway configuration no longer matches Core's catalog | Page |
 | Alert class "gateway guard tripped" (gateway budget or rate limit) | An unexpected gateway-side limit; possible runaway traffic | Page |
-| Gateway reports a dropped cap parameter or a converted request type | The cost bound is not holding; the route is disabled automatically | Page |
+| Gateway reports a dropped cap parameter or a converted request type | The cost bound is not holding; every route of the provider model is stopped automatically | Page |
 | Gateway log rows with no matching Core request and no platform marker (R3b) | Traffic reached Bifrost without passing Core: leaked profile credential or network exposure | Page |
 | The gateway process ended or restarted without an operator | A crash, for example after an impossible answer of a provider (section 7.12); evidence of the last seconds is lost and the dropped-log counter does not show it | Page |
 | Drift check fails | Gateway configuration changed out of band, or a route stopped being routable | Page |
 | Ledger invariant violated (I1–I3, I7, I9) | A bug or tampering in the money path | Page |
 | Audit chain verification fails | Audit history altered | Page |
 | Audit head not exported in time, or the copy outside incomplete | The proof of the newest rows is missing (section 14.1) | Page |
-| Per-provider spend rate above threshold | Abuse, a leaked provider key, or a pricing error | Page |
+| Per-provider spend rate above threshold (`provider_spend_rate`); the calls of Core itself cannot be priced or counted (`platform_call_unpriced`, `spend_evidence_unavailable`) | Abuse, a leaked provider key, or a pricing error | Page |
 | Provider rejects a platform key (credential or quota) | Key revoked, exhausted or suspended | Page |
 | Staff login anomalies: repeated `mfa_failed`, login from an unexpected address | Attempted staff account takeover | Page |
-| A staff account created, enabled or given another role (`access_changed`) | A second account of one person, or a takeover | Ticket, and listed in the daily review |
+| A staff account created, enabled or given another role (`access_changed`) | A second account of one person, or a takeover | Ticket. The daily review does not show it (section 5.5) |
 | A forged entry in the authentication cache (`cache_forged`) | Somebody writes to Valkey | Page |
 | Secret-scanning hit in the repository | A credential is public | Page |
 | Price or FX version missing or stale (requests fail closed with 503) | Availability incident; also protects against charging at a wrong rate | Page |
@@ -2680,7 +2856,9 @@ appears in a daily list.
 | Success with zero usage for a model | The provider is not reporting usage; the model is flagged for delisting | Ticket |
 | `permission_denied` bursts for a staff user | Probing of the admin API | Ticket |
 | Single-operator approvals | Dual control was bypassed by design | Review |
-| Changes to the guard-rail percentage or to `single_operator_daily_cap_micros` | A limit on single-operator approvals was changed without a second person (section 5.5) | Ticket, and listed in the daily review |
+| Changes to the guard-rail percentage, `single_operator_daily_cap_micros`, `fx_max_age` or the level of the spend alarm (`money_guard_changed`) | A guard of money is another than yesterday; lowering the first two, and every change of the others, needs one person (section 5.5) | Ticket, and listed in the daily review |
+| Drain mode switched on or off (`drain_on`, `drain_off`) | The inference API refuses every request. Without a planned restart: a mistake or a takeover | Page |
+| A model sells below cost, or a planned version was withdrawn (`below_cost`, `plan_withdrawn`) | A provider became dearer, or one person changed what was agreed | Ticket |
 | Reviews of customer top-up claims (one staff decision each) | Credit created on a single staff decision | Review (daily list) |
 | Rejected manual top-up claims per organization | Possible payment fraud | Review |
 
@@ -2713,7 +2891,7 @@ them until monitoring is chosen (OD-11).
 **Phase 2 status.** More alerts exist in that form. Reconciliation raises one for a violation of the ledger, for a hold
 or request that does not close, and for a dropped-log counter that has grown. The request path and the worker raise one
 for a charge above the hold, output above the cap, missing or impossible usage, a time limit of Core that ended a call,
-and holds that expired. The drift check, R3b and the spend-rate alarm do not exist.
+and holds that expired.
 
 **Phase 3 status.** New alerts in the same form: the audit chain (section 14.1), staff accounts (`access_changed`,
 `codes_failed`, `codes_locked`), five wrong second factors of one staff user within 10 minutes (`staff_mfa_failures`),
@@ -2721,6 +2899,19 @@ a security event that was not stored, a forged cache entry or an outage of Valke
 cache, an email that was not sent, and a clean-up step that failed. A login of staff from an unexpected address raises
 none, and neither do the operator commands. **Nobody is told about any alert:** a person has to look at the logs or the
 metrics until monitoring exists (OD-11).
+
+**Phase 4 status.** Three counters more, each with a log line, and a gauge:
+
+| Metric | Events |
+|---|---|
+| `bdrouter_gateway_alerts_total` | `gateway_not_alive`, `canary_failed`, `route_failed`, `gateway_configuration_changed`, `spend_evidence_unavailable`, `route_stopped` (its output cap did not hold), `provider_spend_rate`, `platform_call_unpriced`, `check_failed`, `route_not_disabled` |
+| `bdrouter_pricing_alerts_total` | `below_cost`, `plan_withdrawn` |
+| `bdrouter_settings_alerts_total` | `money_guard_changed`, `drain_on`, `drain_off` |
+| `bdrouter_provider_spend_usd` | The cost of each provider in the last hour, by part: `recorded`, `unsettled`, `platform` |
+
+An alert of the watch over the gateway comes once an hour while its cause lasts. The first five of the list are silent in
+drain mode. The drift check and the spend-rate alarm of section 14.3 exist with this; R3b does not. No alert comes
+before an exchange rate is too old. The rule stays: nobody is told until monitoring exists.
 
 **The gateway itself has no monitoring source.** Its `/metrics` went away with the telemetry plugin (section 7.12).
 Core shows only whether the canary passes and how its own calls end; a restart, the memory and the queue of the gateway
@@ -2805,7 +2996,8 @@ owner can change them. Their state was read on 2026-12-24.
 
 **Phase 1 status.** Both workflows pin every action by commit SHA, declare a read-only token, do not keep the
 checkout credential and use no secret. On 2026-12-24 the secret scan and `ci.yml` passed on GitHub
-for the first pull request. `ci.yml` has not run on `main` yet, because the branch does not contain it.
+for the first pull request. On `main`, `ci.yml` passed on 2026-12-25 for the state after Phase 3 (run 51767722659). The
+pull request of Phase 4 shows its result for this phase.
 
 ### 15.4 Dependencies and images
 
@@ -2900,8 +3092,9 @@ written review and, where needed, a change to this document or to a control.
 | Copy of database `bdrouter` leaked | Revoke all sessions; rotate the API-key pepper on the emergency schedule; rotate the TOTP encryption key and consider re-enrolment; notify affected users as legal advice requires |
 | Staff account compromised | Disable the staff user, which ends the sessions, or use `bdrouter staff reset-totp`; look for accounts that it created or changed (`access_changed`, `staff_user.created`); review the audit log and every approval the account requested or decided; verify the audit chain; correct fraudulent postings with reversal transactions |
 | Valkey compromised | Rotate ACL passwords and the auth-cache MAC key; flush; review rate-limit anomalies |
-| Password of `bdrouter_app` leaked, or foreign SQL run in `core-edge`, `core-api` or `core-worker` | Change the password, end the open connections of the role and remove settings that were stored on it. Treat all accounts, sessions and API keys of customers as compromised. **Do not trust a silent reconciliation** (section 9.1): compare every wallet with the sum of its ledger entries by hand, and the ledger with a backup. Staff accounts are not reachable with this role |
-| Password of `bdrouter_staff` leaked, or foreign SQL run in `core-admin` | Change the password, end the open connections of the role and remove settings that were stored on it. Treat every staff account as compromised: compare accounts, approvals, limits and suspensions with a backup, then `bdrouter staff reset-totp` for each |
+| Password of `bdrouter_app` leaked, or foreign SQL run in `core-edge` or `core-api` | Change the password, end the open connections of the role and run `init.sql`, which removes settings that were stored on it. Treat all accounts, sessions and API keys of customers as compromised. Look at the findings of R1 for changed balances, and compare the ledger and the usage records with a backup and with the gateway's log. Staff accounts are not reachable with this role |
+| Password of `bdrouter_worker` leaked, or foreign SQL run in `core-worker` | As above, and **do not trust a silent reconciliation** (section 9.1): compare every wallet with the sum of its ledger entries by hand. Probe every active route again. `core-worker` also holds the profile credential and the admin credential of the gateway: treat both as leaked |
+| Password of `bdrouter_staff` leaked, or foreign SQL run in `core-admin` | Change the password, end the open connections of the role and remove settings that were stored on it. Treat every staff account as compromised: compare accounts, approvals, limits, suspensions, the catalog, prices, rates and settings with a backup, then `bdrouter staff reset-totp` for each |
 | Secret committed to the public repository | Rotate immediately; then clean up; review how scanning missed it |
 | Provider abuse notice | Section 13.4 |
 | Suspected tampering with the ledger or audit log | Freeze staff write access; verify the chain against exported heads; run R1; restore from backup only as a last resort |
@@ -2946,30 +3139,31 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-06 | **Server-side request forgery** through content URLs fetched by the gateway. | Medium | Medium | http(s) content URLs rejected; `data:` URIs only; gateway egress restricted to provider hosts | Rejected-parameter counters; egress-denied logs | Engineering lead; operations |
 | SR-07 | **Smuggling of gateway controls** through request headers or body fields (virtual key, direct key, fallbacks, cache or logging controls). | Medium | High | Upstream request built from scratch; no customer header forwarded; positive body allow-list; unknown fields rejected; Core-generated request ids; contract tests CT-11 and CT-23 (both passed) | Contract suite on every gateway upgrade; alert classes "gateway misconfiguration" and "gateway guard tripped" | Engineering lead |
 | SR-08 | **Bifrost exposure.** The gateway's port becomes reachable from outside Core. | Low to Medium (a single deployment mistake is enough) | High | Port never published; dedicated network segment; path-filtering proxy (mandatory after CT-14, not built); a database network of its own, so that no other database client reaches it; inference authentication enforced on the gateway; deployment review | Gateway log rows without a Core request (R3b); external port scan of the deployment | Operations lead |
-| SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check; dashboard unused; rotation procedure. The edge refuses the credential; the drift check and the path-filtering proxy do not exist yet | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
+| SR-09 | **Bifrost admin credential leak.** | Low | High | Held only by `core-worker`; session login; configuration file authoritative so changes revert at restart; drift check of the settings named in section 7.4; dashboard unused; rotation procedure. The edge refuses the credential; the path-filtering proxy does not exist yet | Drift check; R3b; unexpected admin sessions; evidence anomalies | Operations lead |
 | SR-10 | **Provider key leak** from the gateway's environment, database or a backup. | Low | High | Keys only in Bifrost's environment and database; at-rest encryption key set and stored apart; encrypted backups; egress allow-list; rotation procedure | Per-provider spend-rate alarm; provider invoice reconciliation (R4); provider notices | Operations lead |
 | SR-11 | **Compromised gateway image or datasheet.** | Low | High | Image pinned by digest, mirrored and scanned; datasheets pinned to reviewed copies; vendor hosts blocked at egress; upgrades gated by contract tests. Image signing status is Unverified; no signature was found in Phase 1, and the mirror and the scan do not exist yet | Image scan results; contract suite; drift check; behaviour alerts (dropped cap, conversion) | Engineering lead |
 | SR-12 | **Valkey poisoning** (forged cache entry, replayed entry, reset counters). | Low | Medium (High without the seal) | Sealed cache with Core-held MAC key and Core-enforced maximum age; no amounts or identity trusted from Valkey; ACL per process; isolated segment. All built; TLS to Valkey is not enforced | Alert `cache_forged`; rate-limit anomalies | Engineering lead |
-| SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; changes to the guard-rail percentage and the daily cap audited, alerted and listed in the daily review; append-only ledger; no impersonation. **Left:** one person with two accounts can approve alone after a week, at once with an account from the command line (section 5.5) | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
+| SR-13 | **Insider misuse**: a staff member credits a wallet, changes a price or rate, or lifts a limit improperly. Greater while single-operator mode is in use. | Medium | High | Fixed roles; maker-checker through `approval_requests`; database constraint on the decider; invariant I9; daily cap and daily review in single-operator mode; raising the guard-rail percentage or the daily cap needs two people, and every change is audited and alerted; append-only ledger; no impersonation. **Left:** one person with two accounts can approve alone after a week, at once with an account from the command line; one person can raise `fx_max_age` and the level of the spend alarm, and can mark a cap as verified without a test; that two people decide is a rule of Core and not of the database (section 5.5) | Hash-chained audit log; R1 check of I9; daily review of credit-creating postings | Platform owner; finance lead |
 | SR-14 | **Secrets in the public repository.** | Medium | High | Ignore rules; secret scanning in CI and pre-commit; push protection; `dev-only-` placeholders; Core refuses to start with development values outside development (section 10.4); environment references only in gateway configuration | Scanner alerts; periodic history scan | Engineering lead |
 | SR-15 | **CI compromise through fork pull requests.** | Medium | High | No secrets for fork-triggered workflows; read-only default token; actions pinned by commit SHA; protected environments with approval; code owners on workflow files | Review of workflow changes; audit of CI runs that accessed secrets | Engineering lead |
 | SR-16 | **Dependency compromise** (malicious or vulnerable package or base image). | Medium | High | Lockfiles with frozen installs; install scripts disabled; vulnerability scanning; update cool-down; minimal pinned base images; bill of materials | Scanner alerts; advisories | Engineering lead |
-| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. The spend alarm is not built. The limits exist, are not exact and have not been under a load test; slow streams of many organizations have no common bound (section 6.7). Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
+| SR-17 | **Denial of service and cost amplification.** Floods, slow requests, concurrent maximum-cap requests, disconnect tricks, unpriced features. | High | Medium to High | Pre-auth limiter and checksum; size and time limits; rate, token and concurrency limits; allow-list; single cap; upper-bound hold; drain on disconnect; block on non-positive balance; no free credit; per-provider spend alarm. The spend alarm exists and stops nothing. The limits exist, are not exact and have not been under a load test; slow streams of many organizations have no common bound (section 6.7). Upstream DDoS protection is undecided (OD-11) | 429 and rejection counters; overage metric; spend-rate alarm; latency and saturation metrics | Engineering lead; operations lead |
 | SR-18 | **Log injection and content leakage in logs.** | Medium | Medium | Structured logging with encoded fields; redaction list; bodies and upstream errors never logged; content logging disabled in the gateway. CT-22 failed: provider error texts and function names are stored in the gateway's log (section 12.1) | Periodic log sampling for secrets and content; scanner on log pipelines | Engineering lead |
 | SR-19 | **Webhook forgery or replay; forged browser return; false manual claim.** | Medium (once a gateway exists) | High | Server-side verification before any credit; de-duplication; `needs_review`; unique transaction reference; staff verification of manual top-up claims against the statement; body and rate limits on the webhook route | Payment reconciliation (R5); daily review; invariant I6 | Finance lead; engineering lead |
 | SR-20 | **BYOK key disclosure** (later): a customer's provider key leaks from storage, logs, errors or cross-tenant use. | Low to Medium | High | Separate gateway instance with no platform keys; envelope encryption bound to the tenant; `sk-bf-` prefix rejected; served-key verification; Core-authored errors; key value never logged; contract test CT-16 | Served-key mismatch alert; duplicate-fingerprint signal; log sampling | Engineering lead |
 | SR-21 | **Staff account takeover.** | Low to Medium | High | Mandatory TOTP; short sessions; admin listener not publicly routed; no self-service reset; maker-checker limits the damage of one account; factor locked after 50 wrong codes. Whoever has access to the deployment, or the password of `bdrouter_staff`, can reset every account, without an alert. See also SR-30 | `staff_login` anomalies; `mfa_failed`; audit review | Platform owner |
 | SR-22 | **Database copy or backup theft.** | Low | High | Hashes and ciphertext at rest; pepper and encryption keys outside the database; encrypted backups with the key held elsewhere; restricted read-only role. No backup exists yet | Access logs of backup storage; restore-drill findings | Operations lead |
-| SR-23 | **Silent gateway misconfiguration**: profile key skipped or regenerated, compatibility plugin left on, passthrough open on one provider, configuration drift. | Medium | High | Configuration lint in CI; repeated authenticated canary per profile; prefix check in Core; file-authoritative configuration with the exceptions of section 7.4; adapter rejects reported drops and conversions; drift check (Phase 4) | Canary and drift alerts; contract suite; R3b | Engineering lead; operations lead |
+| SR-23 | **Silent gateway misconfiguration**: profile key skipped or regenerated, compatibility plugin left on, passthrough open on one provider, configuration drift. | Medium | High | Configuration lint in CI; repeated authenticated canary per profile; prefix check in Core; file-authoritative configuration with the exceptions of section 7.4; adapter rejects reported drops and conversions; drift check (built in Phase 4; its limits are in section 7.4) | Canary and drift alerts; contract suite; R3b | Engineering lead; operations lead |
 | SR-24 | **Abusive tenant causes a provider to suspend the platform's account.** | Medium | High | Acceptable-use policy; limits; prepaid only; abuse-response procedure; fast suspension. BDRouter holds no content, so detection relies on metadata and notices | Abuse signals (13.2); provider notices | Platform owner; support |
-| SR-25 | **Unverified gateway behaviour.** Controls rest on source reading of a fast-moving project; non-OpenAI-wire providers are unverified. | Medium | High | Contract tests gate every relied-on behaviour and every upgrade; real-provider smoke test per launch model; version and digest pin; anti-corruption layer limits the blast radius | Contract suite; reconciliation against gateway evidence (R3) | Engineering lead |
+| SR-25 | **Unverified gateway behaviour.** Controls rest on source reading of a fast-moving project; non-OpenAI-wire providers are unverified. | Medium | High | Contract tests gate every relied-on behaviour and every upgrade; a form of a request stays closed until a test opens it (section 6.2); real-provider smoke test per launch model; version and digest pin; anti-corruption layer limits the blast radius | Contract suite; reconciliation against gateway evidence (R3) | Engineering lead |
 | SR-26 | **Unreviewed legal and privacy obligations.** | Medium | High | Nothing asserted; legal review before launch; proposed retention schedule; sub-processor disclosure | Owner decision tracking (OD-05, OD-13, OD-14) | Platform owner |
 | SR-27 | **Account-recovery social engineering** (lost second factor, support reset). | Medium | Medium | Recovery codes; reset does not remove the second factor; a written, audited support procedure before TOTP is offered. The procedure and a function for it do not exist; the one for staff is in section 4.2 | Audit of support resets | Support lead |
 | SR-28 | **Plaintext link between Core and the gateway** is observed or altered. | Low | High | Same host or encrypted link as a deployment invariant; segment isolation | Deployment review; network policy tests | Operations lead |
 | SR-29 | **One provider answer stops the gateway for every customer.** A negative token count in a non-streamed answer ended the Bifrost process while its telemetry plugin was on (CT-13, section 7.12). | Low | High | The plugin is off in the template, and the lint requires that; automatic restart (exists in development); Core never charges impossible counts | Alert on a restart of the gateway; errors of requests in flight; readiness of Core | Engineering lead; operations lead |
 | SR-30 | **A flaw in a customer process gives staff access.** Until migration `0017` all Core processes shared one database role, which could write the accounts, sessions and approvals of staff. | Low | High | Closed in the database with the role `bdrouter_staff` (P3-16, section 9.1). **Left:** the custody of its password, which only `core-admin` and the operator commands have | `TestPrivileges` refuses a right that is not in its list; at run time only a login of staff at an odd time | Engineering lead |
 | SR-31 | **The newest audit rows are removed or replaced** by somebody who controls the database, before their head is exported; or the exported heads are changed, because they are in a file next to Core. | Low | Medium | Export every 5 minutes; alerts when it is late or the file is incomplete. **Left:** the exposure of one export interval, and a place outside the control of the operator, which waits for OD-11 (section 14.1) | `head_mismatch`, `export_stale`, `head_store_incomplete`; nothing for rows that were never exported | Platform owner; operations lead |
-| SR-32 | **A flaw in a customer process changes a balance unnoticed.** `edge`, `api` and `worker` share the role `bdrouter_app`. It can write a balance without a ledger entry, and false checkpoints, runs and findings that keep reconciliation silent (section 9.1). | Low (needs foreign SQL in one of these processes, or their database password) | High | **Open.** Today only parameterised SQL and the custody of the password. The role cannot post a credit. Planned as the first step of Phase 4: a role of its own for `core-worker`. Recommended before real money is in the system | Weak: comparison of every wallet with its whole ledger by hand, or with a backup | Engineering lead |
+| SR-32 | **A flaw in a customer process changes a balance.** `edge` and `api` share the role `bdrouter_app`, which can write a balance without a ledger entry, because every charge needs that right (section 9.1). Until migration `0018` it could also hide the change from reconciliation. | Low (needs foreign SQL in one of these processes, or their database password) | High | Parameterised SQL and the custody of the password. The role cannot post a credit. The worker has a role of its own (`bdrouter_worker`), so the check is out of reach. **Left:** the change itself is not prevented, and a wrong usage record misleads the spend alarm | R1 reports `wallet_balance_mismatch` at its next run; `TestTheEdgeCannotHideABalance` | Engineering lead |
+| SR-33 | **A mark in the catalog is wrong.** Somebody says that a real model keeps its cap, reports its usage or takes `temperature` without having tested it, or enters too small a number for the tokens of an image. The hold is then no upper bound, or the customer does not get what was asked for. | Medium (CT-17 has never run) | Medium to High | A reason and an audit row; the mark falls when the model may do more; the first answer above the cap stops the model (section 6.3). **Left:** one person is enough, and Core cannot see whether a test ran | `usage_above_cap`; overage metric; spend-rate alarm | Platform owner; engineering lead |
 
 ---
 
@@ -2988,8 +3182,9 @@ The security controls in this document carry several of those financial controls
 | Financial risk | Security control that supports it | Section |
 |---|---|---|
 | Insider adjustment or unapproved credit | Maker-checker, fixed roles, audit hash chain, invariant I9 | 5.5, 14.1 |
-| Wrong price or FX rate | Approval for price and FX changes; fail closed when no valid version exists | 5.5 |
-| Output cap not honoured | Single cap field, compatibility plugin off, `cap_verified` | 6.3, 7.7 |
+| Wrong price or FX rate | Approval for price and FX changes, with a guard rail for one person alone; fail closed when no valid version exists or the rate is too old | 5.5 |
+| Output cap not honoured | Single cap field, compatibility plugin off, `cap_verified`; the first answer above the cap stops the model | 6.3, 7.7 |
+| Runaway cost at a provider | Spend-rate alarm; it stops nothing | 6.8 |
 | Unbilled dispatch (traffic that bypassed Core) | Gateway isolation; R3b | 7, 8 |
 | Forged or replayed payment callback; manual top-up fraud | Server-side verification, de-duplication, unique reference, staff verification of claims | 13.3 |
 | Evidence loss or tampering | Admin credential custody; dropped-log counter; `evidence_incomplete` marking | 7.3, 14.3 |
@@ -3025,7 +3220,7 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 - [ ] Security-relevant contract tests: CT-01, CT-02, CT-03, CT-11, CT-14, CT-20 to CT-25, CT-28 (all have run;
       CT-14, CT-20, CT-21 and CT-22 failed, and the owner has not approved the proposed consequences, section 7.13)
 - [x] Walking skeleton builds the upstream request from scratch and re-encodes the response (non-streaming chat)
-- [x] `ci.yml` has run on GitHub and is green (for the pull request; the run on `main` follows the merge)
+- [x] `ci.yml` has run on GitHub and is green (for the pull request, and on `main` for the state after Phase 3)
 - [x] Phase 1 report records every contract-test result that changes a control in this document
       ([PHASE1_REPORT.md](./PHASE1_REPORT.md) sections 2 and 3; the owner's review is open)
 
@@ -3066,8 +3261,8 @@ all numbers are working defaults.
       bounded
 - [x] Staff: command-line bootstrap, mandatory TOTP, role matrix tests, separate listener and cookie (section 4.2)
 - [x] `approval_requests` with the decider constraint; single-operator cap (section 5.5)
-- [x] Daily review list as a filter of the approvals. It does not show changes of the cap, because only SQL can change
-      it today
+- [x] Daily review list as a filter of the approvals. Since Phase 4 the staff console has a page for it that also shows
+  changes of settings
 - [x] Audit log hash chain, head export to a development location, verification job; `security_events` (section 14)
 - [ ] External place for the head (OD-11), and a way to go on after a break of the chain
 - [x] Approval rules in the database: decided requests are frozen, and one approval covers one posting of a type
@@ -3082,20 +3277,27 @@ all numbers are working defaults.
 
 **Phase 4 — Catalog and pricing**
 
-- [ ] **First step:** a database role of its own for the worker (section 9.1, SR-32)
-- [ ] `init.sql` removes settings that a role stored on itself, and each role has a connection limit (section 9.1)
-- [ ] Rights of all three roles stated for each new table and function, and the list of `TestPrivileges` extended
-- [ ] Route activation gate: probe, verified usage, verified cap
-- [ ] Price and FX changes through approval with guard rails (a guard-rail breach is never approvable in
-      single-operator mode); fail closed without a valid version
-- [ ] Changes to the guard-rail percentage shown in the daily review list; open question 19 of section
-      20.2 (a single operator widening the guard rail or the daily cap) closed
-- [ ] Drift check, including what a restart does not repair (section 7.4), and drain mode, restricted to the
+*Phase 4 is built, not closed.* A ticked line exists in the repository with tests; the owner has not reviewed it, and all
+numbers are working defaults. What concerns the gateway was tested with the mock provider only.
+
+- [x] A database role of its own for the worker (section 9.1, SR-32)
+- [x] `init.sql` removes settings that a role stored on itself, and each role has a connection limit (section 9.1)
+- [x] Rights of all roles stated for each new table and function, and the list of `TestPrivileges` extended
+- [x] Route activation gate in the database: probe, verified usage, verified cap, a price that was approved for the route
+- [x] Price and FX changes through approval with guard rails (a guard-rail breach is never approvable in
+      single-operator mode); fail closed without a valid version or with a rate that is too old
+- [x] Raising the guard-rail percentage or the daily cap needs two people (open question 19 of section 20.2, a working
+      default)
+- [x] Changes that one person made to a setting shown on the page of the daily review, from the audit log (section 5.5)
+- [x] Drift check, including what a restart does not repair (section 7.4), and drain mode, restricted to the
       `owner` role
+- [x] Spend-rate alarm (section 6.8). It only alerts
+- [x] Every form of a chat request closed until a contract test opens it (section 6.2)
 - [ ] Rehearsed change of the profile credential (section 10.5)
 - [ ] **Before the first built-in provider is declared:** the path-filtering proxy, and egress limited to the provider
       hosts (sections 7.8 and 8.2)
-- [ ] Public catalog API exposes list prices only, never provider cost or internal routing
+- [x] Public catalog API exposes list prices only, never provider cost or internal routing (`TestPublicCatalog`). It
+  has no limit per address of its own; it answers from memory
 
 **Phase 5 — Top-ups, console, analytics** (private beta possible here)
 
@@ -3151,7 +3353,7 @@ The complete list of owner decisions is in [PRD.md](./PRD.md). The table shows w
 this document recommends. None is resolved by this document; **the owner decides**. Phase 1 added proposals that
 await the owner; they have the ids P1-01 to P1-09 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section
 12.3. The working defaults of Phase 3 have the ids P3-01 to P3-17 in
-[PHASE3_REPORT.md](./PHASE3_REPORT.md) section 7.
+[PHASE3_REPORT.md](./PHASE3_REPORT.md) section 7; those of Phase 4 are in [PHASE4_REPORT.md](./PHASE4_REPORT.md).
 
 | Id | Decision | Why it matters for security | Recommendation |
 |---|---|---|---|
@@ -3195,7 +3397,7 @@ A row marked "Settled" records a point that has since been decided and names the
 | 16 | Splitting the BYOK key-encryption key so the management API can encrypt but not decrypt. | Evaluate asymmetric wrapping or a key-management service | Phase 8 |
 | 17 | Container hardening of the gateway image under each restriction. | Try in Phase 1 and record what works. The file-system, capability and privilege restrictions work (section 7.11); resource limits are untested | Phase 2, before the staging deployment |
 | 18 | Settled: the review of a customer's top-up claim is one staff decision with no approval request, recorded on the payment intent (`reviewed_by_staff_id`, `reviewed_at`, `verified_amount_micros`, `verified_at`, `rejected_reason`) and in the audit log and shown in the daily review list; I9 does not cover it, I6 does. | — | Section 5.5 |
-| 19 | The guard-rail percentage and `single_operator_daily_cap_micros` are system settings the `owner` changes without approval, so a single operator can widen both. In v1 every change is audited, alerted and listed in the daily review (section 5.5); whether a stronger control is added, and which one, is open and tied to OD-17. | Two candidate controls: refuse a change that raises either value while exactly one active staff user exists, or put changes of the two settings under approval themselves. In both cases keep the audit entry, the alert and the daily review entry for every change | Phase 4 |
+| 19 | Who may change the settings that guard money. Built as a working default, awaiting the owner: raising the guard-rail percentage or `single_operator_daily_cap_micros` needs two people (kind `setting_change`); lowering them, and every change of `fx_max_age` and of the level of the spend alarm, needs one. Every change is audited and raises an alert (section 5.5). | Confirm the rule. Open: whether raising `fx_max_age` and the level of the spend alarm needs two people too, and whether the database should enforce the rule | Owner's review of Phase 4 (OD-17) |
 | 20 | Bifrost must not share the database network of `core-api` and `core-admin`, which could otherwise reach its port (section 8.1). | Built in the development layout: a separate network `gw-db-net`. The hosting target needs the same or an equivalent restriction | The first staging deployment (Phase 2) |
 | 21 | How a process learns that it does not run in development, so that it can refuse `dev-only-` secrets (section 10.4). | Built in Core: `BDROUTER_ENVIRONMENT`, treated as non-development when it is missing. Open: the check of the PostgreSQL and gateway secrets by a deployment script | The first staging deployment (Phase 2) |
 | 22 | Who proposes dependency updates, and which cool-down applies to Go modules, actions and images (section 15.4). | Automated update pull requests with one cool-down for all ecosystems | Not assigned to a phase; proposed for Phase 2 |
@@ -3203,12 +3405,16 @@ A row marked "Settled" records a point that has since been decided and names the
 | 24 | Bifrost's route for asynchronous chat cannot be closed by configuration, as far as known, and it stores answers (section 7.2). | Covered by the list of allowed routes of the path-filtering proxy | With the proxy (P1-03) |
 | 25 | An organization can have 20 streams at the same time, each of which can take about 8 MiB of Core's memory when nobody reads it (section 6.7). Many organizations together have no common limit. | A limit on the waiting bytes of the whole process; measure before choosing numbers | Before real customers have keys |
 | 26 | What monitors the gateway, whose own metrics went away with the telemetry plugin (section 14.4). | Restarts, memory and readiness from the container runtime, and Core's own counters for its calls | With the monitoring tools, before the first staging deployment (OD-11) |
-| 27 | Settled for staff: `bdrouter_staff` is the role of `core-admin` and the `bdrouter staff` commands (P3-16). Open: `core-edge`, `core-api` and `core-worker` share `bdrouter_app` (sections 9.1 and 17, SR-32). | A role of its own for `core-worker` | Phase 4, first step; before real money is in the system |
+| 27 | Settled: `bdrouter_staff` is the role of `core-admin` and the `bdrouter staff` commands (P3-16), `bdrouter_worker` that of `core-worker` (Phase 4). Open: `bdrouter_app` can still write a balance without a ledger entry (sections 9.1 and 17, SR-32). | Move the change of a balance into a function that also posts the entry, or accept that reconciliation finds it | Before real money is in the system |
 | 28 | What an operator does to go on after a break of the audit chain, or after a restore to an earlier point (section 14.1). | A documented new beginning: an audited mark with the old head, the reason and the person | Before the first deployment with real data |
 | 29 | Accounts whose address was never verified stay in the database for good (section 12.3). | Delete them after a period | With OD-14 |
 | 30 | Somebody at a shared address who sends wrong attempts without end makes new logins from there wait up to 15 minutes. The staff login has no device cookie. | Let attempts with a valid device cookie skip the count of the network; add the cookie for staff before the listener is reachable by others | Owner's review of Phase 3 |
 | 31 | At the end of a pepper rotation nothing lists, ends or announces the API keys that are left (section 4.3). The same is true for recovery codes after a change of a session key (section 10.5). | An operator command for both; a hash key for recovery codes that does not depend on the session key | Before the first rotation with real customers |
-| 32 | A route that Core takes out of service leaves no audit row, so staff cannot see in the audit log who did it (`disable_model_route`, section 9.1). | The function writes the row | Phase 4 |
+| 32 | Settled: `withdraw_output_cap()` takes a model out of service and writes the audit row itself. It took the place of `disable_model_route()`. | — | Sections 6.3 and 14.1 |
+| 33 | Whether one person may say that the cap and the usage of a provider model are verified (section 5.4, SR-33). | One person with a reason, as built; two people once real providers are used | Before the first real model |
+| 34 | The spend-rate alarm stops nothing (section 6.8). | Keep it so until real traffic has shown how often it is wrong, then decide about an automatic stop | After the first real traffic |
+| 35 | Whether the forms that CT-29 found changed stay closed for every model (section 6.2). | The four words of `reasoning_effort`: yes, until a real model needs one. The forced tool choice: open it as the disposition proposes, with a check of the name by hand | Owner's review of Phase 4 |
+| 36 | The public catalog has no limit per address (section 19). It answers from memory and reads the database at most once at a time. | A limit at the reverse proxy | With OD-11 |
 
 ### 20.3 Assumptions
 

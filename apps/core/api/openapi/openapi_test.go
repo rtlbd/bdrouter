@@ -134,7 +134,10 @@ func TestSecretsAreMarked(t *testing.T) {
 	// The names of response fields that hold a secret. Request fields are in schemas that end in
 	// Request, and the names of the credentials that a caller presents are not in the list.
 	field := regexp.MustCompile(`^ +(key|secret|otpauth_uri|recovery_codes|initial_password|[a-z_]*token|[a-z_]*hash):$`)
-	harmless := []string{"prev_hash", "row_hash"} // the audit chain, published on purpose
+	harmless := []string{
+		"AuditLog.prev_hash", "AuditLog.row_hash", // the audit chain, published on purpose
+		"SystemSetting.key", // the name of a setting
+	}
 	for surface, schemas := range secrets {
 		for _, o := range operationsOf(t, surface) {
 			body := text(t, surface, o)
@@ -155,7 +158,7 @@ func TestSecretsAreMarked(t *testing.T) {
 				schema = strings.TrimSuffix(name, ":")
 			}
 			m := field.FindStringSubmatch(line)
-			if m == nil || strings.HasSuffix(schema, "Request") || slices.Contains(harmless, m[1]) {
+			if m == nil || strings.HasSuffix(schema, "Request") || slices.Contains(harmless, schema+"."+m[1]) {
 				continue
 			}
 			if !slices.Contains(schemas, schema) {
@@ -210,6 +213,18 @@ func TestStaffMatrix(t *testing.T) {
 		"approvals.view":     all,
 		"requests.view":      all,
 		"audit.view":         {"owner", "finance", "readonly"},
+		"catalog.view":       all,
+		"catalog.edit":       {"owner", "catalog"},
+		"routes.probe":       {"owner", "catalog"},
+		"prices.view":        all,
+		"prices.request":     {"owner", "finance", "catalog"},
+		"prices.approve":     {"owner", "finance"},
+		"settings.view":      {"owner", "readonly"},
+		"settings.edit":      {"owner"},
+		"settings.approve":   {"owner", "finance"},
+		"gateway.view":       all,
+		"approvals.decide":   {"owner", "finance", "support"},
+		"approvals.withdraw": {"owner", "finance", "support", "catalog"},
 	}
 	got, err := Permissions()
 	if err != nil {
@@ -235,9 +250,24 @@ func TestStaffMatrix(t *testing.T) {
 			t.Errorf("%s: forbidden is not documented", o)
 		}
 	}
+	// The decision routes serve every kind of approval request. These permissions are asked for only
+	// by the kind; whoever has one also needs the permission of the route.
+	ofKinds := []string{"org_limits.approve", "settings.approve"}
 	for permission := range got {
-		if !used[permission] {
-			t.Errorf("no operation needs the permission %s", permission)
+		if used[permission] == slices.Contains(ofKinds, permission) {
+			t.Errorf("the permission %s: an operation needs it: %t", permission, used[permission])
+		}
+	}
+	for route, permissions := range map[string][]string{
+		"approvals.decide":   {"org_limits.approve", "prices.approve", "settings.approve"},
+		"approvals.withdraw": {"org_limits.request", "prices.request", "settings.edit"},
+	} {
+		for _, permission := range permissions {
+			for _, role := range got[permission] {
+				if !slices.Contains(got[route], role) {
+					t.Errorf("%s has %s and cannot use it without %s", role, permission, route)
+				}
+			}
 		}
 	}
 	if enum := enumOf(t, "admin", "Permission"); !slices.Equal(enum, slices.Sorted(maps.Keys(got))) {
@@ -253,6 +283,9 @@ func TestStaffMatrix(t *testing.T) {
 	}
 	if enum := enumOf(t, "admin", "ApprovalKind"); !slices.Equal(enum, slices.Sorted(maps.Keys(visible))) {
 		t.Errorf("the schema ApprovalKind lists %v", enum)
+	}
+	if who := visible["setting_change"]; !slices.Equal(who, []string{"owner", "finance", "readonly"}) {
+		t.Errorf("setting_change is visible to %v", who)
 	}
 	for kind, who := range visible {
 		for _, role := range who {
@@ -348,6 +381,9 @@ func TestSharedPartsAreEqual(t *testing.T) {
 		management, admin := part("management", span[0], span[1]), part("admin", span[0], span[1])
 		if name == "parameters" { // the time range exists only in the Admin API
 			admin, _, _ = strings.Cut(admin, "\n    From:\n")
+		}
+		if name == "headers" { // only the public catalog can be cached
+			management, _, _ = strings.Cut(management, "\n    ETag:\n")
 		}
 		if management != admin {
 			t.Errorf("%s differ between management.yaml and admin.yaml", name)

@@ -34,12 +34,19 @@ const (
 // where neither of the others may write the table at all.
 func seeded(t *testing.T) (owner, staff, app *pgx.Conn) {
 	t.Helper()
+	roles, owner := seededRoles(t)
+	return owner, migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.App)
+}
+
+// seededRoles is seeded for a test that also needs the role of the background jobs.
+func seededRoles(t *testing.T) (dbtest.Roles, *pgx.Conn) {
+	t.Helper()
 	roles := migrationstest.New(t)
-	owner = migrationstest.Connect(t, roles.Owner)
+	owner := migrationstest.Connect(t, roles.Owner)
 	if _, err := devseed.Run(t.Context(), owner, config.NewSecret("dev-only-test-pepper")); err != nil {
 		t.Fatal(err)
 	}
-	return owner, migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.App)
+	return roles, owner
 }
 
 // expect executes the statements in one transaction and compares the outcome with a
@@ -263,13 +270,16 @@ func TestVersionsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 		expect(t, owner, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
 		statement, id = approvalRequest(kind, "approved")
 		expect(t, owner, "", "", statement, fmt.Sprintf(insert, id))
-		// The same period again.
-		expect(t, owner, exclusionViolation, table+"_no_overlap", fmt.Sprintf(insert, id))
+		// The same request again, for a later period, and the same period with another request.
+		later := strings.NewReplacer("2000-01-01Z", "2000-02-01Z", "2000-02-01Z", "2000-03-01Z").Replace(insert)
+		expect(t, owner, uniqueViolation, table+"_approval_request_id_key", fmt.Sprintf(later, id))
+		statement, id = approvalRequest(kind, "approved")
+		expect(t, owner, exclusionViolation, table+"_no_overlap", statement, fmt.Sprintf(insert, id))
 	}
 }
 
-func TestVersionsCanOnlyBeClosedOnce(t *testing.T) {
-	owner, _, app := seeded(t)
+func TestOnlyTheEndOfAVersionChanges(t *testing.T) {
+	owner, staff, app := seeded(t)
 	for table, column := range map[string]string{
 		"provider_price_versions": "input_usd_per_mtok",
 		"model_price_versions":    "input_usd_per_mtok",
@@ -277,15 +287,100 @@ func TestVersionsCanOnlyBeClosedOnce(t *testing.T) {
 	} {
 		change := "UPDATE " + table + " SET " + column + " = " + column
 		expect(t, app, noPrivilege, "", change)
+		expect(t, staff, noPrivilege, "", change)
 		expect(t, app, noPrivilege, "", "DELETE FROM "+table)
-		expect(t, owner, restrictViolation, "immutable", change)
+		expect(t, staff, noPrivilege, "", "DELETE FROM "+table)
+		expect(t, owner, restrictViolation, "immutable", "UPDATE "+table+" SET created_at = now() - interval '1 day'")
 		expect(t, owner, restrictViolation, "immutable", "DELETE FROM "+table)
 		expect(t, owner, restrictViolation, "immutable",
 			"UPDATE "+table+" SET effective_to = now() + interval '1 day', created_at = now() - interval '1 day'")
-		expect(t, owner, checkViolation, table+"_range_check", "UPDATE "+table+" SET effective_to = effective_from")
-		expect(t, owner, "", "", "UPDATE "+table+" SET effective_to = now() + interval '1 day'")
-		expect(t, owner, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = now() + interval '2 days'")
-		expect(t, owner, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = NULL")
+
+		// The end moves and goes away again, but it is never in the past, and nothing brings back what has ended.
+		end := func(to string) string { return "UPDATE " + table + " SET effective_to = " + to }
+		expect(t, staff, "", "", end("now() + interval '1 day'"), end("now() + interval '2 days'"), end("NULL"))
+		for _, past := range []string{"effective_from", "now() - interval '1 microsecond'"} {
+			expect(t, staff, restrictViolation, "immutable", end(past))
+		}
+		expect(t, staff, "", "", end("now()"))
+		for _, to := range []string{"NULL", "now()", "now() + interval '1 day'", "effective_to"} {
+			expect(t, staff, restrictViolation, "immutable", end(to))
+		}
+	}
+}
+
+// What takes the place of a present version, and what does not.
+func TestAPlannedVersionIsWithdrawn(t *testing.T) {
+	roles, owner := seededRoles(t)
+	staff, other := migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.Staff)
+	for table, insert := range oldVersions {
+		kind := "price_change"
+		if table == "fx_rates" {
+			kind = "fx_change"
+		}
+		// The next versions copy the seeded one, from a time to no end.
+		version := func(from string) []string {
+			statement, id := approvalRequest(kind, "approved")
+			return []string{statement, fmt.Sprintf(strings.NewReplacer("'2000-01-01Z'", from, "'2000-02-01Z'", "NULL",
+				"WHERE effective_to IS NULL", "ORDER BY effective_from LIMIT 1").Replace(insert), id)}
+		}
+		run := func(conn *pgx.Conn, code, message string, from string, before ...string) {
+			t.Helper()
+			statements := version(from)
+			expect(t, owner, "", "", statements[0]) // staff ask, and only the owner may write a decided request at once
+			expect(t, conn, code, message, append(before, statements[1])...)
+		}
+		const planned = "date_trunc('day', now()) + interval '10 days'"
+		state := func() string {
+			return query[string](t, owner, "SELECT string_agg(CASE WHEN effective_to IS NULL THEN 'open' WHEN effective_to = effective_from THEN 'withdrawn' "+
+				"ELSE 'ends' END, ' ' ORDER BY effective_from, created_at) FROM "+table)[0]
+		}
+		end := func(which, to string) string {
+			return "UPDATE " + table + " SET effective_to = " + to + " WHERE effective_from " + which + " now()"
+		}
+
+		run(staff, exclusionViolation, table+"_no_overlap", "now()")
+		run(staff, exclusionViolation, table+"_no_overlap", planned)
+		run(staff, "", "", planned, end("<=", planned))
+		// Nothing fits on the planned version or before its end, and the present one does not grow into it.
+		run(staff, exclusionViolation, table+"_no_overlap", planned+" + interval '1 day'")
+		run(staff, exclusionViolation, table+"_no_overlap", "now()", end("<=", "now()"))
+		expect(t, staff, exclusionViolation, table+"_no_overlap", end("<=", "NULL"))
+		expect(t, staff, exclusionViolation, table+"_no_overlap", end("<=", planned+" + interval '1 second'"))
+		if got := state(); got != "ends open" {
+			t.Errorf("%s: %s", table, got)
+		}
+		// Withdrawn: it ends where it begins. The present one goes on, and another plan fits.
+		expect(t, staff, "", "", end(">", "effective_from"), end("<=", "NULL"))
+		for _, to := range []string{"NULL", "effective_from + interval '1 day'"} {
+			expect(t, staff, restrictViolation, "immutable", end(">", to))
+		}
+		if got := state(); got != "open withdrawn" {
+			t.Errorf("%s: %s", table, got)
+		}
+
+		// Two transactions that write a version for the same time: the second one waits and is refused.
+		first, second := version("now()"), version("now()")
+		expect(t, owner, "", "", first[0], second[0])
+		expect(t, staff, "", "", end("<=", "now()"))
+		tx, err := staff.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), first[1]); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := other.Exec(t.Context(), second[1])
+			done <- err
+		}()
+		blocked(t, owner, other)
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), exclusionViolation) {
+			t.Errorf("%s: the second of two versions for the same time: %v", table, err)
+		}
 	}
 }
 
@@ -552,10 +647,12 @@ func TestConstraints(t *testing.T) {
 		{checkViolation, "api_keys_scopes_check", "UPDATE api_keys SET scopes = '{admin}'"},
 		{checkViolation, "api_keys_revoked_check", "UPDATE api_keys SET status = 'revoked'"},
 		{checkViolation, "provider_models_cancel_check", "UPDATE provider_models SET on_disconnect = 'cancel'"},
-		{checkViolation, "model_routes_probed_check", "UPDATE model_routes SET last_probe_at = NULL"},
+		{checkViolation, "model_routes_probed_check", "UPDATE model_routes SET last_probe_at = NULL, last_probe_status = NULL"},
 		{uniqueViolation, "model_routes_active_model_id_key",
-			`INSERT INTO model_routes (id, model_id, provider_model_id, gateway_profile_id, status, last_probe_at)
-			 SELECT gen_random_uuid(), model_id, provider_model_id, gateway_profile_id, status, now() FROM model_routes`},
+			`INSERT INTO model_routes (id, model_id, provider_model_id, gateway_profile_id) SELECT gen_random_uuid(), model_id, provider_model_id, gateway_profile_id FROM model_routes;
+			 UPDATE model_routes r SET last_probe_at = now(), last_probe_status = 'passed',
+			        created_at = (SELECT max(created_at) FROM approval_requests) WHERE status = 'disabled';
+			 UPDATE model_routes SET status = 'active'`},
 		{checkViolation, "model_price_versions_mode_check",
 			strings.Replace(fmt.Sprintf(oldVersions["model_price_versions"], "approval_request_id"), "'fixed'", "'cost_plus'", 1)},
 		{checkViolation, "fx_rates_rate_check",

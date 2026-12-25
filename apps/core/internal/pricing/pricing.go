@@ -138,9 +138,12 @@ func (v Versions) Quote(input InputEstimate, outputCap, safetyBps int64) (Quote,
 		EstInputTokens: input.Tokens(), EstimateInputs: input, OutputCap: outputCap,
 		InRate: v.List.Input, OutRate: v.List.Output, PerRequestUSD: v.List.PerRequest.Decimal, SafetyBps: safetyBps,
 	}
-	// A customer can have the whole prompt written to the cache, which may cost more.
-	if v.List.CachedWrite.Valid {
-		q.InRate = decimal.Max(q.InRate, v.List.CachedWrite.Decimal)
+	// The whole prompt can be read from the cache or be written to it, and nothing keeps either price below
+	// the one of other input.
+	for _, rate := range []decimal.NullDecimal{v.List.CachedRead, v.List.CachedWrite} {
+		if rate.Valid {
+			q.InRate = decimal.Max(q.InRate, rate.Decimal)
+		}
 	}
 	worst := tokens(q.EstInputTokens, q.InRate).Add(tokens(outputCap, q.OutRate)).Shift(-microDigits).Add(q.PerRequestUSD)
 	var err error

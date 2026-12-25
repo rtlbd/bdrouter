@@ -3,19 +3,36 @@ import type { Schemas } from '@bdrouter/api-client/admin';
 import { type Component, computed, nextTick, onMounted, onUnmounted, useTemplateRef, watch } from 'vue';
 import ProblemNote from './components/ProblemNote.vue';
 import { useAction } from './lib/action';
+import { drain, readDrain } from './lib/drain';
+import { formatTime } from './lib/format';
 import { followAddress, href, route } from './lib/router';
 import { logout, may, resume, session } from './lib/session';
 import AccountScreen from './screens/AccountScreen.vue';
 import ApprovalListScreen from './screens/ApprovalListScreen.vue';
 import ApprovalScreen from './screens/ApprovalScreen.vue';
 import AuditLogScreen from './screens/AuditLogScreen.vue';
+import DailyReviewScreen from './screens/DailyReviewScreen.vue';
 import EnrolmentScreen from './screens/EnrolmentScreen.vue';
+import FxRateListScreen from './screens/FxRateListScreen.vue';
+import GatewayScreen from './screens/GatewayScreen.vue';
 import LoginScreen from './screens/LoginScreen.vue';
+import ModelListScreen from './screens/ModelListScreen.vue';
+import ModelPriceListScreen from './screens/ModelPriceListScreen.vue';
+import ModelScreen from './screens/ModelScreen.vue';
 import OrganizationListScreen from './screens/OrganizationListScreen.vue';
 import OrganizationScreen from './screens/OrganizationScreen.vue';
+import ProviderListScreen from './screens/ProviderListScreen.vue';
+import ProviderModelListScreen from './screens/ProviderModelListScreen.vue';
+import ProviderModelScreen from './screens/ProviderModelScreen.vue';
+import ProviderPriceListScreen from './screens/ProviderPriceListScreen.vue';
+import ProviderScreen from './screens/ProviderScreen.vue';
 import RequestListScreen from './screens/RequestListScreen.vue';
 import RequestScreen from './screens/RequestScreen.vue';
+import RouteListScreen from './screens/RouteListScreen.vue';
+import RouteScreen from './screens/RouteScreen.vue';
 import SecondFactorScreen from './screens/SecondFactorScreen.vue';
+import SettingListScreen from './screens/SettingListScreen.vue';
+import SettingScreen from './screens/SettingScreen.vue';
 import StaffListScreen from './screens/StaffListScreen.vue';
 import StaffScreen from './screens/StaffScreen.vue';
 import UserListScreen from './screens/UserListScreen.vue';
@@ -35,9 +52,24 @@ const areas: Record<string, Area> = {
   users: { title: 'Users', permission: 'users.view', list: UserListScreen, item: UserScreen },
   wallets: { title: 'Wallets', permission: 'wallets.view', list: WalletListScreen, item: WalletScreen },
   requests: { title: 'Requests', permission: 'requests.view', list: RequestListScreen, item: RequestScreen },
+  models: { title: 'Models', permission: 'catalog.view', list: ModelListScreen, item: ModelScreen },
+  routes: { title: 'Routes', permission: 'catalog.view', list: RouteListScreen, item: RouteScreen },
+  'provider-models': {
+    title: 'Provider models',
+    permission: 'catalog.view',
+    list: ProviderModelListScreen,
+    item: ProviderModelScreen,
+  },
+  providers: { title: 'Providers', permission: 'catalog.view', list: ProviderListScreen, item: ProviderScreen },
+  'model-prices': { title: 'List prices', permission: 'prices.view', list: ModelPriceListScreen },
+  'provider-prices': { title: 'Provider prices', permission: 'prices.view', list: ProviderPriceListScreen },
+  'fx-rates': { title: 'Exchange rates', permission: 'prices.view', list: FxRateListScreen },
   approvals: { title: 'Approvals', permission: 'approvals.view', list: ApprovalListScreen, item: ApprovalScreen },
+  'daily-review': { title: 'Daily review', permission: 'audit.view', list: DailyReviewScreen },
   staff: { title: 'Staff', permission: 'staff.manage', list: StaffListScreen, item: StaffScreen },
   'audit-logs': { title: 'Audit log', permission: 'audit.view', list: AuditLogScreen },
+  gateway: { title: 'Gateway', permission: 'gateway.view', list: GatewayScreen },
+  'system-settings': { title: 'Settings', permission: 'settings.view', list: SettingListScreen, item: SettingScreen },
 };
 
 const step = computed(() => session.step);
@@ -60,6 +92,8 @@ watch([key, () => step.value.name], async () => {
   await nextTick();
   main.value?.querySelector('h1')?.focus();
 });
+
+watch(key, readDrain);
 
 let stop = () => {};
 onMounted(() => {
@@ -132,6 +166,21 @@ onUnmounted(() => {
     <EnrolmentScreen v-else-if="step.name === 'enrolment'" />
     <template v-else>
       <ProblemNote :refusal="signOut.refusal" />
+      <p
+        v-if="drain.state?.on"
+        class="drain"
+        role="status"
+      >
+        <strong>Drain mode is on since {{ formatTime(drain.state.since) }}.</strong> New requests of customers are
+        refused. <a :href="href('gateway')">See the gateway</a>
+      </p>
+      <p
+        v-if="drain.unknown"
+        class="notice"
+        role="status"
+      >
+        Whether drain mode is on could not be read.
+      </p>
       <AccountScreen
         v-if="isAccount"
         :key="key"

@@ -33,15 +33,16 @@ func TestCurrent(t *testing.T) {
 	}
 	age := func(d time.Duration) { s.readAt = time.Now().Add(-d) }
 
-	migrated := Values{ReservationSafetyBps: 500, PlatformOutputCap: 32_768, MaxRequestDuration: 5 * time.Minute}
+	migrated := Values{ReservationSafetyBps: 500, PlatformOutputCap: 32_768, MaxRequestDuration: 5 * time.Minute, FXMaxAge: 168 * time.Hour}
 	expect(migrated)
 
 	exec("UPDATE system_settings SET value = '100' WHERE key = 'platform_output_cap'")
 	exec("UPDATE system_settings SET value = '2e1' WHERE key = 'max_request_duration'")
+	exec("UPDATE system_settings SET value = '24' WHERE key = 'fx_max_age'")
 	age(maxAge - time.Second)
 	expect(migrated)
 	age(maxAge)
-	changed := Values{ReservationSafetyBps: 500, PlatformOutputCap: 100, MaxRequestDuration: 20 * time.Second}
+	changed := Values{ReservationSafetyBps: 500, PlatformOutputCap: 100, MaxRequestDuration: 20 * time.Second, FXMaxAge: 24 * time.Hour}
 	expect(changed)
 
 	// Without the table, the known values serve until they are too old.

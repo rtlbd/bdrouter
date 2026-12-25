@@ -80,7 +80,7 @@ func TestPinnedStream(t *testing.T) {
 			if !errors.Is(err, io.EOF) || content != want.content || !reflect.DeepEqual(rest, want.rest) {
 				t.Errorf("%s: got %q %+v, %v\nwant %+v", directive, content, rest, err, want.rest)
 			}
-			if refused := events[0]; strings.Contains(directive, "refusal") && refused != (aigateway.Delta{Refusal: "mock-1 "}) {
+			if refused := events[0]; strings.Contains(directive, "refusal") && !reflect.DeepEqual(refused, aigateway.Delta{Refusal: "mock-1 "}) {
 				t.Errorf("refusal: got %+v", refused)
 			}
 			requests := upstream(t, call.AttemptID.String())
@@ -120,7 +120,7 @@ func TestPinnedStream(t *testing.T) {
 			{directive: `"status":401`, want: aigateway.Error{FaultDomain: provider, Reason: aigateway.ReasonCredentials, UpstreamStatus: 502}},
 			{directive: `"status":429`, want: aigateway.Error{FaultDomain: provider, Reason: aigateway.ReasonRateLimited, Retryable: true, UpstreamStatus: 429}},
 			{directive: `"status":500`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 500}},
-			{model: "mock-chat-2", want: aigateway.Error{FaultDomain: aigateway.FaultPolicy, UpstreamStatus: 403}},
+			{model: "mock-chat-2", want: aigateway.Error{FaultDomain: aigateway.FaultPolicy, Reason: aigateway.ReasonRouteRefused, UpstreamStatus: 403}},
 			// Before the first output, a broken stream is an ordinary error answer.
 			{directive: `"scenario":"midstream_error","error_mode":"event","chunks":0`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 502}},
 			{directive: `"scenario":"midstream_error","error_mode":"drop","chunks":0`, want: aigateway.Error{FaultDomain: provider, Retryable: true, UpstreamStatus: 502}},
@@ -155,7 +155,7 @@ func TestPinnedStream(t *testing.T) {
 		if opened := time.Since(began); opened < 500*time.Millisecond || opened > 1500*time.Millisecond {
 			t.Errorf("the call returned after %s, want the first output", opened)
 		}
-		if e, err := s.Next(); e != (aigateway.Delta{Content: "mock-1 "}) || time.Since(began) > 1500*time.Millisecond {
+		if e, err := s.Next(); !reflect.DeepEqual(e, aigateway.Delta{Content: "mock-1 "}) || time.Since(began) > 1500*time.Millisecond {
 			t.Errorf("got %+v, %v after %s", e, err, time.Since(began))
 		}
 	})

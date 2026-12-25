@@ -41,8 +41,9 @@ const (
 	OutcomeAbandoned       Outcome = "abandoned" // the hold expired; only the sweeper records it
 )
 
-// attemptTimeout bounds one try of a transaction.
-const attemptTimeout = 5 * time.Second
+// AttemptTimeout bounds one try of a transaction. So a reservation that did not see drain mode begin is
+// visible, or has failed, after this time: the package control waits for it.
+const AttemptTimeout = 5 * time.Second
 
 // Closing a request is tried again after a pause, which doubles each time, as long as the
 // next try starts within retryFor of the first one. A database that restarts refuses
@@ -102,8 +103,12 @@ func (b *Billing) Wallet(ctx context.Context, orgID uuid.UUID) (wallet.Wallet, e
 	return wallet.OfOrg(ctx, b.pool, orgID)
 }
 
+// ErrDraining says that drain mode is on, so nothing is admitted.
+var ErrDraining = errors.New("drain mode is on")
+
 // Reserve admits a request: it stores the request with its hold, or stores nothing and
-// returns wallet.ErrNotAdmitted.
+// returns ErrDraining or wallet.ErrNotAdmitted. Its first statement asks for the drain mode, so
+// that no process admits a request that began after the switch, whatever it remembers.
 func (b *Billing) Reserve(ctx context.Context, r Request) error {
 	attempt, cancel := detached(ctx)
 	defer cancel()
@@ -112,14 +117,18 @@ func (b *Billing) Reserve(ctx context.Context, r Request) error {
 		return fmt.Errorf("reserve: %w", err)
 	}
 	defer func() { _ = tx.Rollback(attempt) }() // does nothing after a commit
-	_, err = tx.Exec(attempt, `
+	tag, err := tx.Exec(attempt, `
 		INSERT INTO inference_requests (id, org_id, api_key_id, model_id, provider_model_id, gateway_profile_id,
 		                                gateway_instance, endpoint, stream, billing_mode, status, attempt_id, output_cap)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'chat_completions', $10, 'managed', 'reserved', $8, $9)`,
+		SELECT $1, $2, $3, $4, $5, $6, $7, 'chat_completions', $10, 'managed', 'reserved', $8, $9
+		 WHERE (SELECT value FROM system_settings WHERE key = 'inference_drain') = 'false'`,
 		r.ID, r.OrgID, r.APIKeyID, r.ModelID, r.ProviderModelID, r.GatewayProfileID,
 		r.GatewayInstance, r.AttemptID, r.Quote.OutputCap, r.Stream)
 	if err != nil {
 		return fmt.Errorf("insert the request: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDraining // also without the setting
 	}
 	if err := wallet.Reserve(attempt, tx, wallet.Hold{
 		RequestID: r.ID, WalletID: r.WalletID, Quote: r.Quote, LeaseOwner: b.instance, Lease: r.Lease, Expiry: r.Expiry,
@@ -421,7 +430,7 @@ func retry(ctx context.Context, step func(context.Context) error) error {
 }
 
 func detached(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), attemptTimeout)
+	return context.WithTimeout(context.WithoutCancel(ctx), AttemptTimeout)
 }
 
 // Transient reports whether the same step could succeed a moment later: the database is away or

@@ -88,6 +88,7 @@ func newKeysEnv(t *testing.T) *keysEnv {
 	queue := notify.NewQueue(&e.mail, log, registry)
 	invalidator := apikeys.NewInvalidator(client, log, registry)
 	api, err := New(Deps{
+		Pool: e.pool,
 		Identity: identity.New(identity.Deps{
 			Pool: e.pool, Sessions: sessions, Console: console, Passwords: passwords, Mail: queue, Log: log, Invalidator: invalidator,
 			TOTPKeys: config.Keys{Version: 1, Current: config.NewSecret("dev-only-customer-totp-key-000000000")},

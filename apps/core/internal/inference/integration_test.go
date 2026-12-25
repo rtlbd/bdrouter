@@ -51,6 +51,7 @@ type environment struct {
 	server  *httptest.Server
 	key     string
 	pool    *pgxpool.Pool // as bdrouter_app
+	reader  *pgxpool.Pool // as bdrouter_worker, to look at what the edge writes and may not read
 	owner   *pgx.Conn     // as bdrouter_owner, for faults that the application cannot cause
 	log     *syncBuffer
 	metrics *prometheus.Registry
@@ -79,13 +80,17 @@ func newLimitedEnvironment(t *testing.T, client valkey.Client, limits config.Lim
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
+	pool := open(roles.App)
 	e := &environment{
-		t: t, key: key.Reveal(), pool: pool, owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
+		t: t, key: key.Reveal(), pool: pool, reader: open(roles.Worker), owner: migrationstest.Connect(t, roles.Owner), log: &syncBuffer{},
 	}
 	log := logging.New(e.log, slog.LevelDebug)
 	registry := prometheus.NewRegistry()
@@ -208,7 +213,7 @@ func (e *environment) exec(sql string, args ...any) {
 func (e *environment) text(sql string, args ...any) string {
 	e.t.Helper()
 	var s string
-	if err := e.pool.QueryRow(e.t.Context(), sql, args...).Scan(&s); err != nil {
+	if err := e.reader.QueryRow(e.t.Context(), sql, args...).Scan(&s); err != nil {
 		e.t.Fatalf("%s: %v", sql, err)
 	}
 	return s
@@ -302,7 +307,7 @@ func TestCanonicalRequest(t *testing.T) {
 		t.Errorf("cap in the header %q, sent %d", limit, sent.MaxOutputTokens)
 	}
 	want := aigateway.Route{Profile: "managed-default", Provider: "mock-upstream", Model: "mock-chat-1"}
-	if sent.Route != want || sent.Messages[0].Parts[0] != prompt || sent.RequestID.String() != r.id {
+	if sent.Route != want || sent.Messages[0].Parts[0].Text != prompt || sent.RequestID.String() != r.id {
 		t.Errorf("sent %+v", sent)
 	}
 
@@ -336,19 +341,26 @@ func TestRefusedRequestsLeaveNoTrace(t *testing.T) {
 		text   string // part of the message
 		cap    string // the header
 	}{
-		"unknown field":      {"", strings.Replace(validBody, "{", `{"store":true,`, 1), 400, "unsupported_parameter", "", noCap},
-		"stream options":     {"", strings.Replace(validBody, "{", `{"stream_options":{"include_usage":true},`, 1), 400, "invalid_request", "", noCap},
-		"too large":          {"", strings.Replace(validBody, prompt, strings.Repeat("x", 10_000), 1), 413, "request_too_large", "", noCap},
-		"unknown model":      {"", strings.Replace(validBody, "mock-chat-1", "other", 1), 404, "model_not_found", "", noCap},
-		"route disabled":     {"UPDATE model_routes SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
-		"provider disabled":  {"UPDATE providers SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
-		"cap not verified":   {"UPDATE provider_models SET cap_verified = false", validBody, 503, "model_unavailable", "", noCap},
-		"price expired":      {"UPDATE model_price_versions SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
-		"exchange rate gone": {"UPDATE fx_rates SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
-		"wallet frozen":      {"UPDATE wallets SET status = 'frozen'", validBody, 403, "wallet_inactive", "", noCap},
-		"wallet closed":      {"UPDATE wallets SET status = 'closed', balance_micros = 0, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
-		"frozen and in debt": {"UPDATE wallets SET status = 'frozen', balance_micros = -1, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
-		"settings gone":      {"REVOKE SELECT ON system_settings FROM bdrouter_app", validBody, 503, "service_unavailable", "", noCap},
+		"unknown field":       {"", strings.Replace(validBody, "{", `{"store":true,`, 1), 400, "unsupported_parameter", "", noCap},
+		"stream options":      {"", strings.Replace(validBody, "{", `{"stream_options":{"include_usage":true},`, 1), 400, "invalid_request", "", noCap},
+		"too large":           {"", strings.Replace(validBody, prompt, strings.Repeat("x", 10_000), 1), 413, "request_too_large", "", noCap},
+		"unknown model":       {"", strings.Replace(validBody, "mock-chat-1", "other", 1), 404, "model_not_found", "", noCap},
+		"route disabled":      {"UPDATE model_routes SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
+		"provider disabled":   {"UPDATE providers SET status = 'disabled'", validBody, 503, "model_unavailable", "", noCap},
+		"usage not verified":  {"UPDATE provider_models SET usage_reliability = 'unverified'", validBody, 503, "model_unavailable", "", noCap},
+		"private model":       {"UPDATE models SET visibility = 'private'", validBody, 404, "model_not_found", "", noCap},
+		"drain mode":          {"UPDATE system_settings SET value = 'true' WHERE key = 'inference_drain'", validBody, 503, "service_unavailable", "", noCap},
+		"drain row missing":   {"DELETE FROM system_settings WHERE key = 'inference_drain'", validBody, 503, "service_unavailable", "", "4096"},
+		"no streaming":        {"UPDATE provider_models SET capabilities = capabilities - 'streaming'", streamBody, 400, "unsupported_parameter", "", noCap},
+		"bad capabilities":    {`UPDATE provider_models SET capabilities = '{"tools": 1}'`, validBody, 500, "internal_error", "", noCap},
+		"provider price gone": {"UPDATE provider_price_versions SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
+		"cap not verified":    {"UPDATE provider_models SET cap_verified = false", validBody, 503, "model_unavailable", "", noCap},
+		"price expired":       {"UPDATE model_price_versions SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
+		"exchange rate gone":  {"UPDATE fx_rates SET effective_to = clock_timestamp()", validBody, 503, "pricing_unavailable", "", "4096"},
+		"wallet frozen":       {"UPDATE wallets SET status = 'frozen'", validBody, 403, "wallet_inactive", "", noCap},
+		"wallet closed":       {"UPDATE wallets SET status = 'closed', balance_micros = 0, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
+		"frozen and in debt":  {"UPDATE wallets SET status = 'frozen', balance_micros = -1, non_refundable_micros = 0", validBody, 403, "wallet_inactive", "", noCap},
+		"settings gone":       {"REVOKE SELECT ON system_settings FROM bdrouter_app", validBody, 503, "service_unavailable", "", noCap},
 		"balance too small": {
 			"UPDATE wallets SET balance_micros = 5382562, non_refundable_micros = 0", validBody, 402, "insufficient_balance",
 			"this request needs a hold of 5.382563 BDT and 5.382562 BDT is available.", "4096",
@@ -453,6 +465,14 @@ func TestFailuresReleaseTheHold(t *testing.T) {
 	}
 }
 
+const withdrawals = `
+	SELECT coalesce(string_agg(concat_ws(' ', actor_type, action, after ->> 'finding', after ->> 'found_by', jsonb_array_length(after -> 'stopped_routes')), ', '), 'none')
+	  FROM audit_logs WHERE action LIKE 'provider_model.%'`
+
+func withdrawn(finding string) string {
+	return "system provider_model.cap_withdrawn " + finding + " bdrouter_app 1"
+}
+
 func TestDroppedCapDisablesTheRoute(t *testing.T) {
 	e := newEnvironment(t)
 	e.replies(aigateway.ChatResponse{}, &aigateway.Error{FaultDomain: aigateway.FaultGateway, Reason: aigateway.ReasonCapNotEnforced, UpstreamStatus: 200})
@@ -460,6 +480,8 @@ func TestDroppedCapDisablesTheRoute(t *testing.T) {
 	r.expect(t, 502, "upstream_error")
 	e.expect("released gateway_error 502 upstream_error -", requestRow, r.id)
 	e.alerted("output_cap_not_enforced")
+	e.alerted("route_stopped")
+	e.expect(withdrawn("cap_not_enforced"), withdrawals)
 	e.post(validBody).expect(t, 503, "model_unavailable")
 	e.invariants()
 }
@@ -600,11 +622,92 @@ func TestOutputAboveTheCap(t *testing.T) {
 	e.expect("usage_above_cap critical 101", `SELECT concat_ws(' ', code, severity, observed ->> 'output_tokens')
 		FROM reconciliation_items WHERE subject_id = $1`, r.id)
 	e.alerted("output_above_cap")
+	e.alerted("route_stopped")
+	e.expect(withdrawn("output_above_cap"), withdrawals)
 	e.invariants()
+	// The next hold would be no upper bound, so nothing more is served until a person has verified the cap.
+	e.post(validBody).expect(t, 503, "model_unavailable")
+	e.expect("1", "SELECT count(*)::text FROM wallet_reservations")
+}
 
-	e.replies(answer(1000, 100), nil) // the cap itself is allowed
-	r = e.post(strings.Replace(validBody, "{", `{"max_tokens":100,`, 1))
-	e.expect("captured 437500 inline", holdRow, r.id)
+// The cap itself is allowed, and only a count of the provider is a proof against it.
+func TestWhatIsNoProofAgainstTheCap(t *testing.T) {
+	estimated := answer(1000, 5000)
+	estimated.Usage.Estimated = true
+	for name, test := range map[string]struct {
+		response aigateway.ChatResponse
+		err      error
+		hold     string
+	}{
+		"as much as the cap":     {answer(1000, 100), nil, "captured 437500 inline"},
+		"an estimate above it":   {estimated, nil, "held - -"},
+		"a count that is absurd": {answer(1000, 1<<40), nil, "held - -"},
+		"an estimate of a failure": {aigateway.ChatResponse{}, &aigateway.Error{
+			FaultDomain: aigateway.FaultProvider, BilledUsage: estimated.Usage,
+		}, "released - inline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnvironment(t)
+			e.replies(test.response, test.err)
+			r := e.post(strings.Replace(validBody, "{", `{"max_tokens":100,`, 1))
+			e.expect(test.hold, holdRow, r.id)
+			e.expect("none", withdrawals)
+			e.replies(answer(1000, 500), nil)
+			if r := e.post(validBody); r.status != 200 {
+				t.Errorf("got %d %s", r.status, r.body)
+			}
+			e.invariants()
+		})
+	}
+}
+
+// Many answers above the cap at once stop the routes once, and every one of the holds stays.
+func TestManyAnswersAboveTheCap(t *testing.T) {
+	const requests = 12
+	e := newEnvironment(t)
+	var waiting sync.WaitGroup
+	waiting.Add(requests)
+	e.onChat(func(context.Context, aigateway.ChatRequest) (aigateway.ChatResponse, error) {
+		waiting.Done()
+		waiting.Wait()
+		return answer(1000, 4097), nil
+	})
+	var group sync.WaitGroup
+	for range requests {
+		group.Go(func() {
+			if r := e.post(validBody); r.status != 200 {
+				t.Errorf("got %d %s", r.status, r.body)
+			}
+		})
+	}
+	group.Wait()
+	e.expect(withdrawn("output_above_cap"), withdrawals)
+	e.expect("12", "SELECT count(*)::text FROM wallet_reservations WHERE status = 'held'")
+	if n := strings.Count(e.log.String(), `"event":"route_stopped"`); n != 1 {
+		t.Errorf("%d alerts", n)
+	}
+	e.post(validBody).expect(t, 503, "model_unavailable")
+	e.invariants()
+}
+
+// The request is stored for a person before the routes are stopped, so nothing of it is lost when that fails.
+func TestTheCapCannotBeWithdrawn(t *testing.T) {
+	e := newEnvironment(t)
+	e.exec("REVOKE EXECUTE ON FUNCTION withdraw_output_cap FROM bdrouter_app")
+	e.replies(answer(1000, 4097), nil)
+	r := e.post(validBody)
+	if r.status != 200 {
+		t.Errorf("got %d %s", r.status, r.body)
+	}
+	e.expect("settling - 200 - -", requestRow, r.id)
+	e.alerted("route_not_disabled")
+	e.expect("none", withdrawals)
+	e.exec("GRANT EXECUTE ON FUNCTION withdraw_output_cap TO bdrouter_app")
+	e.post(validBody) // the next one tries again
+	e.expect(withdrawn("output_above_cap"), withdrawals)
+	e.post(validBody).expect(t, 503, "model_unavailable")
+	e.invariants()
 }
 
 // The statement that places the hold decides on its own, whatever was seen before it.

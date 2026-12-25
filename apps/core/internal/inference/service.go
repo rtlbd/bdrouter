@@ -43,6 +43,7 @@ type Service struct {
 	maxMessages    int64
 
 	catalog  catalog.Catalog
+	listing  *catalog.Listing
 	prices   pricing.Book
 	billing  *billing.Billing
 	settings *settings.Settings
@@ -66,6 +67,7 @@ func NewService(d Deps) (*Service, error) {
 		keys: d.Keys, preAuth: d.PreAuth, limiter: d.Limiter, events: d.Events,
 		trustedProxies: d.TrustedProxies, maxMessages: d.MessagesPerRequest,
 		catalog:  catalog.Catalog{Pool: d.Pool},
+		listing:  catalog.NewListing(d.Pool, d.Log),
 		prices:   pricing.Book{Pool: d.Pool},
 		billing:  billing.New(d.Pool),
 		settings: settings.New(d.Pool),

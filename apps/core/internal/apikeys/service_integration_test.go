@@ -23,6 +23,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/audit"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog/catalogtest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/idempotency"
 	"github.com/rtlbd/bdrouter/apps/core/internal/notify"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -46,6 +48,7 @@ var (
 type fixture struct {
 	*testing.T
 	pool    *pgxpool.Pool
+	jobs    *pgxpool.Pool // role bdrouter_worker
 	owner   *pgx.Conn
 	client  valkey.Client
 	service *Service
@@ -68,12 +71,16 @@ func (m meeting) Hold(context.Context, pgx.Tx) error { m.Done(); m.Wait(); retur
 func setUp(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
-	pool, err := database.OpenPool(t.Context(), roles.App)
-	if err != nil {
-		t.Fatal(err)
+	open := func(db config.Database) *pgxpool.Pool {
+		pool, err := database.OpenPool(t.Context(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	t.Cleanup(pool.Close)
-	f := &fixture{T: t, pool: pool, owner: migrationstest.Connect(t, roles.Owner), client: valkeytest.Open(t), log: &bytes.Buffer{}}
+	pool := open(roles.App)
+	f := &fixture{T: t, pool: pool, jobs: open(roles.Worker), owner: migrationstest.Connect(t, roles.Owner), client: valkeytest.Open(t), log: &bytes.Buffer{}}
 	f.logger = slog.New(slog.NewTextHandler(f.log, nil))
 	f.service = NewService(pool, peppers, NewInvalidator(f.client, f.logger, prometheus.NewRegistry()),
 		notify.NewQueue(nil, f.logger, prometheus.NewRegistry()), 100)
@@ -91,6 +98,13 @@ func (f *fixture) organization(name string) (uuid.UUID, By) {
 		f.Fatal(err)
 	}
 	return orgID, By{UserID: userID, Email: email, Client: webapi.Client{IP: netip.MustParseAddr("192.0.2.9"), UserAgent: "test"}}
+}
+
+// model makes a model that was active and has a status now.
+func (f *fixture) model(slug, status string) {
+	f.Helper()
+	m := catalogtest.Servable(f, f.owner, slug, catalog.Capabilities{})
+	f.exec("UPDATE models SET status = $2 WHERE id = $1", m.ID, status)
 }
 
 func (f *fixture) exec(sql string, args ...any) {
@@ -162,7 +176,7 @@ func (f *fixture) store(prefix, text string) {
 // Every answer of the gate, from PostgreSQL and from the cache.
 func TestCheck(t *testing.T) {
 	f := setUp(t)
-	f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, 'dev', 'dev', 'chat', 'active')", ids.New())
+	f.model("dev", "active")
 	issued := f.create(`{"name": "n", "scopes": ["inference"], "allowed_models": ["dev"], "rpm_limit": 7, "tpm_limit": 8}`)
 	f.exec("INSERT INTO org_limits (org_id, rpm_limit, tpm_limit, max_concurrent_requests) VALUES ($1, 70, 80, 9)", f.orgID)
 	var walletID = value[uuid.UUID](f, "SELECT id FROM wallets WHERE org_id = $1", f.orgID)
@@ -538,7 +552,7 @@ func (f *fixture) audit() []auditRow {
 
 func TestTheLifeOfAKey(t *testing.T) {
 	f := setUp(t)
-	f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, 'dev', 'dev', 'chat', 'active')", ids.New())
+	f.model("dev", "active")
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	settings := fmt.Sprintf(`"scopes": ["inference"], "allowed_models": ["dev"], "allowed_ips": ["2001:DB8::/32", "192.0.2.0/24"],
 		"rpm_limit": 1, "tpm_limit": 2, "expires_at": %q`, expires.Format(time.RFC3339Nano))
@@ -837,17 +851,66 @@ func TestUpdate(t *testing.T) {
 	}
 }
 
+// A key that reads the models needs no money. All the rest holds for it too.
+func TestTheWalletMattersForInferenceOnly(t *testing.T) {
+	f := setUp(t)
+	issued := f.create(`{"name": "n", "scopes": ["inference", "models.read"]}`)
+	other := f.create(`{"name": "n", "scopes": ["inference"]}`)
+	g := f.gate(f.client, peppers)
+	nobody := netip.MustParseAddr("192.0.2.1")
+	want := Access{KeyPrefix: issued.KeyPrefix, WalletID: value[uuid.UUID](f, "SELECT id FROM wallets WHERE org_id = $1", f.orgID), Currency: "BDT"}
+	want.KeyID, want.OrgID = issued.ID, f.orgID
+	for _, c := range []struct {
+		name, change string
+		want         error // for inference; the models are read
+	}{
+		{"no balance", "UPDATE wallets SET balance_micros = 0, reserved_micros = 0", ErrNoBalance},
+		{"frozen", "UPDATE wallets SET status = 'frozen'", ErrWalletInactive},
+		{"no wallet", `WITH o AS (INSERT INTO organizations (id, name, slug) VALUES (gen_random_uuid(), 'o', 'o') RETURNING id)
+			UPDATE wallets SET org_id = o.id FROM o`, ErrWalletInactive},
+	} {
+		f.exec(c.change)
+		if c.name == "no wallet" {
+			want.WalletID, want.Currency = uuid.Nil, ""
+		}
+		f.service.invalidator.Forget(t.Context(), issued.KeyPrefix)
+		for _, source := range []string{"the database", "the cache"} {
+			if got, err := g.Check(t.Context(), issued.Key, ScopeModelsRead, nobody); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, from %s: %+v, %v", c.name, source, got, err)
+			}
+		}
+		if got, err := g.Check(t.Context(), issued.Key, ScopeInference, nobody); !errors.Is(err, c.want) || !reflect.DeepEqual(got, Access{}) {
+			t.Errorf("%s: inference: %+v, %v", c.name, got, err)
+		}
+	}
+	if _, err := g.Check(t.Context(), other.Key, ScopeModelsRead, nobody); !errors.Is(err, ErrNotPermitted) {
+		t.Errorf("without the scope: %v", err)
+	}
+	f.exec("UPDATE organizations SET status = 'suspended'")
+	f.service.invalidator.Forget(t.Context(), issued.KeyPrefix)
+	if _, err := g.Check(t.Context(), issued.Key, ScopeModelsRead, nobody); !errors.Is(err, ErrSuspended) {
+		t.Errorf("suspended: %v", err)
+	}
+}
+
 func TestAllowedModelsExist(t *testing.T) {
 	f := setUp(t)
 	for slug, status := range map[string]string{"on": "active", "old": "deprecated", "off": "disabled", "new": "draft"} {
-		f.exec("INSERT INTO models (id, slug, display_name, modality, status) VALUES ($1, $2, $2, 'chat', $3)", ids.New(), slug, status)
+		f.model(slug, status)
 	}
+	f.model("private", "active")
+	f.exec("UPDATE models SET visibility = 'private' WHERE slug = 'private'")
 	key := f.create(`{"name": "n", "allowed_models": ["on", "old"]}`)
+	answers := map[string]bool{}
 	refused := func(err error) bool {
 		var refusal *problem.Error
-		return errors.As(err, &refusal) && refusal.Status == 422 && refusal.Details.Errors[0].Field == "allowed_models"
+		if !errors.As(err, &refusal) || refusal.Status != 422 || refusal.Details.Errors[0].Field != "allowed_models" {
+			return false
+		}
+		answers[fmt.Sprintf("%+v", refusal.Details)] = true
+		return true
 	}
-	for _, slug := range []string{"off", "new", "none"} {
+	for _, slug := range []string{"off", "new", "private", "none"} {
 		body := `{"name": "n", "allowed_models": ["on", "` + slug + `"]}`
 		if _, err := f.service.Create(t.Context(), f.by, proof{}, f.orgID, nil, change(t, body)); !refused(err) {
 			t.Errorf("create with %s: %v", slug, err)
@@ -855,6 +918,9 @@ func TestAllowedModelsExist(t *testing.T) {
 		if _, err := f.service.Update(t.Context(), f.by, proof{}, f.orgID, key.ID, change(t, body)); !refused(err) {
 			t.Errorf("update with %s: %v", slug, err)
 		}
+	}
+	if len(answers) != 1 {
+		t.Errorf("the answers tell the slugs apart: %v", answers)
 	}
 	f.exec("UPDATE models SET status = 'disabled'")
 	if _, err := f.service.Update(t.Context(), f.by, nil, f.orgID, key.ID, change(t, `{"allowed_models": ["old"]}`)); err != nil {
@@ -947,7 +1013,7 @@ func TestListAndExpiry(t *testing.T) {
 
 	f.exec("UPDATE api_keys SET expires_at = now() WHERE name = 'newest'")
 	for _, want := range []int64{1, 1, 0} {
-		if n, err := ExpireDue(t.Context(), f.pool, 1); n != want || err != nil {
+		if n, err := ExpireDue(t.Context(), f.jobs, 1); n != want || err != nil {
 			t.Errorf("%d keys expired, %v, want %d", n, err, want)
 		}
 	}

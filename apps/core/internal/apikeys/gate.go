@@ -48,7 +48,7 @@ const (
 type Access struct {
 	ratelimit.Caller
 	KeyPrefix     string
-	WalletID      uuid.UUID // of the organization, for the hold
+	WalletID      uuid.UUID // of the organization, for the hold; always set with ScopeInference
 	Currency      string    // of the wallet, for the price
 	AllowedModels []string  // nil for all
 }
@@ -98,9 +98,10 @@ func NewGate(pool *pgxpool.Pool, client valkey.Client, peppers config.Keys, cach
 }
 
 // Check verifies a presented key, its scope and the address, and then the organization and its wallet.
-// ErrInvalid covers a malformed, an unknown, a wrong, a revoked and an expired key. The wallet
-// can only refuse here; the statement that places the hold decides. A key that was verified with the
-// previous pepper gets a hash of the current one. last_used_at is written by the outbox consumer.
+// ErrInvalid covers a malformed, an unknown, a wrong, a revoked and an expired key. The wallet matters
+// only for ScopeInference: the rest costs nothing, and a customer without credit may see which models
+// there are. It can only refuse here; the statement that places the hold decides. A key that was verified
+// with the previous pepper gets a hash of the current one. last_used_at is written by the outbox consumer.
 func (g *Gate) Check(ctx context.Context, presented, scope string, ip netip.Addr) (Access, error) {
 	key, err := Parse(presented)
 	if err != nil {
@@ -127,14 +128,18 @@ func (g *Gate) Check(ctx context.Context, presented, scope string, ip netip.Addr
 	if err := e.check(time.Now(), scope, ip); err != nil {
 		return Access{}, err
 	}
-	return Access{
+	access := Access{
 		Caller: ratelimit.Caller{
 			KeyID: e.KeyID, OrgID: e.OrgID,
 			Key: ratelimit.Caps{Requests: e.KeyRPM, Tokens: e.KeyTPM},
 			Org: ratelimit.Caps{Requests: e.OrgRPM, Tokens: e.OrgTPM, Concurrent: e.OrgConcurrent},
 		},
-		KeyPrefix: prefix, WalletID: *e.WalletID, Currency: e.Currency, AllowedModels: e.AllowedModels,
-	}, nil
+		KeyPrefix: prefix, Currency: e.Currency, AllowedModels: e.AllowedModels,
+	}
+	if e.WalletID != nil {
+		access.WalletID = *e.WalletID
+	}
+	return access, nil
 }
 
 // entry is what Core knows about a key: the row and what belongs to its organization. It is the payload
@@ -193,8 +198,12 @@ func (e entry) check(now time.Time, scope string, ip netip.Addr) error {
 	case !slices.Contains(e.Scopes, scope),
 		e.AllowedIPs != nil && !slices.ContainsFunc(e.AllowedIPs, func(p netip.Prefix) bool { return p.Contains(ip) }):
 		return ErrNotPermitted
+	case !e.OrgActive:
+		return ErrSuspended
+	case scope == ScopeInference:
+		return e.account()
 	}
-	return e.account()
+	return nil
 }
 
 // account returns why no key of the organization may be used now, or nil.

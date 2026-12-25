@@ -57,6 +57,7 @@ type parts struct {
 	internalAddr string
 	grace        time.Duration // for running requests
 	jobs         []job
+	pools        []*pgxpool.Pool // closed with that of base
 }
 
 // run runs the process until ctx ends or a part of it fails, and then stops it in this order:
@@ -108,7 +109,9 @@ func (b base) run(ctx context.Context, p parts) error {
 			return errors.Join(append(errs, fmt.Errorf("a job did not stop within %s", b.jobGrace))...)
 		}
 	}
-	b.pool.Close()
+	for _, pool := range append(p.pools, b.pool) {
+		pool.Close()
+	}
 	return errors.Join(errs...)
 }
 

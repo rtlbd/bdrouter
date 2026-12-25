@@ -250,6 +250,362 @@ export interface paths {
         patch: operations["updateStaff"];
         trace?: never;
     };
+    "/admin/v1/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the providers */
+        get: operations["listProviders"];
+        put?: never;
+        /**
+         * Create a provider
+         * @description Describes a provider that the configuration of the gateway declares. Nothing here changes the
+         *     gateway, and no provider key is accepted. Only `display_name` and `status` can change later:
+         *     another provider of the gateway is another provider here.
+         */
+        post: operations["createProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/providers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one provider */
+        get: operations["getProvider"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename or disable a provider
+         * @description Disabling a provider stops its active routes at once. Enabling it again starts none of them.
+         */
+        patch: operations["updateProvider"];
+        trace?: never;
+    };
+    "/admin/v1/provider-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the provider models */
+        get: operations["listProviderModels"];
+        put?: never;
+        /**
+         * Create a provider model
+         * @description One model of one provider, with the facts that bound a request and its price.
+         */
+        post: operations["createProviderModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/provider-models/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one provider model */
+        get: operations["getProviderModel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change a provider model
+         * @description `usage_reliability` and `cap_verified` say what was found for the values of that time. Another
+         *     modality, a higher `max_output_tokens`, a new capability, a new word in `reasoning_efforts` or a
+         *     lower `image_input_tokens` therefore sets both back, and the active routes stop. `prompt_caching`
+         *     does not count. The routes stop as well when one of the two is withdrawn or the provider model is
+         *     disabled. Verifying it again starts none of them.
+         *
+         *     Setting `usage_reliability` to `verified` or `cap_verified` to `true` is a request of its own: that
+         *     field, `reason` and `seen_updated_at`, and no other one.
+         */
+        patch: operations["updateProviderModel"];
+        trace?: never;
+    };
+    "/admin/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the models
+         * @description Every model, drafts and disabled ones included.
+         */
+        get: operations["listModels"];
+        put?: never;
+        /**
+         * Create a model
+         * @description What customers ask for by its slug. The slug and the modality never change, and a slug is never free
+         *     again.
+         */
+        post: operations["createModel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/models/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one model with its routes and its price */
+        get: operations["getModel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change a model or its status
+         * @description A model becomes `active` only while `unmet` is empty, and `deprecated` only from `active`. A
+         *     deprecated model is still served and is no longer listed. A model without a price or an exchange
+         *     rate can be active; requests for it are answered with 503 `pricing_unavailable`.
+         */
+        patch: operations["updateModel"];
+        trace?: never;
+    };
+    "/admin/v1/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the routes */
+        get: operations["listRoutes"];
+        put?: never;
+        /**
+         * Create a route
+         * @description Serves a model with a provider model through a profile of the gateway. The three never change:
+         *     another target is another route. Make the route before the price of its model is requested: a price
+         *     counts only for the routes that existed at that time.
+         */
+        post: operations["createRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/routes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one route with its last probe */
+        get: operations["getRoute"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Start or stop a route
+         * @description A route becomes `active` only while `unmet` is empty, which needs a probe that passed within the last
+         *     hour. Stopping is always possible.
+         */
+        patch: operations["updateRoute"];
+        trace?: never;
+    };
+    "/admin/v1/routes/{id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a probe of a route
+         * @description The worker sends one small request through the gateway on this route, whatever its status is. No
+         *     customer pays for it. While a probe of the route is open, a repetition changes nothing and gets the
+         *     same answer.
+         */
+        post: operations["probeRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/provider-prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the versions of what a provider charges */
+        get: operations["listProviderPrices"];
+        put?: never;
+        /**
+         * Request a new provider price
+         * @description Changes nothing yet. It creates an approval request of the kind `price_change`; when that is approved,
+         *     the version in force ends and the new one begins. Requests that hold money at that time keep their
+         *     price.
+         *
+         *     A new version always replaces the planned one, if there is any.
+         */
+        post: operations["requestProviderPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/provider-prices/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw a planned version of a provider price
+         * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
+         *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+         */
+        post: operations["withdrawProviderPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/model-prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the versions of the list price of a model */
+        get: operations["listModelPrices"];
+        put?: never;
+        /**
+         * Request a new list price
+         * @description Changes nothing yet. It creates an approval request of the kind `price_change`; when that is approved,
+         *     the version in force ends and the new one begins. Requests that hold money at that time keep their
+         *     price.
+         *
+         *     A new version always replaces the planned one, if there is any.
+         *
+         *     A price also counts as confirmed for the routes of the model that exist at the time of the request. A
+         *     model that has a price and gets another route needs its price requested and approved again, also an
+         *     unchanged one, before that route can start.
+         */
+        post: operations["requestModelPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/model-prices/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw a planned version of a list price
+         * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
+         *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+         */
+        post: operations["withdrawModelPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/fx-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the versions of the exchange rate */
+        get: operations["listFxRates"];
+        put?: never;
+        /**
+         * Request a new exchange rate
+         * @description Changes nothing yet. It creates an approval request of the kind `fx_change`; when that is approved,
+         *     the version in force ends and the new one begins. Requests that hold money at that time keep their
+         *     rate.
+         *
+         *     A new version always replaces the planned one, if there is any.
+         *
+         *     Requests of customers are refused with 503 `pricing_unavailable` when the rate in force is older than
+         *     the setting `fx_max_age`. An equal rate can be requested again.
+         */
+        post: operations["requestFxRate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/fx-rates/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw a planned version of an exchange rate
+         * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
+         *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
+         */
+        post: operations["withdrawFxRate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/orgs": {
         parameters: {
             query?: never;
@@ -459,7 +815,7 @@ export interface paths {
         /**
          * List approval requests
          * @description Only the kinds that the role may see, by `x-bdrouter-approval-visibility`. With
-         *     `single_operator=true` it is the list for the daily review.
+         *     `single_operator=true` or `kind=setting_change` it is a list for the daily review.
          */
         get: operations["listApprovals"];
         put?: never;
@@ -503,6 +859,10 @@ export interface paths {
          *     staff user, 7 days after another one was disabled in this API, and within the daily cap; such
          *     an approval is marked `single_operator`. An account that was created or enabled, disabled, or
          *     got its role, less than 7 days ago in this API takes no part in a decision between two people.
+         *     Beyond the setting `price_guard_rail_bps`, and in the other cases of `GuardRailReason`, a price or
+         *     an exchange rate needs two people in any case, and so does every `setting_change`.
+         *
+         *     The role also needs the permission of the kind; see `ApprovalKind`.
          */
         post: operations["approveApproval"];
         delete?: never;
@@ -522,7 +882,8 @@ export interface paths {
         put?: never;
         /**
          * Reject a request
-         * @description Whoever made the request cannot reject it, but cancel it.
+         * @description Whoever made the request cannot reject it, but cancel it. The role also needs the permission of
+         *     the kind; see `ApprovalKind`.
          */
         post: operations["rejectApproval"];
         delete?: never;
@@ -604,6 +965,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/system-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the settings */
+        get: operations["listSystemSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/system-settings/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one setting */
+        get: operations["getSystemSetting"];
+        /**
+         * Change a setting
+         * @description Raising `price_guard_rail_bps` or `single_operator_daily_cap_micros` creates an approval request of
+         *     the kind `setting_change`, which a second person has to approve: the two bound what one person may do
+         *     alone. Every other change is in force with the answer, lowering these two included.
+         */
+        put: operations["updateSystemSetting"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/gateway/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what was last seen of the gateway
+         * @description What the worker stored when it last looked. This API cannot reach the gateway, so every part has the
+         *     time of its check, and a part that is old says nothing about now. A part that was never checked is
+         *     `null`, never good.
+         */
+        get: operations["getGatewayHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -649,6 +1072,8 @@ export interface components {
              * @description Only with `idempotency_replay`.
              */
             resource_id?: string;
+            /** @description Only with `activation_rule_not_met`. Every condition that is not met. */
+            unmet?: components["schemas"]["UnmetCondition"][];
         };
         /** Format: email */
         Email: string;
@@ -735,7 +1160,7 @@ export interface components {
          * @description A key of `x-bdrouter-permissions`.
          * @enum {string}
          */
-        Permission: "staff.manage" | "orgs.view" | "orgs.suspend" | "org_limits.request" | "org_limits.approve" | "users.view" | "users.disable" | "wallets.view" | "approvals.view" | "requests.view" | "audit.view";
+        Permission: "staff.manage" | "orgs.view" | "orgs.suspend" | "org_limits.request" | "org_limits.approve" | "users.view" | "users.disable" | "wallets.view" | "approvals.view" | "requests.view" | "audit.view" | "catalog.view" | "catalog.edit" | "routes.probe" | "prices.view" | "prices.request" | "prices.approve" | "settings.view" | "settings.edit" | "settings.approve" | "gateway.view" | "approvals.decide" | "approvals.withdraw";
         Me: {
             /** Format: uuid */
             id: string;
@@ -781,6 +1206,558 @@ export interface components {
         SetStatusRequest: {
             /** @enum {string} */
             status: "active" | "suspended";
+            reason: components["schemas"]["Reason"];
+        };
+        ProviderSlug: string;
+        /**
+         * @description Whether the gateway knows the provider by itself or by its configuration.
+         * @enum {string}
+         */
+        ProviderKind: "builtin" | "custom";
+        /** @enum {string} */
+        ProviderStatus: "active" | "disabled";
+        Provider: {
+            /** Format: uuid */
+            id: string;
+            /** @description Public, as `owned_by` in the list of models and in the public catalog. */
+            slug: components["schemas"]["ProviderSlug"];
+            display_name: string;
+            /** @description The name of the provider in the configuration of the gateway. */
+            gateway_provider_name: string;
+            kind: components["schemas"]["ProviderKind"];
+            status: components["schemas"]["ProviderStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UpdatedProvider: components["schemas"]["Provider"] & components["schemas"]["StoppedRoutes"];
+        StoppedRoutes: {
+            /** @description The ids of the routes that this change stopped. */
+            stopped_routes: string[];
+        };
+        ProviderList: {
+            data: components["schemas"]["Provider"][];
+            next_cursor: string | null;
+        };
+        CreateProviderRequest: {
+            slug: components["schemas"]["ProviderSlug"];
+            display_name: components["schemas"]["DisplayName"];
+            /**
+             * @description The name of the provider in the configuration of the gateway. It cannot change later. A
+             *     probe of a route shows whether the gateway knows it.
+             */
+            gateway_provider_name: string;
+            kind: components["schemas"]["ProviderKind"];
+        };
+        /** @description A field that is left out keeps its value. */
+        UpdateProviderRequest: {
+            display_name?: components["schemas"]["DisplayName"];
+            status?: components["schemas"]["ProviderStatus"];
+        };
+        DisplayName: string;
+        /** @enum {string} */
+        Modality: "chat" | "embedding";
+        /**
+         * @description A `deprecated` provider model keeps its active routes and starts no other one.
+         * @enum {string}
+         */
+        ProviderModelStatus: "active" | "deprecated" | "disabled";
+        /**
+         * @description Whether it was shown that the provider reports the usage of this model correctly.
+         * @enum {string}
+         */
+        UsageReliability: "verified" | "unverified";
+        /**
+         * @description What was shown to work for this provider model. A name that is absent means no. A request of a
+         *     customer that uses anything else is refused with 400 `unsupported_parameter`.
+         */
+        Capabilities: {
+            streaming?: boolean;
+            /**
+             * @description Whether `temperature` and `top_p` have an effect. A provider `openai` of the gateway gets
+             *     neither for models with the names of reasoning models, and nothing reports it (contract test
+             *     CT-29), so it stays off for them.
+             */
+            sampling?: boolean;
+            tools?: boolean;
+            /**
+             * @description Whether `tool_choice` can demand a call. Needs `tools`. It opens nothing in a request yet: the
+             *     gateway drops the demand for some names of models, and nothing reports it (contract test CT-29).
+             */
+            forced_tool_choice?: boolean;
+            json_object?: boolean;
+            json_schema?: boolean;
+            /** @description Whether a message can hold images. Needs `image_input_tokens`. */
+            vision?: boolean;
+            /**
+             * @description The largest number of input tokens that the provider counts for one image, at any size and
+             *     at any `detail` that is accepted. The hold of a request rests on it, and nobody looks at the
+             *     size of an image. The `reason` of the change names the source. When a provider names no
+             *     largest number, `vision` stays off.
+             */
+            image_input_tokens?: number;
+            /**
+             * @description The accepted values of `reasoning_effort`. Requests can use `low`, `medium` and `high` only: the
+             *     gateway replaces the others for some models, and nothing reports it (contract test CT-29).
+             */
+            reasoning_efforts?: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")[];
+            /** @description Only shown. It opens nothing in a request. */
+            prompt_caching?: boolean;
+        };
+        ProviderModel: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            provider_id: string;
+            provider_slug: string;
+            /** @description The name of the model at the provider. */
+            upstream_model_id: string;
+            modality: components["schemas"]["Modality"];
+            context_window: number | null;
+            /** @description `null` only for an embedding model. */
+            max_output_tokens: number | null;
+            /** @description The output cap of a request that sets none. `null` only for an embedding model. */
+            default_output_cap: number | null;
+            capabilities: components["schemas"]["Capabilities"];
+            usage_reliability: components["schemas"]["UsageReliability"];
+            /**
+             * @description Whether it was shown that the provider keeps the output cap. It is taken back by itself when
+             *     an answer or a probe shows the opposite, and the routes stop.
+             */
+            cap_verified: boolean;
+            status: components["schemas"]["ProviderModelStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        UpdatedProviderModel: components["schemas"]["ProviderModel"] & components["schemas"]["StoppedRoutes"];
+        ProviderModelList: {
+            data: components["schemas"]["ProviderModel"][];
+            next_cursor: string | null;
+        };
+        TokenLimit: number | null;
+        /**
+         * @description In tokens. A chat model needs it, an embedding model has none. No cap is below 16, because the
+         *     gateway raises a smaller one.
+         */
+        OutputLimit: number | null;
+        CreateProviderModelRequest: {
+            /** Format: uuid */
+            provider_id: string;
+            /** @description The name of the model at the provider. It cannot change later. */
+            upstream_model_id: string;
+            modality: components["schemas"]["Modality"];
+            context_window?: components["schemas"]["TokenLimit"];
+            max_output_tokens?: components["schemas"]["OutputLimit"];
+            /** @description At most `max_output_tokens`. */
+            default_output_cap?: components["schemas"]["OutputLimit"];
+            capabilities?: components["schemas"]["Capabilities"];
+        };
+        /** @description A field that is left out keeps its value. */
+        UpdateProviderModelRequest: {
+            modality?: components["schemas"]["Modality"];
+            context_window?: components["schemas"]["TokenLimit"];
+            max_output_tokens?: components["schemas"]["OutputLimit"];
+            /** @description At most `max_output_tokens`. */
+            default_output_cap?: components["schemas"]["OutputLimit"];
+            /** @description All of them. A name that is left out is withdrawn. */
+            capabilities?: components["schemas"]["Capabilities"];
+            usage_reliability?: components["schemas"]["UsageReliability"];
+            cap_verified?: boolean;
+            status?: components["schemas"]["ProviderModelStatus"];
+            /**
+             * Format: date-time
+             * @description The `updated_at` that the person saw, exactly as it was read. Required to set
+             *     `usage_reliability` or `cap_verified` to verified, because a verification holds for the values
+             *     that were read. When the provider model has changed since, the answer is 409.
+             */
+            seen_updated_at?: string;
+            /**
+             * @description Why, and where the evidence is. It is recorded for good, so it holds no secret and no
+             *     needless personal data.
+             */
+            reason: string;
+        };
+        /** @description One or two parts, joined by a slash. */
+        ModelSlug: string;
+        /** @enum {string} */
+        ModelStatus: "draft" | "active" | "deprecated" | "disabled";
+        /**
+         * @description A `private` model is served to nobody for now, and looks like an unknown one to customers.
+         * @enum {string}
+         */
+        Visibility: "public" | "private";
+        /**
+         * @description What keeps a route or a model from starting. `price_not_confirmed`: the price of the model was
+         *     requested before the route was made, or the route would sell below cost and the price was requested
+         *     before the provider price was approved; request it again, two people approve it.
+         *     `probe_outdated`: the last check is older than an hour.
+         * @enum {string}
+         */
+        UnmetCondition: "provider_disabled" | "provider_model_disabled" | "profile_disabled" | "modality_differs" | "usage_not_verified" | "cap_not_verified" | "price_not_confirmed" | "route_not_probed" | "probe_failed" | "probe_outdated" | "no_active_route";
+        Model: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            display_name: string;
+            description: string | null;
+            family: string | null;
+            modality: components["schemas"]["Modality"];
+            visibility: components["schemas"]["Visibility"];
+            status: components["schemas"]["ModelStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ModelDetail: components["schemas"]["Model"] & {
+            /** @description Every route of the model, newest first. */
+            routes: components["schemas"]["Route"][];
+            /** @description The list price in force, or `null`. */
+            price: components["schemas"]["ModelPrice"] | null;
+            /**
+             * @description What keeps the model from starting. For an active model it says what keeps it from being
+             *     served; such a model answers with 503 `model_unavailable`.
+             */
+            unmet: components["schemas"]["UnmetCondition"][];
+        };
+        ModelList: {
+            data: components["schemas"]["Model"][];
+            next_cursor: string | null;
+        };
+        /** @description Public. One line, as every text of the catalog. */
+        ModelDescription: string | null;
+        /** @description Public. Models of one family have the same text here. */
+        ModelFamily: string | null;
+        CreateModelRequest: {
+            slug: components["schemas"]["ModelSlug"];
+            display_name: components["schemas"]["DisplayName"];
+            description?: components["schemas"]["ModelDescription"];
+            family?: components["schemas"]["ModelFamily"];
+            modality: components["schemas"]["Modality"];
+            visibility: components["schemas"]["Visibility"];
+        };
+        /** @description A field that is left out keeps its value. */
+        UpdateModelRequest: {
+            display_name?: components["schemas"]["DisplayName"];
+            description?: components["schemas"]["ModelDescription"];
+            family?: components["schemas"]["ModelFamily"];
+            visibility?: components["schemas"]["Visibility"];
+            status?: components["schemas"]["ModelStatus"];
+        };
+        /** @enum {string} */
+        RouteStatus: "active" | "disabled";
+        /**
+         * @description Why a probe or a check of a route failed. `route_refused`: the gateway refused the call before a
+         *     provider was asked. `route_changed`: the route was found unfit while the probe ran.
+         *     `worker_lost` and `gateway_unreachable` say nothing about the route. `cap_not_enforced` and
+         *     `output_above_cap` withdraw `cap_verified` and stop every route of the provider model.
+         * @enum {string}
+         */
+        ProbeError: "route_refused" | "credential_refused" | "rate_limited" | "timeout" | "gateway_unreachable" | "outcome_unknown" | "cap_not_enforced" | "provider_error" | "gateway_error" | "usage_missing" | "output_above_cap" | "other_route_served" | "route_changed" | "worker_lost";
+        /** @description The last probe that somebody requested. */
+        Probe: {
+            /** @enum {string} */
+            status: "queued" | "running" | "passed" | "failed";
+            /** @description Only when it failed. */
+            error: components["schemas"]["ProbeError"] | null;
+            /** Format: date-time */
+            requested_at: string;
+            /** Format: date-time */
+            finished_at: string | null;
+        };
+        Route: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            model_id: string;
+            model_slug: string;
+            /** Format: uuid */
+            provider_model_id: string;
+            provider_slug: string;
+            upstream_model_id: string;
+            /** Format: uuid */
+            gateway_profile_id: string;
+            /** @description The name of the profile. */
+            gateway_profile: string;
+            status: components["schemas"]["RouteStatus"];
+            /**
+             * Format: date-time
+             * @description When the route was last checked, by a probe that somebody requested or by the check that the
+             *     worker repeats for every active route.
+             */
+            last_probe_at: string | null;
+            /** @enum {string|null} */
+            last_probe_status: "passed" | "failed" | null;
+            last_probe_error: components["schemas"]["ProbeError"] | null;
+            /** @description What would keep the route from starting now. An active route can have reasons here as well. */
+            unmet: components["schemas"]["UnmetCondition"][];
+            /** @description `null` when nobody has requested one. */
+            probe: components["schemas"]["Probe"] | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        RouteList: {
+            data: components["schemas"]["Route"][];
+            next_cursor: string | null;
+        };
+        CreateRouteRequest: {
+            /** Format: uuid */
+            model_id: string;
+            /** Format: uuid */
+            provider_model_id: string;
+            /**
+             * Format: uuid
+             * @description Without it, the managed profile.
+             */
+            gateway_profile_id?: string;
+        };
+        UpdateRouteRequest: {
+            status: components["schemas"]["RouteStatus"];
+        };
+        /**
+         * @description An exact decimal number, never rounded: at most 10 digits before the point and 10 after it.
+         * @example 0.15
+         */
+        Decimal: string;
+        /** @description USD for 1,000,000 tokens, at most 10,000. */
+        UsdPerMtok: components["schemas"]["Decimal"];
+        /** @description USD for 1,000,000 tokens, at most 10,000, or `null`. */
+        OptionalUsdPerMtok: string | null;
+        /** @description USD, at most 100, or `null`. */
+        OptionalUsd: string | null;
+        /**
+         * @description By the clock of the database. A `withdrawn` version was taken back before it began and never
+         *     applied to a request.
+         * @enum {string}
+         */
+        VersionStatus: "planned" | "in_force" | "ended" | "withdrawn";
+        /**
+         * Format: date-time
+         * @description When the version begins. `null`, or left out: with the approval. Otherwise a time in the future,
+         *     by the clock of the database: at most 90 days for a price, 24 hours for an exchange rate.
+         */
+        VersionStart: string | null;
+        /** @description Where the numbers come from. */
+        PriceSource: string;
+        WithdrawVersionRequest: {
+            reason: components["schemas"]["Reason"];
+        };
+        /** @description A version of what a provider charges BDRouter. It never changes, except for its end. */
+        ProviderPrice: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            provider_model_id: string;
+            input_usd_per_mtok: components["schemas"]["UsdPerMtok"];
+            /** @description Includes reasoning tokens. */
+            output_usd_per_mtok: components["schemas"]["UsdPerMtok"];
+            /**
+             * @description Input tokens that came from the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that went into the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description For each request. `null` for none. */
+            per_request_usd: components["schemas"]["OptionalUsd"];
+            source: string;
+            /** Format: date-time */
+            effective_from: string;
+            /**
+             * Format: date-time
+             * @description The end, itself not included, or `null`. It equals `effective_from` when the version was
+             *     withdrawn before it began.
+             */
+            effective_to: string | null;
+            status: components["schemas"]["VersionStatus"];
+            /**
+             * Format: uuid
+             * @description The request that made this version. It has the reason, and who approved it.
+             */
+            approval_request_id: string;
+            /**
+             * Format: uuid
+             * @description The id of the staff user who requested the version.
+             */
+            created_by: string;
+        };
+        ProviderPriceList: {
+            data: components["schemas"]["ProviderPrice"][];
+            next_cursor: string | null;
+        };
+        RequestProviderPriceRequest: {
+            /** Format: uuid */
+            provider_model_id: string;
+            input_usd_per_mtok: components["schemas"]["UsdPerMtok"];
+            /** @description Includes reasoning tokens. */
+            output_usd_per_mtok: components["schemas"]["UsdPerMtok"];
+            /**
+             * @description Input tokens that came from the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that went into the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description For each request. `null` for none. */
+            per_request_usd?: components["schemas"]["OptionalUsd"];
+            effective_from?: components["schemas"]["VersionStart"];
+            source: components["schemas"]["PriceSource"];
+            reason: components["schemas"]["Reason"];
+        };
+        /**
+         * @description `fixed`: the five amounts are the list price. `cost_plus`: the list price is the provider price
+         *     and `markup_bps` on top, so it follows the provider price and the route.
+         * @enum {string}
+         */
+        PricingMode: "fixed" | "cost_plus";
+        /** @description In hundredths of a percent. Only with `cost_plus`, which needs it. */
+        MarkupBps: number | null;
+        /** @description A version of the list price of a model. It never changes, except for its end. */
+        ModelPrice: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            model_id: string;
+            pricing_mode: components["schemas"]["PricingMode"];
+            markup_bps: components["schemas"]["MarkupBps"];
+            /** @description Needed with `fixed`, `null` with `cost_plus`. */
+            input_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description Includes reasoning tokens. Needed with `fixed`, `null` with `cost_plus`. */
+            output_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that came from the prompt cache of the provider.
+             *     With `fixed`, `null` means that they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that went into the prompt cache of the provider.
+             *     With `fixed`, `null` means that they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description For each request. `null` for none. */
+            per_request_usd: components["schemas"]["OptionalUsd"];
+            /** Format: date-time */
+            effective_from: string;
+            /**
+             * Format: date-time
+             * @description The end, itself not included, or `null`. It equals `effective_from` when the version was
+             *     withdrawn before it began.
+             */
+            effective_to: string | null;
+            status: components["schemas"]["VersionStatus"];
+            /**
+             * Format: uuid
+             * @description The request that made this version. It has the reason, and who approved it.
+             */
+            approval_request_id: string;
+            /**
+             * Format: uuid
+             * @description The id of the staff user who requested the version.
+             */
+            created_by: string;
+        };
+        ModelPriceList: {
+            data: components["schemas"]["ModelPrice"][];
+            next_cursor: string | null;
+        };
+        /**
+         * @description With `fixed`, `input_usd_per_mtok` and `output_usd_per_mtok` are needed and `markup_bps` is not
+         *     allowed. With `cost_plus`, `markup_bps` is needed and no amount is allowed.
+         */
+        RequestModelPriceRequest: {
+            /** Format: uuid */
+            model_id: string;
+            pricing_mode: components["schemas"]["PricingMode"];
+            markup_bps?: components["schemas"]["MarkupBps"];
+            /** @description Needed with `fixed`, `null` with `cost_plus`. */
+            input_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description Includes reasoning tokens. Needed with `fixed`, `null` with `cost_plus`. */
+            output_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that came from the prompt cache of the provider.
+             *     With `fixed`, `null` means that they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /**
+             * @description Input tokens that went into the prompt cache of the provider.
+             *     With `fixed`, `null` means that they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok?: components["schemas"]["OptionalUsdPerMtok"];
+            /** @description For each request. `null` for none. */
+            per_request_usd?: components["schemas"]["OptionalUsd"];
+            effective_from?: components["schemas"]["VersionStart"];
+            reason: components["schemas"]["Reason"];
+        };
+        /**
+         * @description The currency of the prices.
+         * @enum {string}
+         */
+        BaseCurrency: "USD";
+        /**
+         * @description The currency of the wallets.
+         * @enum {string}
+         */
+        QuoteCurrency: "BDT";
+        /** @description The market rate, above 0 and at most 1,000,000. */
+        MidRate: components["schemas"]["Decimal"];
+        /** @description What is added to the market rate, in hundredths of a percent. */
+        SpreadBps: number;
+        /** @description A version of the exchange rate. It never changes, except for its end. */
+        FxRate: {
+            /** Format: uuid */
+            id: string;
+            base_currency: components["schemas"]["BaseCurrency"];
+            quote_currency: components["schemas"]["QuoteCurrency"];
+            mid_rate: components["schemas"]["MidRate"];
+            spread_bps: components["schemas"]["SpreadBps"];
+            /**
+             * @description What customers are charged at: `mid_rate` * (1 + `spread_bps` / 10000), rounded half up to
+             *     ten decimal places.
+             */
+            rate: components["schemas"]["Decimal"];
+            source: string;
+            /** Format: date-time */
+            effective_from: string;
+            /**
+             * Format: date-time
+             * @description The end, itself not included, or `null`. It equals `effective_from` when the version was
+             *     withdrawn before it began.
+             */
+            effective_to: string | null;
+            status: components["schemas"]["VersionStatus"];
+            /**
+             * Format: uuid
+             * @description The request that made this version. It has the reason, and who approved it.
+             */
+            approval_request_id: string;
+            /**
+             * Format: uuid
+             * @description The id of the staff user who requested the version.
+             */
+            created_by: string;
+        };
+        FxRateList: {
+            data: components["schemas"]["FxRate"][];
+            next_cursor: string | null;
+        };
+        RequestFxRateRequest: {
+            base_currency: components["schemas"]["BaseCurrency"];
+            quote_currency: components["schemas"]["QuoteCurrency"];
+            mid_rate: components["schemas"]["MidRate"];
+            spread_bps: components["schemas"]["SpreadBps"];
+            effective_from?: components["schemas"]["VersionStart"];
+            source: components["schemas"]["PriceSource"];
             reason: components["schemas"]["Reason"];
         };
         /** @enum {string} */
@@ -956,31 +1933,52 @@ export interface components {
             next_cursor: string | null;
         };
         /**
-         * @description Only `org_limit_change` can be requested and decided for now. The other kinds appear on
-         *     requests that were created without this API, for example by the development seed.
+         * @description Which permissions a request of the kind needs, beside those of the operation:
+         *
+         *     | Kind | To request and to withdraw | To approve and to reject |
+         *     |---|---|---|
+         *     | `price_change`, `fx_change` | `prices.request` | `prices.approve` |
+         *     | `org_limit_change` | `org_limits.request` | `org_limits.approve` |
+         *     | `setting_change` | `settings.edit` | `settings.approve` |
+         *
+         *     The other kinds can neither be requested nor decided yet.
          * @enum {string}
          */
-        ApprovalKind: "manual_topup" | "wallet_adjustment" | "goodwill_credit" | "refund" | "price_change" | "fx_change" | "org_limit_change";
+        ApprovalKind: "manual_topup" | "wallet_adjustment" | "goodwill_credit" | "refund" | "price_change" | "fx_change" | "org_limit_change" | "setting_change";
         /** @enum {string} */
         ApprovalStatus: "pending" | "approved" | "rejected" | "cancelled" | "expired";
         Approval: {
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["ApprovalKind"];
-            /** @description What the change concerns; `organization` for `org_limit_change`. */
+            /**
+             * @description What the change concerns: `provider_model` or `model` for `price_change`, `fx_rate` for
+             *     `fx_change`, `organization` for `org_limit_change`, `system_setting` for `setting_change`.
+             */
             subject_type: string;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description `null` for `fx_change` and `setting_change`, whose subjects have no id.
+             */
             subject_id: string | null;
             /**
-             * @description The exact change that an approval applies. For `org_limit_change` it has the fields
-             *     `rpm_limit`, `tpm_limit` and `max_concurrent_requests`.
+             * @description The exact change that an approval applies.
+             *
+             *     | Kind | Fields |
+             *     |---|---|
+             *     | `price_change`, `fx_change` | `new`: the values of the new version, decimal numbers as strings; `effective_from`: its beginning, or `null` for the time of the approval; `replaces` and `withdraws`: the version in force and the planned one at the time of the request, each with `id`, `effective_from` and `values`, or `null` |
+             *     | `org_limit_change` | `rpm_limit`, `tpm_limit`, `max_concurrent_requests` |
+             *     | `setting_change` | `key`, `value`, and `before`, the value at the time of the request |
+             *
+             *     Requests that were created without this API, for example by the development seed, can have
+             *     other fields.
              */
             payload: {
                 [key: string]: unknown;
             };
             /**
              * Format: int64
-             * @description `null` for a kind without an amount, such as `org_limit_change`.
+             * @description `null` for a kind without an amount, as all kinds that can be requested now.
              */
             amount_micros: number | null;
             /** @description The currency of `amount_micros`. */
@@ -1004,6 +2002,120 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
+        ApprovalDetail: components["schemas"]["Approval"] & {
+            /** @description Only for a pending request of the kind `price_change` or `fx_change`. */
+            review?: components["schemas"]["PriceReview"];
+        };
+        /** @description What the approver has to know, computed with every read and never stored. */
+        PriceReview: {
+            /** @description The version that would end now, or `null` for the first one. */
+            replaces: components["schemas"]["ReplacedVersion"] | null;
+            /**
+             * Format: int64
+             * @description The largest change of a value, up or down, in hundredths of a percent and rounded up. `null`
+             *     where no percentage exists.
+             */
+            change_bps: number | null;
+            /** @description Whether the change needs a second person in any case, also while one staff user is active. */
+            beyond_guard_rail: boolean;
+            /** @description Why it needs a second person. Empty when it does not. */
+            reasons: components["schemas"]["GuardRailReason"][];
+            /** @description For humans. Why the change could not be applied now, or `null`. */
+            obstacle: string | null;
+            /**
+             * Format: int64
+             * @description The lowest margin after the change, over the amounts and the models with an active route that
+             *     the change concerns, in hundredths of a percent and rounded down. It can be negative. It counts
+             *     from the beginning of the change on, or from that of a planned version that the change takes away
+             *     when that is earlier: what is in force goes on in between. `null`
+             *     with a `margin_model`: an amount is free for customers, and the provider charges for it. `null`
+             *     without one: no route is active, or a price or the rate is missing.
+             */
+            margin_bps: number | null;
+            /**
+             * @description The slug of the model with that margin, or of the one with an amount that is free for customers
+             *     and not at the provider.
+             */
+            margin_model: string | null;
+            /**
+             * @description Whether customers would pay less than the provider charges: on an active route after the change,
+             *     or on a stopped one because of the change, over the same time as `margin_bps`. A warning for two
+             *     people, no refusal. A stopped route that is the cause is in `other_routes`.
+             */
+            below_cost: boolean;
+            /**
+             * @description Routes that are not active. For a list price those of the model, and for a provider price those of
+             *     the provider model. For a rate only those that lose, or lose more, because of the change.
+             */
+            other_routes: components["schemas"]["ReviewedRoute"][];
+        };
+        ReplacedVersion: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            effective_from: string;
+            /** @description The values, under the names that they have in `new` of the payload. */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * @description `drift_above_guard_rail`: small steps add up to more than one person may change, counted from the
+         *     last version that two people approved, or from the first one. `below_cost`: the margin of a model, on
+         *     an active route or on a stopped one that one person could start, now or from a planned version on,
+         *     becomes negative and lower than before. A provider price has not this reason.
+         * @enum {string}
+         */
+        GuardRailReason: "first_version" | "pricing_mode_changed" | "amount_added_or_removed" | "zero_amount" | "change_above_guard_rail" | "drift_above_guard_rail" | "withdraws_planned_version" | "below_cost";
+        ReviewedRoute: {
+            /** Format: uuid */
+            id: string;
+            /** @description The model that customers name to use this route. */
+            model_slug: string;
+            /** Format: uuid */
+            provider_model_id: string;
+            provider_slug: string;
+            upstream_model_id: string;
+            /** @description What customers would pay on this route once the change begins, or `null` without a provider price. */
+            list_price: components["schemas"]["ListPrice"] | null;
+            /**
+             * Format: int64
+             * @description The lowest margin of this route over the amounts. `null` when a price or the rate is missing, or
+             *     with `below_cost` when an amount is free for customers and the provider charges for it.
+             */
+            margin_bps: number | null;
+            /**
+             * @description Whether customers would pay less than the provider charges on this route, over the same time as
+             *     `margin_bps` of the review.
+             */
+            below_cost: boolean;
+            /**
+             * @description Whether the approval of a second person confirms the list price for this route, so that one person
+             *     can start it once the price is in force. Never for a provider price or a rate. Not for a list price
+             *     either when the route is younger than the request, or a provider price at which it would sell below
+             *     cost.
+             */
+            price_confirmed: boolean;
+        };
+        ListPrice: {
+            input_usd_per_mtok: components["schemas"]["ListAmount"];
+            /** @description Includes reasoning tokens. */
+            output_usd_per_mtok: components["schemas"]["ListAmount"];
+            /**
+             * @description Input tokens that came from the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_read_usd_per_mtok: components["schemas"]["UsdAmount"];
+            /**
+             * @description Input tokens that went into the prompt cache of the provider.
+             *     `null` means that they cost what other input tokens cost.
+             */
+            cached_write_usd_per_mtok: components["schemas"]["UsdAmount"];
+            /** @description For each request. `null` for none. */
+            per_request_usd: components["schemas"]["UsdAmount"];
+        };
+        /** @description An exact decimal number in USD. With a markup it can have more than 10 digits after the point. */
+        ListAmount: string;
         ApprovalList: {
             data: components["schemas"]["Approval"][];
             next_cursor: string | null;
@@ -1181,6 +2293,133 @@ export interface components {
             data: components["schemas"]["AuditLog"][];
             next_cursor: string | null;
         };
+        /** @enum {string} */
+        SystemSettingKey: "approval_lifetime_hours" | "email_verification_required" | "fx_max_age" | "inference_drain" | "max_request_duration" | "platform_output_cap" | "price_guard_rail_bps" | "provider_spend_alarm_usd_micros" | "reservation_safety_bps" | "single_operator_daily_cap_micros";
+        /**
+         * Format: int64
+         * @description `true` or `false`, or a whole number in its range.
+         *
+         *     | Setting | Accepted | Meaning |
+         *     |---|---|---|
+         *     | `approval_lifetime_hours` | 1 to 720 | How long an approval request can be decided |
+         *     | `email_verification_required` | boolean | Whether customers need a verified address to log in |
+         *     | `fx_max_age` | 1 to 720 | The largest age of the exchange rate, in hours, before customers are refused |
+         *     | `inference_drain` | boolean | Whether new requests of customers are refused with 503; running ones go on |
+         *     | `max_request_duration` | 270 to 300 | The longest call to the gateway, in seconds |
+         *     | `platform_output_cap` | 16 to 2,147,483,647 | The upper bound of every output cap, in tokens |
+         *     | `price_guard_rail_bps` | 0 to 5,000 | How far one person alone may move a price or a rate, in hundredths of a percent |
+         *     | `provider_spend_alarm_usd_micros` | 1 to 9,007,199,254,740,991 | The cost of one provider in an hour that raises an alert, in micro-units of USD |
+         *     | `reservation_safety_bps` | 0 to 10,000 | The margin on top of every hold, in hundredths of a percent |
+         *     | `single_operator_daily_cap_micros` | 0 to 9,007,199,254,740,991 | What one person alone may approve on a day (UTC), for each currency |
+         */
+        SystemSettingValue: boolean | number;
+        SystemSetting: {
+            key: components["schemas"]["SystemSettingKey"];
+            value: components["schemas"]["SystemSettingValue"];
+            /** @description Whether a second person has to approve a higher value. */
+            raise_needs_approval: boolean;
+            /**
+             * Format: uuid
+             * @description The id of a staff user, or `null` for the value that came with the installation.
+             */
+            updated_by: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        SystemSettingList: {
+            data: components["schemas"]["SystemSetting"][];
+            /** @description The list has one page. */
+            next_cursor: null;
+        };
+        UpdateSystemSettingRequest: {
+            value: components["schemas"]["SystemSettingValue"];
+            reason: components["schemas"]["Reason"];
+        };
+        /**
+         * @description `unknown`: the gateway could not be asked. `null`: there was no check yet.
+         * @enum {string|null}
+         */
+        CheckStatus: "ok" | "failed" | "unknown" | null;
+        /**
+         * Format: date-time
+         * @description `null` when there was no check yet.
+         */
+        CheckTime: string | null;
+        GatewayHealth: {
+            gateway: {
+                instance: string;
+                /** @description The version that BDRouter expects. Not what was found to run. */
+                pinned_version: string;
+                /** @description `null` when it is not known. */
+                live: boolean | null;
+                /** @enum {string|null} */
+                reason: "unreachable" | "unhealthy" | null;
+                checked_at: components["schemas"]["CheckTime"];
+            };
+            /**
+             * @description A canary for each profile: a request that the gateway has to refuse, with the key of the
+             *     profile. It shows that the gateway knows the key and applies the rules of the profile.
+             */
+            profiles: {
+                name: string;
+                canary_status: components["schemas"]["CheckStatus"];
+                /** @enum {string|null} */
+                canary_error: "key_refused" | "not_refused" | "unexpected_answer" | null;
+                canary_checked_at: components["schemas"]["CheckTime"];
+            }[];
+            /** @description Whether every active route still works and the gateway has the expected configuration. */
+            drift: {
+                /** @description The oldest check of an active route, or `null` without an active route. */
+                checked_at: components["schemas"]["CheckTime"];
+                /** Format: int64 */
+                active_routes: number;
+                /** @description The active routes whose last check failed. */
+                failed: {
+                    /** Format: uuid */
+                    route_id: string;
+                    /** @description The slug. */
+                    model: string;
+                    error: components["schemas"]["ProbeError"];
+                    /** Format: date-time */
+                    checked_at: string;
+                }[];
+                configuration: {
+                    status: components["schemas"]["CheckStatus"];
+                    /** @description The names of the settings that are not as expected. Never a value. */
+                    differences: string[];
+                    checked_at: components["schemas"]["CheckTime"];
+                };
+            };
+            evidence: {
+                /**
+                 * Format: int64
+                 * @description The log rows that the gateway has lost since its start. A lower number than before means a
+                 *     restart. `null` when it is not known.
+                 */
+                dropped_logs: number | null;
+                checked_at: components["schemas"]["CheckTime"];
+            };
+            /** @description The state now, and not that of the last check. */
+            drain: {
+                /** @description Whether new requests of customers are refused. */
+                on: boolean;
+                /**
+                 * Format: date-time
+                 * @description `null` when it is off.
+                 */
+                since: string | null;
+                /**
+                 * Format: int64
+                 * @description The requests of customers that still run.
+                 */
+                open_requests: number;
+                /**
+                 * @description Whether the gateway can be restarted: drain mode is on for long enough, and no request of a
+                 *     customer runs.
+                 */
+                quiet: boolean;
+            };
+        };
     };
     responses: {
         /** @description The request failed. */
@@ -1225,6 +2464,10 @@ export interface components {
         From: string;
         /** @description The end of the time range, itself not included. */
         To: string;
+        /** @description Only the versions in force at this time. */
+        At: string;
+        /** @description Only the version that this approval request made. */
+        ApprovalRequestId: string;
         /** @description The id of the organization. */
         OrgId: string;
     };
@@ -1828,6 +3071,1256 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    listProviders: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                status?: components["schemas"]["ProviderStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of providers. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createProvider: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description The new provider. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Provider"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: a provider has this slug or this name in the gateway.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the provider. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Provider"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such provider. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the provider. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProviderRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed provider, with the routes that stopped. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatedProvider"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such provider. */
+            404: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listProviderModels: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                provider_id?: string;
+                modality?: components["schemas"]["Modality"];
+                status?: components["schemas"]["ProviderModelStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of provider models. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderModelList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createProviderModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProviderModelRequest"];
+            };
+        };
+        responses: {
+            /** @description The new provider model, `active` and not verified. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderModel"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the provider has this model already.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     An unknown `provider_id` is an invalid field.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getProviderModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the provider model. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider model. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderModel"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such provider model. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateProviderModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the provider model. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProviderModelRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed provider model, with the routes that stopped. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatedProviderModel"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such provider model. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the provider model has changed since `seen_updated_at`. Read it again. Nothing was
+             *     changed.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     Another field beside one that is set to verified is invalid, apart from `reason` and
+             *     `seen_updated_at`. Without `seen_updated_at` a verification is invalid.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listModels: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                status?: components["schemas"]["ModelStatus"];
+                modality?: components["schemas"]["Modality"];
+                visibility?: components["schemas"]["Visibility"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of models. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createModel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateModelRequest"];
+            };
+        };
+        responses: {
+            /** @description The new model, a `draft`. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: a model has this slug.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the model. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelDetail"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such model. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the model. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateModelRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed model. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such model. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `activation_rule_not_met`: the model cannot start; `unmet` lists every reason.
+             *     `conflict`: the model is not `active`, so it cannot become `deprecated`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listRoutes: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                model_id?: string;
+                provider_model_id?: string;
+                status?: components["schemas"]["RouteStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of routes. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    createRoute: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRouteRequest"];
+            };
+        };
+        responses: {
+            /** @description The new route, `disabled`. */
+            201: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Route"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the model and the provider model differ in their modality.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     An unknown id in the body is an invalid field.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the route. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The route. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Route"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such route. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the route. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRouteRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed route. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Route"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such route. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `activation_rule_not_met`: the route cannot start; `unmet` lists every reason.
+             *     `conflict`: another route of the model is active.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    probeRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the route. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The route. Its `probe` is `queued` or `running`, and has the result later. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Route"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such route. */
+            404: components["responses"]["Problem"];
+            /** @description `conflict`: a route of an embedding model cannot be probed. */
+            409: components["responses"]["Problem"];
+            /** @description `rate_limited`: more than 60 probes were requested within an hour. */
+            429: components["responses"]["TooManyRequests"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listProviderPrices: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                provider_model_id?: string;
+                /** @description Only the versions in force at this time. */
+                at?: components["parameters"]["At"];
+                /** @description Only the version that this approval request made. */
+                approval_request_id?: components["parameters"]["ApprovalRequestId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of versions. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderPriceList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestProviderPrice: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestProviderPriceRequest"];
+            };
+        };
+        responses: {
+            /** @description The approval request, with the status `pending`. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the change could not be applied now, for example because the planned version begins
+             *     in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     An unknown `provider_model_id` is an invalid field.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    withdrawProviderPrice: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The id of the version. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description The version, with the status `withdrawn`. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderPrice"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such version. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the version is not `planned`, or it begins in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listModelPrices: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                model_id?: string;
+                /** @description Only the versions in force at this time. */
+                at?: components["parameters"]["At"];
+                /** @description Only the version that this approval request made. */
+                approval_request_id?: components["parameters"]["ApprovalRequestId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of versions. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPriceList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestModelPrice: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestModelPriceRequest"];
+            };
+        };
+        responses: {
+            /** @description The approval request, with the status `pending`. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the change could not be applied now, for example because the planned version begins
+             *     in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     An unknown `model_id` is an invalid field.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    withdrawModelPrice: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The id of the version. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description The version, with the status `withdrawn`. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelPrice"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such version. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the version is not `planned`, or it begins in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listFxRates: {
+        parameters: {
+            query?: {
+                /** @description The largest number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description The `next_cursor` of the previous page. Opaque, and valid only with the same filters. */
+                cursor?: components["parameters"]["Cursor"];
+                base_currency?: components["schemas"]["BaseCurrency"];
+                quote_currency?: components["schemas"]["QuoteCurrency"];
+                /** @description Only the versions in force at this time. */
+                at?: components["parameters"]["At"];
+                /** @description Only the version that this approval request made. */
+                approval_request_id?: components["parameters"]["ApprovalRequestId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of versions. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FxRateList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    requestFxRate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestFxRateRequest"];
+            };
+        };
+        responses: {
+            /** @description The approval request, with the status `pending`. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the change could not be applied now, for example because the planned version begins
+             *     in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    withdrawFxRate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The id of the version. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description The version, with the status `withdrawn`. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FxRate"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such version. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the version is not `planned`, or it begins in less than a minute.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /** @description `validation_failed`, with one entry in `errors` for each field. */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
     listOrganizations: {
         parameters: {
             query?: {
@@ -2350,7 +4843,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Approval"];
+                    "application/json": components["schemas"]["ApprovalDetail"];
                 };
             };
             /** @description `unauthenticated`: no valid session. */
@@ -2403,14 +4896,18 @@ export interface operations {
              *     `self_approval_not_allowed`: another staff user has to decide, one of the two accounts was
              *     changed a short time ago, or another staff user was disabled a short time ago.
              *     `single_operator_cap_exceeded`: the amount is above what one person may still approve today.
+             *     `guard_rail_exceeded`: the requester may not approve this change alone. The request stays
+             *     `pending` for a second person.
              */
             403: components["responses"]["Problem"];
             /** @description `not_found`: no such approval request. */
             404: components["responses"]["Problem"];
             /**
              * @description `approval_not_pending`: the request was decided or cancelled, or it has expired.
-             *     `approval_precondition_failed`: the change cannot be applied any more: the organization is
-             *     closed, or its limits were changed after the request was made. The request stays `pending`.
+             *     `approval_precondition_failed`: the change cannot be applied any more, because what it concerns
+             *     was changed after the request was made, a planned time has passed or is less than a minute
+             *     away, the exchange rate is older than a day, or the organization is closed. The request stays
+             *     `pending`.
              */
             409: components["responses"]["Problem"];
             /** @description `validation_failed`, with one entry in `errors` for each field. */
@@ -2634,6 +5131,175 @@ export interface operations {
             403: components["responses"]["Problem"];
             /** @description `validation_failed`, with one entry in `errors` for each field. */
             422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    listSystemSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every setting, in the order of the keys. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemSettingList"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getSystemSetting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of the setting. */
+                key: components["schemas"]["SystemSettingKey"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The setting. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemSetting"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such setting. */
+            404: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateSystemSetting: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Optional. Makes the request safe to repeat. An opaque string of visible ASCII characters; a
+                 *     UUID is recommended. The key belongs to the caller, the organization, the method and the
+                 *     route, and it is kept for 24 hours.
+                 *
+                 *     A repetition with the same body executes nothing. Its answer depends on
+                 *     `x-bdrouter-idempotency`: the stored answer, or 409 `idempotency_replay`. A repetition while
+                 *     the first request still runs gets 409 `idempotency_in_progress`, and one with another body
+                 *     409 `idempotency_key_reused`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The name of the setting. */
+                key: components["schemas"]["SystemSettingKey"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSystemSettingRequest"];
+            };
+        };
+        responses: {
+            /** @description The setting. The change is in force, or the value was the same and nothing was written. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemSetting"];
+                };
+            };
+            /** @description The approval request, with the status `pending`. Nothing has changed yet. */
+            202: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description `malformed_request`: the body is not valid JSON. */
+            400: components["responses"]["Problem"];
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `csrf_failed`: the CSRF token is missing or wrong.
+             *     `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
+            /** @description `not_found`: no such setting. */
+            404: components["responses"]["Problem"];
+            /**
+             * @description `conflict`: the value was changed at the same moment, and the change now needs an approval.
+             *     `idempotency_in_progress`, `idempotency_key_reused`.
+             */
+            409: components["responses"]["Problem"];
+            /**
+             * @description `validation_failed`, with one entry in `errors` for each field.
+             *     The ranges are in the schema `SystemSettingValue`.
+             */
+            422: components["responses"]["Problem"];
+            /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
+            default: components["responses"]["Problem"];
+        };
+    };
+    getGatewayHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The last results. */
+            200: {
+                headers: {
+                    "x-request-id": components["headers"]["XRequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayHealth"];
+                };
+            };
+            /** @description `unauthenticated`: no valid session. */
+            401: components["responses"]["Problem"];
+            /**
+             * @description `mfa_required`: the login is not complete.
+             *     `forbidden`: the role may not do this.
+             */
+            403: components["responses"]["Problem"];
             /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */
             default: components["responses"]["Problem"];
         };

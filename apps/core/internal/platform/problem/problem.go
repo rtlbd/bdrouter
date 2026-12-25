@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 )
@@ -59,11 +60,13 @@ var (
 
 	SelfApproval       = refusal(http.StatusForbidden, "self_approval_not_allowed", "Another staff user has to decide.")
 	SingleOperatorCap  = refusal(http.StatusForbidden, "single_operator_cap_exceeded", "The amount is above what one person may still approve today.")
+	GuardRail          = refusal(http.StatusForbidden, "guard_rail_exceeded", "This change is larger than one person may approve alone.")
 	ApprovalNotPending = refusal(http.StatusConflict, "approval_not_pending", "The request was decided, cancelled, or has expired.")
 	ApprovalNotApplied = refusal(http.StatusConflict, "approval_precondition_failed", "The change cannot be applied any more.")
 
 	invalid     = refusal(http.StatusUnprocessableEntity, "validation_failed", "The request is not valid.")
 	rateLimited = refusal(http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again later.")
+	unmet       = refusal(http.StatusConflict, "activation_rule_not_met", "The conditions for this status are not met.")
 	replay      = refusal(http.StatusConflict, "idempotency_replay", "This request was completed before. Its secret is not shown again.")
 	unavailable = refusal(http.StatusServiceUnavailable, "service_unavailable", "The service is not available at the moment.")
 	internal    = refusal(http.StatusInternalServerError, "internal_error", "An internal error occurred.")
@@ -95,6 +98,14 @@ func Unavailable(wait time.Duration) *Error {
 func Replay(resourceType string, id uuid.UUID) *Error {
 	c := *replay
 	c.Details.ResourceType, c.Details.ResourceID = resourceType, &id
+	return &c
+}
+
+// Unmet refuses to start a route or a model. The words are those of route_unmet and model_unmet in
+// the database, all that apply.
+func Unmet(words []string) *Error {
+	c := *unmet
+	c.Details.Unmet = words
 	return &c
 }
 
@@ -135,15 +146,18 @@ func (c *Check) Err() error {
 	return &e
 }
 
-// Write answers a request with an error.
+// lockNotAvailable is how PostgreSQL ends a statement that waited for a lock longer than lock_timeout.
+const lockNotAvailable = "55P03"
+
+// Write answers a request with an error. A lock that somebody held for too long is no fault of Core: the
+// same request can work a moment later.
 func Write(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
-	e := internal
-	switch {
-	case errors.As(err, &e):
-		if e.Status >= http.StatusInternalServerError {
-			log.Error("request failed", "request_id", httpserver.RequestID(r.Context()).String(), "error", err.Error())
-		}
-	case r.Context().Err() == nil: // otherwise the caller has gone, which is no fault
+	e, ofDatabase := internal, (*pgconn.PgError)(nil)
+	if !errors.As(err, &e) && errors.As(err, &ofDatabase) && ofDatabase.Code == lockNotAvailable {
+		e = Unavailable(time.Second)
+	}
+	gone := e == internal && r.Context().Err() != nil // the caller, which is no fault
+	if e.Status >= http.StatusInternalServerError && !gone {
 		log.Error("request failed", "request_id", httpserver.RequestID(r.Context()).String(), "error", err.Error())
 	}
 	if e.RetryAfter > 0 {

@@ -92,7 +92,7 @@ func chainBreaks(entries, first, last string) string {
 	return `
               SELECT FROM (
                      SELECT v.balance, v.n FROM ledger_entries e
-                      CROSS JOIN LATERAL (VALUES (e.wallet_balance_after_micros - ` + ofWallet + `, 1),
+                      CROSS JOIN LATERAL (VALUES (e.wallet_balance_after_micros::numeric - ` + ofWallet + `, 1),
                                                  (e.wallet_balance_after_micros, -1)) v (balance, n)
                       WHERE ` + entries + `
                       UNION ALL VALUES (` + last + `, 1), (` + first + `, -1)) links
@@ -298,7 +298,10 @@ func (s *Service) inspect(ctx context.Context, snapshot pgx.Tx, checks []check, 
 			continue
 		}
 		rows, err := snapshot.Query(ctx, fmt.Sprintf(`
-			SELECT DISTINCT ON (subject) subject, expected, observed, delta::bigint, currency
+			SELECT DISTINCT ON (subject) subject, expected, observed,
+			       -- What does not fit is cut to the range: a run must not fail because an amount is absurd.
+			       CASE WHEN delta IS NOT NULL
+			            THEN greatest(least(delta, 9223372036854775807), -9223372036854775808)::bigint END, currency
 			  FROM (%s) f (subject, expected, observed, delta, currency)
 			 ORDER BY subject, currency LIMIT %d`, c.query, maxFindings), args)
 		if err != nil {

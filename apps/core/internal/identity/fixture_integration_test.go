@@ -5,6 +5,7 @@ package identity
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -26,6 +27,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/problem"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
 	"github.com/rtlbd/bdrouter/apps/core/internal/ratelimit"
@@ -73,7 +75,7 @@ func (e *env) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuery
 }
 func (e *env) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func pool(t *testing.T, address config.Secret, tracer pgx.QueryTracer) *pgxpool.Pool {
+func pool(t *testing.T, address config.Database, tracer pgx.QueryTracer) *pgxpool.Pool {
 	t.Helper()
 	c, err := pgxpool.ParseConfig(address.Reveal())
 	if err != nil {
@@ -321,4 +323,26 @@ func (e *env) audited(target uuid.UUID) string {
 		e.t.Fatal(err)
 	}
 	return strings.Join(actions, "\n")
+}
+
+// guess makes wrong attempts until the next one has to wait for longer than a second, and returns how many
+// were compared. The first wait is one second, which a slow machine outlasts before the test has looked.
+func guess(t *testing.T, wrong error, try func() error) (compared int) {
+	t.Helper()
+	for compared < 9 {
+		err := try()
+		refusal := (*problem.Error)(nil)
+		switch {
+		case errors.Is(err, wrong):
+			compared++
+		case !errors.Is(err, problem.Throttled(0)) || !errors.As(err, &refusal) || compared < 5:
+			t.Fatalf("after %d wrong attempts: %v", compared, err)
+		case refusal.RetryAfter > 1500*time.Millisecond:
+			return compared
+		default:
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	t.Fatalf("%d wrong attempts without a longer wait", compared)
+	return compared
 }

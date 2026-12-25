@@ -13,6 +13,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/inference"
 	"github.com/rtlbd/bdrouter/apps/core/internal/management"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/health"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey"
@@ -42,7 +43,7 @@ func edge(ctx context.Context, env environment) error {
 		return invalidConfiguration(err)
 	}
 	defer client.Close()
-	b, err := newBase(ctx, env, cfg.LogLevel, cfg.DatabaseURL)
+	b, err := newBase(ctx, env, cfg.LogLevel, cfg.Database)
 	if err != nil {
 		return err
 	}
@@ -88,10 +89,17 @@ func serve(ctx context.Context, env environment) error {
 		return invalidConfiguration(err)
 	}
 	defer client.Close()
-	b, err := newBase(ctx, env, cfg.Edge.LogLevel, cfg.Edge.DatabaseURL)
+	b, err := newBase(ctx, env, cfg.Edge.LogLevel, cfg.Edge.Database)
 	if err != nil {
 		return err
 	}
+	// The staff part has the role that it has as a process of its own, so that a missing right shows
+	// here and not in staging.
+	forStaff := b
+	if forStaff.pool, err = database.OpenPool(ctx, cfg.Admin.Database); err != nil {
+		return err
+	}
+	defer forStaff.pool.Close()
 	events := securityevents.NewRecorder(b.pool, b.log, b.registry)
 	inferenceAPI, err := b.inferenceAPI(cfg.Edge, client, events, gateway)
 	if err != nil {
@@ -101,12 +109,12 @@ func serve(ctx context.Context, env environment) error {
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	adminAPI, err := b.adminAPI(cfg.Admin, client, events)
+	adminAPI, err := forStaff.adminAPI(cfg.Admin, client, events.On(forStaff.pool))
 	if err != nil {
 		return invalidConfiguration(err)
 	}
 	return b.run(ctx, parts{
-		checks: []health.Check{b.databaseCheck(), health.GatewayCheck(gateway)},
+		checks: []health.Check{b.databaseCheck(), {Name: "postgres_staff", Probe: forStaff.pool.Ping}, health.GatewayCheck(gateway)},
 		surfaces: b.listeners(cfg.Edge.MaxRequestBodyBytes,
 			surfaceAt{cfg.Edge.InferenceAddr, inferenceSurface(inferenceAPI)},
 			surfaceAt{cfg.API.ManagementAddr, managementSurface(managementAPI)},

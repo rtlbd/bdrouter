@@ -41,6 +41,21 @@ type Serve struct {
 	Admin Admin
 }
 
+// The roles of the database "bdrouter" (docs/SECURITY.md, section 9.1).
+const (
+	RoleOwner = "bdrouter_owner" // migrations and the development seed
+	RoleApp   = "bdrouter_app"   // the processes that serve customers, and the background jobs
+	RoleStaff = "bdrouter_staff" // the Admin API and the operator commands for staff
+)
+
+// Database is the address of the database with a credential, and the role that it must have. Whoever
+// opens a connection checks that the server agrees: with the role of another process, a process would
+// have rights that it must not have, or fail at some statement later.
+type Database struct {
+	Secret
+	Role string
+}
+
 // Gateway holds what Core needs to reach the AI gateway.
 type Gateway struct {
 	BaseURL           *url.URL
@@ -51,7 +66,7 @@ type Gateway struct {
 // Edge holds the settings of "bdrouter edge", the public Inference API.
 type Edge struct {
 	LogLevel            slog.Level
-	DatabaseURL         Secret // role bdrouter_app
+	Database            Database
 	ValkeyURL           Secret
 	InferenceAddr       string
 	InternalAddr        string
@@ -76,7 +91,7 @@ type Limits struct {
 // API holds the settings of "bdrouter api", the Management API.
 type API struct {
 	LogLevel            slog.Level
-	DatabaseURL         Secret // role bdrouter_app
+	Database            Database
 	ValkeyURL           Secret
 	ManagementAddr      string
 	InternalAddr        string
@@ -93,7 +108,7 @@ type API struct {
 // Admin holds the settings of "bdrouter admin", the Admin API.
 type Admin struct {
 	LogLevel            slog.Level
-	DatabaseURL         Secret // role bdrouter_app
+	Database            Database
 	ValkeyURL           Secret
 	AdminAddr           string
 	InternalAddr        string
@@ -130,7 +145,7 @@ type Mail struct {
 // Worker holds the settings of "bdrouter worker".
 type Worker struct {
 	LogLevel     slog.Level
-	DatabaseURL  Secret // role bdrouter_app
+	Database     Database
 	InternalAddr string
 	Evidence     GatewayEvidence
 	Intervals    Intervals
@@ -161,8 +176,8 @@ type Intervals struct {
 
 // Migrate holds the settings of "bdrouter migrate".
 type Migrate struct {
-	LogLevel    slog.Level
-	DatabaseURL Secret // role bdrouter_owner
+	LogLevel slog.Level
+	Database Database
 }
 
 // LoadServe reads the settings of "bdrouter serve" and reports every problem at once. One process
@@ -183,7 +198,7 @@ func LoadEdge(getenv func(string) string) (Edge, error) {
 	r := reader{getenv: getenv}
 	c := r.edge()
 	r.noOwnerCredential()
-	r.notFor("edge", gatewayAdmin, customerKeys, staffKeys)
+	r.notFor("edge", gatewayAdmin, customerKeys, staffKeys, []string{staffDatabase})
 	return c, r.err()
 }
 
@@ -192,7 +207,7 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	r := reader{getenv: getenv}
 	c := r.api()
 	r.noOwnerCredential()
-	r.notFor("api", gatewayAdmin, gatewayProfile, staffKeys, []string{authCacheKey})
+	r.notFor("api", gatewayAdmin, gatewayProfile, staffKeys, []string{authCacheKey, staffDatabase})
 	return c, r.err()
 }
 
@@ -201,11 +216,16 @@ func LoadAdmin(getenv func(string) string) (Admin, error) {
 	r := reader{getenv: getenv}
 	c := r.admin()
 	r.noOwnerCredential()
-	r.notFor("admin", gatewayAdmin, gatewayProfile, customerKeys, peppers, []string{authCacheKey})
+	r.notFor("admin", gatewayAdmin, gatewayProfile, customerKeys, peppers, []string{authCacheKey, appDatabase})
 	return c, r.err()
 }
 
 const (
+	// The addresses of the database, each with the credential of one role.
+	appDatabase   = "DATABASE_URL"
+	staffDatabase = "STAFF_DATABASE_URL"
+	ownerDatabase = "MIGRATE_DATABASE_URL"
+
 	authCacheKey = "AUTH_CACHE_MAC_KEY"
 
 	valkeyAddress = "VALKEY_URL" // with a password
@@ -238,7 +258,7 @@ func (r *reader) notFor(command string, groups ...[]string) {
 func (r *reader) edge() Edge {
 	return Edge{
 		LogLevel:            r.logLevel(),
-		DatabaseURL:         r.databaseURL("DATABASE_URL"),
+		Database:            r.database(appDatabase, RoleApp),
 		ValkeyURL:           r.valkeyURL(),
 		InferenceAddr:       r.listenAddr("INFERENCE_LISTEN_ADDR", "127.0.0.1:8080"),
 		InternalAddr:        r.internalAddr(),
@@ -265,7 +285,7 @@ func (r *reader) edge() Edge {
 func (r *reader) api() API {
 	return API{
 		LogLevel:            r.logLevel(),
-		DatabaseURL:         r.databaseURL("DATABASE_URL"),
+		Database:            r.database(appDatabase, RoleApp),
 		ValkeyURL:           r.valkeyURL(),
 		ManagementAddr:      r.listenAddr("MANAGEMENT_LISTEN_ADDR", "127.0.0.1:8081"),
 		InternalAddr:        r.internalAddr(),
@@ -283,7 +303,7 @@ func (r *reader) api() API {
 func (r *reader) admin() Admin {
 	return Admin{
 		LogLevel:            r.logLevel(),
-		DatabaseURL:         r.databaseURL("DATABASE_URL"),
+		Database:            r.database(staffDatabase, RoleStaff),
 		ValkeyURL:           r.valkeyURL(),
 		AdminAddr:           r.listenAddr("ADMIN_LISTEN_ADDR", "127.0.0.1:8082"),
 		InternalAddr:        r.internalAddr(),
@@ -318,7 +338,7 @@ func (r *reader) sessions(surface string, idle, lifetime time.Duration) Sessions
 func LoadWorker(getenv func(string) string) (Worker, error) {
 	r := reader{getenv: getenv}
 	c := r.worker()
-	r.notFor("worker", gatewayProfile, customerKeys, staffKeys, peppers, []string{authCacheKey, valkeyAddress})
+	r.notFor("worker", gatewayProfile, customerKeys, staffKeys, peppers, []string{authCacheKey, valkeyAddress, staffDatabase})
 	return c, r.err()
 }
 
@@ -333,7 +353,7 @@ func (r *reader) worker() Worker {
 	r.noOwnerCredential()
 	return Worker{
 		LogLevel:     r.logLevel(),
-		DatabaseURL:  r.databaseURL("DATABASE_URL"),
+		Database:     r.database(appDatabase, RoleApp),
 		InternalAddr: r.internalAddr(),
 		Evidence: GatewayEvidence{
 			BaseURL: r.origin("GATEWAY_BASE_URL"), Username: r.secret(adminUsername), Password: r.secret(adminPassword),
@@ -354,28 +374,30 @@ func (r *reader) worker() Worker {
 // LoadMigrate reads the settings of "bdrouter migrate".
 func LoadMigrate(getenv func(string) string) (Migrate, error) {
 	r := reader{getenv: getenv}
-	c := Migrate{LogLevel: r.logLevel(), DatabaseURL: r.databaseURL("MIGRATE_DATABASE_URL")}
+	c := Migrate{LogLevel: r.logLevel(), Database: r.database(ownerDatabase, RoleOwner)}
 	return c, r.err()
 }
 
 // Staff holds the settings of "bdrouter staff", which creates and resets staff users.
 type Staff struct {
-	LogLevel    slog.Level
-	DatabaseURL Secret // role bdrouter_app
+	LogLevel slog.Level
+	Database Database
 }
 
 // LoadStaff reads the settings of "bdrouter staff".
 func LoadStaff(getenv func(string) string) (Staff, error) {
 	r := reader{getenv: getenv}
-	c := Staff{LogLevel: r.logLevel(), DatabaseURL: r.databaseURL("DATABASE_URL")}
+	c := Staff{LogLevel: r.logLevel(), Database: r.database(staffDatabase, RoleStaff)}
 	r.noOwnerCredential()
+	r.notFor("staff", []string{appDatabase})
 	return c, r.err()
 }
 
 // RotateTOTP holds the settings of "bdrouter staff rotate-totp-keys", the one command that
-// gets the TOTP keys of both surfaces, and gets them for its run only.
+// gets the TOTP keys and the database credentials of both surfaces, and gets them for its run only.
 type RotateTOTP struct {
 	Staff
+	Customers    Database // the secrets of customers are not for the role of staff
 	StaffKeys    Keys
 	CustomerKeys Keys
 }
@@ -384,7 +406,8 @@ type RotateTOTP struct {
 func LoadRotateTOTP(getenv func(string) string) (RotateTOTP, error) {
 	r := reader{getenv: getenv}
 	c := RotateTOTP{
-		Staff:        Staff{LogLevel: r.logLevel(), DatabaseURL: r.databaseURL("DATABASE_URL")},
+		Staff:        Staff{LogLevel: r.logLevel(), Database: r.database(staffDatabase, RoleStaff)},
+		Customers:    r.database(appDatabase, RoleApp),
 		StaffKeys:    r.keys("STAFF_TOTP_KEY", minKeyBytes),
 		CustomerKeys: r.keys("CUSTOMER_TOTP_KEY", minKeyBytes),
 	}
@@ -397,8 +420,8 @@ func LoadRotateTOTP(getenv func(string) string) (RotateTOTP, error) {
 
 // DevSeed holds the settings of the development seed.
 type DevSeed struct {
-	DatabaseURL  Secret // role bdrouter_app
-	APIKeyPepper Secret // the one of "bdrouter serve"
+	Database     Database // of the owner: the seed writes what neither customers nor staff may
+	APIKeyPepper Secret   // the one of "bdrouter serve"
 }
 
 // LoadDevSeed reads the settings of the development seed. It refuses a pepper that is not
@@ -406,7 +429,7 @@ type DevSeed struct {
 // process refuses a placeholder outside development, the seed runs in development only.
 func LoadDevSeed(getenv func(string) string) (DevSeed, error) {
 	r := reader{getenv: getenv}
-	c := DevSeed{DatabaseURL: r.databaseURL("DATABASE_URL"), APIKeyPepper: r.key(pepper, minPepperBytes)}
+	c := DevSeed{Database: r.database(ownerDatabase, RoleOwner), APIKeyPepper: r.key(pepper, minPepperBytes)}
 	if v := getenv(pepper); v != "" && !strings.HasPrefix(v, devPrefix) {
 		r.fail(pepper, "must start with \""+devPrefix+"\": the seed is for development only")
 	}
@@ -436,8 +459,8 @@ func (r *reader) development() bool { return r.getenv(environment) == developmen
 // noOwnerCredential keeps the owner role out of every process but the migration: it can disable
 // every protection in the database.
 func (r *reader) noOwnerCredential() {
-	if r.getenv("MIGRATE_DATABASE_URL") != "" {
-		r.fail("MIGRATE_DATABASE_URL", "must be given to \"bdrouter migrate\" only")
+	if r.getenv(ownerDatabase) != "" {
+		r.fail(ownerDatabase, "must be given to \"bdrouter migrate\" and the development seed only")
 	}
 }
 
@@ -509,18 +532,36 @@ func (r *reader) keys(name string, minBytes int) Keys {
 	return k
 }
 
-func (r *reader) databaseURL(name string) Secret {
+// database reads an address of the database, which must name the role.
+func (r *reader) database(name, role string) Database {
+	d := Database{Role: role}
 	v, ok := r.required(name)
 	if !ok {
-		return Secret{}
+		return d
 	}
 	r.noPlaceholder(name, v)
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" || u.Path == "" || u.Path == "/" {
 		r.fail(name, "must be a URL of the form postgres://user:password@host:port/database")
-		return Secret{}
+		return d
 	}
-	return NewSecret(v)
+	d.Secret = NewSecret(v)
+	parameters := u.Query()
+	// Each of them can turn the login of a superuser into a session with the right role. That role has
+	// a way back, and the process would hold the credential. The integration tests need "role".
+	for _, parameter := range []string{"options", "role", "session_authorization", "user"} {
+		if parameters.Has(parameter) && !r.development() {
+			r.fail(name, "must not have the parameter "+parameter+" outside "+development+": the login itself must have the role "+role)
+		}
+	}
+	named := u.User.Username()
+	if other := parameters.Get("role"); other != "" { // the session begins with SET ROLE
+		named = other
+	}
+	if named != role {
+		r.fail(name, "must have the credential of the role "+role)
+	}
+	return d
 }
 
 // valkeyURL reads the address of Valkey with the user and the password of this process.

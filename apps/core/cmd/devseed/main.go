@@ -36,7 +36,7 @@ func main() {
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("devseed", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dev := flags.Bool("dev", false, "confirm that DATABASE_URL names a development database")
+	dev := flags.Bool("dev", false, "confirm that MIGRATE_DATABASE_URL names a development database")
 	var creditOrg uuid.UUID
 	flags.TextVar(&creditOrg, "credit-org", uuid.Nil, "give 500 BDT of fake credit to the organization with this `id`")
 	if err := flags.Parse(args); err != nil {
@@ -64,7 +64,7 @@ func seed(ctx context.Context, getenv func(string) string, creditOrg uuid.UUID, 
 	if err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
 	}
-	conn, err := database.Connect(ctx, cfg.DatabaseURL)
+	conn, err := database.Connect(ctx, cfg.Database)
 	if err != nil {
 		return err
 	}

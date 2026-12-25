@@ -54,7 +54,7 @@ func closing(status, by string, requestID uuid.UUID) string {
 }
 
 func TestHoldsFollowTheAllowedTransitions(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	// The way to each status, and the closer that takes each allowed step.
 	ways := map[string][]string{"held": nil, "captured": {"captured inline"}, "released": {"released inline"}, "expired": {"expired sweeper"}}
 	allowed := map[string]string{
@@ -97,7 +97,7 @@ func TestHoldsFollowTheAllowedTransitions(t *testing.T) {
 }
 
 func TestAHoldKeepsItsIdentityAndOnlyShrinks(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	id := ids.New()
 	hold(t, app, id)
 	set := func(changes string) string {
@@ -127,7 +127,7 @@ func TestAHoldKeepsItsIdentityAndOnlyShrinks(t *testing.T) {
 // The rule that a crash of Core never leads to an estimated charge rests on these checks:
 // nothing but a finished success can carry the permission.
 func TestOnlyASuccessCanAllowAnEstimate(t *testing.T) {
-	_, app := seeded(t)
+	_, _, app := seeded(t)
 	inFlight := request(t, app, "in_flight", "")
 	set := func(changes string) string {
 		return fmt.Sprintf("UPDATE inference_requests SET %s WHERE id = '%s'", changes, inFlight)
@@ -169,7 +169,7 @@ func TestOnlyASuccessCanAllowAnEstimate(t *testing.T) {
 }
 
 func TestWalletEntriesCarryTheBalance(t *testing.T) {
-	_, app := seeded(t)
+	_, _, app := seeded(t)
 	without := strings.Replace(entry("a", wallet, "debit", 5, "BDT"), "'BDT', 0", "'BDT', NULL", 1)
 	with := strings.Replace(entry("b", revenue, "credit", 5, "BDT"), "'BDT', NULL", "'BDT', 0", 1)
 	const message = "wallet_balance_after_micros"
@@ -179,7 +179,7 @@ func TestWalletEntriesCarryTheBalance(t *testing.T) {
 }
 
 func TestOutboxAndReconciliationConstraints(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, _ := seeded(t)
 	event := func(topic, payload string) string {
 		return fmt.Sprintf("INSERT INTO outbox_events (id, topic, payload) VALUES (gen_random_uuid(), '%s', '%s')", topic, payload)
 	}
@@ -239,7 +239,7 @@ func TestOutboxAndReconciliationConstraints(t *testing.T) {
 		{checkViolation, "fx_rates_currency_check",
 			strings.Replace(fmt.Sprintf(oldVersions["fx_rates"], "approval_request_id"), "'BDT'", "'bdt'", 1)},
 	} {
-		expect(t, app, c.code, c.constraint, c.statement)
+		expect(t, owner, c.code, c.constraint, c.statement)
 	}
 
 	expect(t, owner, checkViolation, "approval_requests_currency_check", "UPDATE approval_requests SET currency = 'bdt', amount_micros = 1")
@@ -253,13 +253,13 @@ func TestOutboxAndReconciliationConstraints(t *testing.T) {
 			       f.id, p.id, m.id
 			  FROM api_keys k, model_routes r, fx_rates f, provider_price_versions p, model_price_versions m`, listPrice, currency)
 	}
-	expect(t, app, checkViolation, "usage_records_currency_check", usage("bdt", "0"))
-	expect(t, app, checkViolation, "usage_records_list_price_check", usage("BDT", "-1"))
-	expect(t, app, "", "", usage("BDT", "0"))
+	expect(t, owner, checkViolation, "usage_records_currency_check", usage("bdt", "0"))
+	expect(t, owner, checkViolation, "usage_records_list_price_check", usage("BDT", "-1"))
+	expect(t, owner, "", "", usage("BDT", "0"))
 }
 
 func TestSettingsAreRefusedWhenCoreCannotUseThem(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	const seededSettings = "SELECT string_agg(key || '=' || value, ' ' ORDER BY key) FROM system_settings"
 	if got := query[string](t, app, seededSettings)[0]; got != "approval_lifetime_hours=168 "+
 		"email_verification_required=true max_request_duration=300 platform_output_cap=32768 reservation_safety_bps=500 "+
@@ -305,7 +305,7 @@ func TestHoldsOfPhase1SurviveTheMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := migrationstest.Connect(t, roles.App)
-	if _, err := devseed.Run(t.Context(), app, config.NewSecret("dev-only-test-pepper")); err != nil {
+	if _, err := devseed.Run(t.Context(), owner, config.NewSecret("dev-only-test-pepper")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -349,7 +349,7 @@ func TestHoldsOfPhase1SurviveTheMigrations(t *testing.T) {
 
 // The queries that run all the time must be able to use an index: their tables only grow.
 func TestTheWorkerQueriesHaveIndexes(t *testing.T) {
-	_, app := seeded(t)
+	_, _, app := seeded(t)
 	// With almost empty tables the planner prefers a scan, so take that choice away.
 	expect(t, app, "", "", "SET enable_seqscan = off", "SET enable_sort = off", "SET enable_bitmapscan = off")
 	const id = "'01a2ce8b-d400-7000-8000-000000000105'"

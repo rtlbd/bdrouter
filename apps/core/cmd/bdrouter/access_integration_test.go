@@ -40,7 +40,6 @@ type platform struct {
 	*testing.T
 	env      map[string]string // of all processes, without the address of the internal listener
 	owner    *pgx.Conn
-	database string
 	letters  chan string
 	started  []func() (int, string)
 	internal map[string]string // the internal listener of each process
@@ -52,7 +51,7 @@ func newPlatform(t *testing.T) *platform {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { recorded.write(w) }))
 	t.Cleanup(gateway.Close)
 	roles := migrationstest.New(t)
-	p := &platform{T: t, env: serveEnv(t, roles.App.Reveal()), owner: migrationstest.Connect(t, roles.Owner), database: roles.App.Reveal(),
+	p := &platform{T: t, env: serveEnv(t, roles.App.Reveal(), roles.Staff.Reveal()), owner: migrationstest.Connect(t, roles.Owner),
 		letters: make(chan string, 20), internal: map[string]string{}}
 	p.env["GATEWAY_BASE_URL"], p.env["VALKEY_URL"], p.env["MAIL_SMTP_ADDR"] = gateway.URL, valkeytest.URL(t).Reveal(), p.mailbox()
 	for _, name := range []string{"CUSTOMER_SESSION_KEY", "STAFF_SESSION_KEY"} { // new, so that tests share no counter
@@ -377,7 +376,7 @@ func TestARepetitionNeverShowsASecret(t *testing.T) {
 	keys := "/orgs/" + orgID.String() + "/api-keys"
 	again := text("current_password", accessPassword)
 
-	code, password, stderr := command(t.Context(), map[string]string{"BDROUTER_ENVIRONMENT": "development", "DATABASE_URL": p.database},
+	code, password, stderr := command(t.Context(), map[string]string{"BDROUTER_ENVIRONMENT": "development", "STAFF_DATABASE_URL": p.env["STAFF_DATABASE_URL"]},
 		"staff", "create", "-email", "dev-only-owner@example.invalid", "-role", "owner")
 	if password = strings.TrimSpace(password); code != exitOK {
 		t.Fatal(stderr)

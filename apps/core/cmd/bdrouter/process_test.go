@@ -16,7 +16,7 @@ import (
 
 func testBase(t *testing.T) base {
 	t.Helper()
-	b, err := newBase(t.Context(), environment{stdout: io.Discard}, 0, config.NewSecret("postgres://app@127.0.0.1:1/bdrouter"))
+	b, err := newBase(t.Context(), environment{stdout: io.Discard}, 0, config.Database{Secret: config.NewSecret("postgres://bdrouter_app@127.0.0.1:1/bdrouter"), Role: config.RoleApp})
 	if err != nil {
 		t.Fatal(err)
 	}

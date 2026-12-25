@@ -131,7 +131,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	roles := migrationstest.New(t)
 	pepper := config.NewSecret(strings.Repeat("dev-only-pepper-", 4))
-	key, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.App), pepper)
+	key, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), pepper)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func newFixture(t *testing.T) *fixture {
 	if _, err := owner.Exec(t.Context(), "ALTER DATABASE "+name+" SET synchronous_commit = off"); err != nil {
 		t.Fatal(err)
 	}
-	open := func(url config.Secret) *pgxpool.Pool {
+	open := func(url config.Database) *pgxpool.Pool {
 		pool, err := database.OpenPool(t.Context(), url)
 		if err != nil {
 			t.Fatal(err)

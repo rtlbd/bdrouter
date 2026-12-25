@@ -75,7 +75,7 @@ func newLimitedEnvironment(t *testing.T, client valkey.Client, limits config.Lim
 	t.Helper()
 	roles := migrationstest.New(t)
 	pepper := config.NewSecret(strings.Repeat("dev-only-pepper-", 4))
-	key, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.App), pepper)
+	key, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), pepper)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@ import (
 // TestReplayOfServedRequests closes requests again that Core has served and closed.
 // tests/e2e starts it, and compares the database before and after.
 func TestReplayOfServedRequests(t *testing.T) {
-	pool, err := database.OpenPool(t.Context(), config.NewSecret(os.Getenv("E2E_DATABASE_URL")))
+	pool, err := database.OpenPool(t.Context(), config.Database{Secret: config.NewSecret(os.Getenv("E2E_DATABASE_URL")), Role: config.RoleApp})
 	if err != nil {
 		t.Fatal(err)
 	}

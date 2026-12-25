@@ -29,16 +29,17 @@ const (
 	exclusionViolation = "23P01"
 )
 
-// seeded returns connections of the owner and of the application role to a migrated
-// database that holds the development seed.
-func seeded(t *testing.T) (owner, app *pgx.Conn) {
+// seeded returns connections of the owner, of the role of staff and of the role of customers to a
+// migrated database that holds the development seed. What a constraint refuses is tried as the owner
+// where neither of the others may write the table at all.
+func seeded(t *testing.T) (owner, staff, app *pgx.Conn) {
 	t.Helper()
 	roles := migrationstest.New(t)
-	app = migrationstest.Connect(t, roles.App)
-	if _, err := devseed.Run(t.Context(), app, config.NewSecret("dev-only-test-pepper")); err != nil {
+	owner = migrationstest.Connect(t, roles.Owner)
+	if _, err := devseed.Run(t.Context(), owner, config.NewSecret("dev-only-test-pepper")); err != nil {
 		t.Fatal(err)
 	}
-	return migrationstest.Connect(t, roles.Owner), app
+	return owner, migrationstest.Connect(t, roles.Staff), migrationstest.Connect(t, roles.App)
 }
 
 // expect executes the statements in one transaction and compares the outcome with a
@@ -112,159 +113,8 @@ func TestSecondRunChangesNothing(t *testing.T) {
 	}
 }
 
-// Privileges of the two runtime roles on whole tables. What is granted by column, SELECT for
-// bdrouter_ro on tables with secret columns and some UPDATEs, is in the test below.
-var privileges = map[string]struct{ app, ro string }{
-	"organizations":           {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"staff_users":             {"INSERT SELECT", ""},
-	"approval_requests":       {"INSERT SELECT", "SELECT"},
-	"api_keys":                {"INSERT SELECT", ""},
-	"providers":               {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"provider_models":         {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"models":                  {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"gateway_profiles":        {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"model_routes":            {"DELETE INSERT SELECT UPDATE", "SELECT"},
-	"provider_price_versions": {"INSERT SELECT", "SELECT"},
-	"model_price_versions":    {"INSERT SELECT", "SELECT"},
-	"fx_rates":                {"INSERT SELECT", "SELECT"},
-	"wallets":                 {"INSERT SELECT", "SELECT"},
-	"wallet_reservations":     {"INSERT SELECT", "SELECT"},
-	"ledger_accounts":         {"INSERT SELECT", "SELECT"},
-	"ledger_transactions":     {"INSERT SELECT", "SELECT"},
-	"ledger_entries":          {"INSERT SELECT", "SELECT"},
-	"inference_requests":      {"INSERT SELECT", "SELECT"},
-	"usage_records":           {"INSERT SELECT", "SELECT"},
-
-	"outbox_events":              {"DELETE INSERT SELECT", "SELECT"},
-	"reconciliation_runs":        {"INSERT SELECT", "SELECT"},
-	"reconciliation_items":       {"INSERT SELECT", "SELECT"},
-	"ledger_balance_checkpoints": {"INSERT SELECT", "SELECT"},
-	"system_settings":            {"SELECT", "SELECT"},
-
-	"users":                     {"INSERT SELECT", ""},
-	"user_mfa_factors":          {"DELETE INSERT SELECT", ""},
-	"user_recovery_codes":       {"DELETE INSERT SELECT", ""},
-	"email_tokens":              {"DELETE INSERT SELECT", ""},
-	"sessions":                  {"DELETE INSERT SELECT", ""},
-	"organization_members":      {"INSERT SELECT", "SELECT"},
-	"org_notification_settings": {"INSERT SELECT", "SELECT"},
-	"org_limits":                {"INSERT SELECT", "SELECT"},
-	"staff_recovery_codes":      {"DELETE INSERT SELECT", ""},
-	"staff_sessions":            {"DELETE INSERT SELECT", ""},
-	"idempotency_keys":          {"DELETE INSERT SELECT", "SELECT"},
-
-	// INSERT is granted by column: position, time and hashes are not the writer's choice.
-	"audit_logs":         {"SELECT", "SELECT"},
-	"audit_chain":        {"", ""}, // whoever could lock its row could stop all work that is audited
-	"audit_head_exports": {"SELECT", "SELECT"},
-	"security_events":    {"SELECT", "SELECT"},
-}
-
-func TestPrivileges(t *testing.T) {
-	roles := dbtest.NewWithRoles(t)
-	owner := migrationstest.Connect(t, roles.Owner)
-	// The worst bootstrap: everything is granted by default. The migrations must win.
-	expect(t, owner, "", "", `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO bdrouter_app, bdrouter_ro`)
-	migrationstest.Migrate(t, roles)
-
-	const granted = `
-		SELECT coalesce(string_agg(p, ' ' ORDER BY p), '')
-		  FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS p
-		 WHERE has_table_privilege($1, $2, p)`
-	tables := query[string](t, owner, `SELECT relname::text FROM pg_class
-	                                    WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')`)
-	found := 0
-	for _, table := range tables {
-		want, listed := privileges[table]
-		partition := strings.HasPrefix(table, "inference_requests_") || strings.HasPrefix(table, "usage_records_")
-		if !listed && !partition {
-			t.Errorf("table %s has no expected privileges", table)
-		}
-		if listed {
-			found++
-		}
-		for role, want := range map[string]string{"bdrouter_app": want.app, "bdrouter_ro": want.ro} {
-			if got := query[string](t, owner, granted, role, table)[0]; got != want {
-				t.Errorf("%s on %s: %q, want %q", role, table, got, want)
-			}
-		}
-	}
-	if found != len(privileges) {
-		t.Errorf("%d of %d tables exist", found, len(privileges))
-	}
-
-	const columns = `
-		SELECT attrelid::regclass || '.' || attname FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid
-		 WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND attnum > 0
-		   AND has_column_privilege($1, attrelid, attnum, $2) = $3 AND NOT has_table_privilege($1, attrelid, $2)
-		   AND NOT relispartition AND attrelid::regclass::text = ANY ($4)
-		 ORDER BY 1`
-	hidden := query[string](t, owner, columns, "bdrouter_ro", "SELECT", false, []string{"api_keys", "staff_users", "users",
-		"user_mfa_factors", "user_recovery_codes", "email_tokens", "sessions", "staff_recovery_codes", "staff_sessions"})
-	if got := strings.Join(hidden, " "); got != "api_keys.secret_hash email_tokens.token_hash sessions.token_hash "+
-		"staff_recovery_codes.code_hash staff_sessions.token_hash staff_users.password_hash staff_users.totp_secret_encrypted "+
-		"user_mfa_factors.secret_encrypted user_recovery_codes.code_hash users.password_hash" {
-		t.Errorf("columns hidden from bdrouter_ro: %s", got)
-	}
-	versions := []string{"provider_price_versions", "model_price_versions", "fx_rates"}
-	updatable := query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, versions)
-	if got := strings.Join(updatable, " "); got != "fx_rates.effective_to model_price_versions.effective_to provider_price_versions.effective_to" {
-		t.Errorf("version columns bdrouter_app may update: %s", got)
-	}
-	for table, want := range map[string]string{
-		"wallets":             "balance_micros non_refundable_micros reserved_micros updated_at",
-		"wallet_reservations": "captured_micros closed_at closed_by lease_owner lease_until status",
-		"inference_requests": "completed_at duration_ms error_code error_type evidence_until fault_domain first_byte_at http_status " +
-			"outcome output_estimate pending_outcome served_model served_provider settle_after settle_attempts settle_rule " +
-			"status termination_cause ttfb_ms upstream_retries upstream_status",
-		"outbox_events":              "attempts available_at processed_at",
-		"reconciliation_runs":        "finished_at status summary",
-		"reconciliation_items":       "",
-		"ledger_balance_checkpoints": "",
-		"system_settings":            "",
-
-		"users":                     "display_name email_verified_at last_login_at password_hash status updated_at",
-		"user_mfa_factors":          "confirmed_at failed_codes last_used_step secret_encrypted",
-		"user_recovery_codes":       "used_at",
-		"email_tokens":              "used_at",
-		"sessions":                  "last_seen_at mfa_verified_at revoked_at token_hash",
-		"organization_members":      "",
-		"org_notification_settings": "billing_emails low_balance_enabled",
-		"org_limits":                "max_concurrent_requests rpm_limit tpm_limit updated_at updated_by",
-		"api_keys": "allowed_ips allowed_models expires_at last_used_at name pepper_version revoked_at rpm_limit scopes " +
-			"secret_hash status tpm_limit",
-		"staff_users":          "access_changed_at access_changed_by failed_codes last_login_at last_used_step password_hash role status totp_confirmed_at totp_secret_encrypted updated_at",
-		"staff_recovery_codes": "used_at",
-		"staff_sessions":       "last_seen_at mfa_verified_at revoked_at token_hash",
-		"approval_requests":    "decided_at decided_by single_operator status",
-		"idempotency_keys":     "locked_until resource_id resource_type response_body response_status state",
-		"audit_logs":           "",
-		"audit_head_exports":   "",
-		"security_events":      "",
-	} {
-		updatable := query[string](t, owner, columns, "bdrouter_app", "UPDATE", true, []string{table})
-		if got := strings.ReplaceAll(strings.Join(updatable, " "), table+".", ""); got != want {
-			t.Errorf("columns of %s that bdrouter_app may update: %s", table, got)
-		}
-	}
-	for table, want := range map[string]string{ // what the database fills in, whatever a writer would like
-		"audit_logs":         "created_at prev_hash row_hash seq",
-		"audit_head_exports": "exported_at",
-		"security_events":    "created_at",
-	} {
-		refused := query[string](t, owner, columns, "bdrouter_app", "INSERT", false, []string{table})
-		if got := strings.ReplaceAll(strings.Join(refused, " "), table+".", ""); got != want {
-			t.Errorf("columns of %s that bdrouter_app may not insert: %s", table, got)
-		}
-	}
-	const callable = "SELECT has_function_privilege($1, 'delete_expired_security_events()', 'EXECUTE')"
-	if !query[bool](t, owner, callable, "bdrouter_app")[0] || query[bool](t, owner, callable, "bdrouter_ro")[0] {
-		t.Error("delete_expired_security_events is for bdrouter_app only")
-	}
-}
-
 func TestApplicationRoleCannotChangeTheSchemaOrTheLedger(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	for _, statement := range []string{
 		"CREATE TABLE stolen (id int)",
 		"CREATE SCHEMA stolen",
@@ -397,29 +247,29 @@ func approvalRequest(kind, status string) (statement, id string) {
 }
 
 func TestVersionsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
-	_, app := seeded(t)
+	owner, _, _ := seeded(t)
 	for table, insert := range oldVersions {
 		kind, otherKind := "price_change", "fx_change"
 		if table == "fx_rates" {
 			kind, otherKind = otherKind, kind
 		}
-		expect(t, app, checkViolation, "approved request", fmt.Sprintf(insert, "NULL"))
-		expect(t, app, checkViolation, "approved request", fmt.Sprintf(insert, "gen_random_uuid()"))
+		expect(t, owner, checkViolation, "approved request", fmt.Sprintf(insert, "NULL"))
+		expect(t, owner, checkViolation, "approved request", fmt.Sprintf(insert, "gen_random_uuid()"))
 		for _, status := range []string{"pending", "rejected", "cancelled", "expired"} {
 			statement, id := approvalRequest(kind, status)
-			expect(t, app, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
+			expect(t, owner, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
 		}
 		statement, id := approvalRequest(otherKind, "approved")
-		expect(t, app, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
+		expect(t, owner, checkViolation, "approved request", statement, fmt.Sprintf(insert, id))
 		statement, id = approvalRequest(kind, "approved")
-		expect(t, app, "", "", statement, fmt.Sprintf(insert, id))
+		expect(t, owner, "", "", statement, fmt.Sprintf(insert, id))
 		// The same period again.
-		expect(t, app, exclusionViolation, table+"_no_overlap", fmt.Sprintf(insert, id))
+		expect(t, owner, exclusionViolation, table+"_no_overlap", fmt.Sprintf(insert, id))
 	}
 }
 
 func TestVersionsCanOnlyBeClosedOnce(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	for table, column := range map[string]string{
 		"provider_price_versions": "input_usd_per_mtok",
 		"model_price_versions":    "input_usd_per_mtok",
@@ -432,10 +282,10 @@ func TestVersionsCanOnlyBeClosedOnce(t *testing.T) {
 		expect(t, owner, restrictViolation, "immutable", "DELETE FROM "+table)
 		expect(t, owner, restrictViolation, "immutable",
 			"UPDATE "+table+" SET effective_to = now() + interval '1 day', created_at = now() - interval '1 day'")
-		expect(t, app, checkViolation, table+"_range_check", "UPDATE "+table+" SET effective_to = effective_from")
-		expect(t, app, "", "", "UPDATE "+table+" SET effective_to = now() + interval '1 day'")
-		expect(t, app, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = now() + interval '2 days'")
-		expect(t, app, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = NULL")
+		expect(t, owner, checkViolation, table+"_range_check", "UPDATE "+table+" SET effective_to = effective_from")
+		expect(t, owner, "", "", "UPDATE "+table+" SET effective_to = now() + interval '1 day'")
+		expect(t, owner, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = now() + interval '2 days'")
+		expect(t, owner, restrictViolation, "immutable", "UPDATE "+table+" SET effective_to = NULL")
 	}
 }
 
@@ -462,7 +312,7 @@ func entry(key, kind, direction string, amount int, currency string) string {
 }
 
 func TestLedgerTransactionsMustBalance(t *testing.T) {
-	_, app := seeded(t)
+	owner, _, app := seeded(t)
 
 	expect(t, app, "", "", header("good"), entry("good", wallet, "debit", 5, "BDT"), entry("good", revenue, "credit", 5, "BDT"))
 	expect(t, app, uniqueViolation, "idempotency_key",
@@ -482,12 +332,12 @@ func TestLedgerTransactionsMustBalance(t *testing.T) {
 		header("mixed"), entry("mixed", wallet, "debit", 5, "BDT"),
 		strings.Replace(entry("mixed", "rounding", "credit", 5, "USD"), "WHERE", "WHERE currency = 'USD' AND", 1))
 
-	expect(t, app, checkViolation, "approval_check", strings.Replace(header("free"), "usage_capture", "goodwill_credit", 1))
-	expect(t, app, checkViolation, "reversal_check", strings.Replace(header("undo"), "usage_capture", "reversal", 1))
+	expect(t, owner, checkViolation, "approval_check", strings.Replace(header("free"), "usage_capture", "goodwill_credit", 1))
+	expect(t, owner, checkViolation, "reversal_check", strings.Replace(header("undo"), "usage_capture", "reversal", 1))
 }
 
 func TestNothingIsAddedToACommittedLedgerTransaction(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	debit := func(key string) string { return entry(key, wallet, "debit", 5, "BDT") }
 	credit := func(key string) string { return entry(key, revenue, "credit", 5, "BDT") }
 
@@ -507,8 +357,8 @@ func TestNothingIsAddedToACommittedLedgerTransaction(t *testing.T) {
 	expect(t, app, "", "", "SAVEPOINT a", header("again"), debit("again"), "ROLLBACK TO a",
 		header("again"), debit("again"), credit("again"))
 
-	// The writer cannot choose the stored transaction id.
-	expect(t, app, "", "",
+	// The writer cannot choose the stored transaction id, not even the owner.
+	expect(t, owner, "", "",
 		strings.NewReplacer("(id, type", "(created_xid, id, type", "VALUES (", "VALUES ('1', ").Replace(header("forged")),
 		debit("forged"), credit("forged"))
 	expect(t, app, restrictViolation, closed, debit("forged"), credit("forged"))
@@ -521,7 +371,7 @@ func TestNothingIsAddedToACommittedLedgerTransaction(t *testing.T) {
 }
 
 func TestLedgerPostingsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
-	_, app := seeded(t)
+	owner, _, _ := seeded(t) // the only role that posts more than usage
 	n := 0
 	// posting returns a balanced transaction of the type with the approval request.
 	posting := func(kind, approval string) []string {
@@ -547,7 +397,8 @@ func TestLedgerPostingsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 		for _, kind := range approvals {
 			if kind != want {
 				request, id := approvalRequest(kind, "approved")
-				expect(t, app, checkViolation, message, append([]string{request}, posting(posted, id)...)...)
+				expect(t, owner, "", "", request)
+				expect(t, owner, checkViolation, message, posting(posted, id)...)
 			}
 		}
 		if want == "" {
@@ -555,32 +406,34 @@ func TestLedgerPostingsNeedAnApprovedRequestOfTheRightKind(t *testing.T) {
 		}
 		for _, status := range []string{"pending", "rejected", "cancelled", "expired"} {
 			request, id := approvalRequest(want, status)
-			expect(t, app, checkViolation, message, append([]string{request}, posting(posted, id)...)...)
+			expect(t, owner, "", "", request)
+			expect(t, owner, checkViolation, message, posting(posted, id)...)
 		}
 		request, id := approvalRequest(want, "approved")
-		expect(t, app, "", "", append([]string{request}, posting(posted, id)...)...)
+		expect(t, owner, "", "", request)
+		expect(t, owner, "", "", posting(posted, id)...)
 	}
 
 	// The check runs at commit, so the decision and the posting may come in either order. A
 	// decision cannot be withdrawn, not even by the transaction that made it.
 	request, id := approvalRequest("refund", "pending")
-	expect(t, app, "", "", append(append([]string{request}, posting("refund", id)...),
+	expect(t, owner, "", "", append(append([]string{request}, posting("refund", id)...),
 		"UPDATE approval_requests SET status = 'approved' WHERE id = "+id)...)
 	request, id = approvalRequest("refund", "approved")
-	expect(t, app, restrictViolation, "is approved", append(append([]string{request}, posting("refund", id)...),
+	expect(t, owner, restrictViolation, "is approved", append(append([]string{request}, posting("refund", id)...),
 		"UPDATE approval_requests SET status = 'cancelled' WHERE id = "+id)...)
 
 	// Postings of the system and customer top-up claims carry no request.
 	for _, posted := range []string{"usage_capture", "topup", "payout", "refund_payout", "chargeback"} {
-		expect(t, app, "", "", posting(posted, "NULL")...)
+		expect(t, owner, "", "", posting(posted, "NULL")...)
 	}
 	for _, posted := range []string{"adjustment", "goodwill_credit", "refund", "writeoff"} {
-		expect(t, app, checkViolation, "approval_check", posting(posted, "NULL")...)
+		expect(t, owner, checkViolation, "approval_check", posting(posted, "NULL")...)
 	}
 }
 
 func TestLedgerAccountsFollowTheChartOfAccounts(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	const second = `INSERT INTO ledger_accounts (id, kind, wallet_id, ref, currency, normal_side)
 	                SELECT gen_random_uuid(), 'customer_wallet', id, %s, currency, 'credit' FROM wallets`
 	expect(t, app, checkViolation, "ledger_accounts_ref_check", fmt.Sprintf(second, "'second'"))
@@ -635,8 +488,8 @@ func TestLedgerAccountsFollowTheChartOfAccounts(t *testing.T) {
 // PostgreSQL sorts NaN above every number, so a lower bound alone lets it pass. Every
 // numeric column must refuse it, including those that later migrations add.
 func TestNumericColumnsRefuseNaN(t *testing.T) {
-	owner, app := seeded(t)
-	expect(t, app, "", "", `
+	owner, _, _ := seeded(t)
+	expect(t, owner, "", "", `
 		INSERT INTO usage_records (request_id, org_id, api_key_id, model_id, provider_model_id, billing_mode, usage_source,
 		                           provider_cost_usd, list_price_usd, charge_micros, hold_micros, currency,
 		                           fx_rate_id, provider_price_version_id, model_price_version_id)
@@ -657,17 +510,17 @@ func TestNumericColumnsRefuseNaN(t *testing.T) {
 	}
 	for _, column := range columns {
 		table, name, _ := strings.Cut(column, " ")
-		expect(t, app, checkViolation, table+"_not_nan_check", copied(table, `{"`+name+`": "NaN"}`))
+		expect(t, owner, checkViolation, table+"_not_nan_check", copied(table, `{"`+name+`": "NaN"}`))
 	}
 	// The rate check compares the two columns, and NaN equals NaN.
-	expect(t, app, checkViolation, "fx_rates_not_nan_check", copied("fx_rates", `{"mid_rate": "NaN", "rate": "NaN"}`))
+	expect(t, owner, checkViolation, "fx_rates_not_nan_check", copied("fx_rates", `{"mid_rate": "NaN", "rate": "NaN"}`))
 	// Without a NaN, the same statement reaches the next constraint.
-	expect(t, app, exclusionViolation, "fx_rates_no_overlap",
+	expect(t, owner, exclusionViolation, "fx_rates_no_overlap",
 		copied("fx_rates", `{"id": "`+uuid.NewString()+`"}`))
 }
 
 func TestConstraints(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, _ := seeded(t)
 	reservation := func(columns, values string) string {
 		return `INSERT INTO wallet_reservations (id, wallet_id, request_id, original_amount_micros, amount_micros,
 		                                         price_snapshot, expires_at` + columns + `)
@@ -708,17 +561,16 @@ func TestConstraints(t *testing.T) {
 		{checkViolation, "fx_rates_rate_check",
 			strings.Replace(fmt.Sprintf(oldVersions["fx_rates"], "approval_request_id"), "123", "125", 1)},
 	} {
-		expect(t, app, c.code, c.constraint, c.statement)
+		expect(t, owner, c.code, c.constraint, c.statement)
 	}
 	expect(t, owner, checkViolation, "approval_requests_amount_currency_check",
 		"UPDATE approval_requests SET currency = NULL WHERE amount_micros IS NOT NULL")
-	// The application role may not change the amount at all.
 	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = 11")
 	expect(t, owner, checkViolation, "wallet_reservations_amount_check", "UPDATE wallet_reservations SET amount_micros = -1")
 }
 
 func TestMoneyIsNeverFloatingPoint(t *testing.T) {
-	owner, _ := seeded(t)
+	owner, _, _ := seeded(t)
 	const columns = `
 		SELECT c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
 		  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid

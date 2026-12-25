@@ -40,7 +40,8 @@ const (
 )
 
 // Run creates the fixtures if they do not exist yet and always issues a new API key, so
-// that a lost key needs no reset. The connection needs only the role bdrouter_app.
+// that a lost key needs no reset. The connection has the role bdrouter_owner: the fixtures are of
+// customers and of staff, and no role of a running process may write both.
 func Run(ctx context.Context, conn *pgx.Conn, pepper config.Secret) (apikeys.Key, error) {
 	key := apikeys.Generate()
 	err := run(ctx, conn, func(s *seeder) {

@@ -17,7 +17,8 @@ func TestDeleteSecurityEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	if _, err := migrationstest.Connect(t, roles.Owner).Exec(t.Context(), `
+	owner := migrationstest.Connect(t, roles.Owner)
+	if _, err := owner.Exec(t.Context(), `
 		INSERT INTO security_events (id, kind, actor_type, created_at)
 		SELECT gen_random_uuid(), 'login_failed', 'user', now() - interval '90 days' + make_interval(hours => h)
 		  FROM generate_series(-10001, 5) AS h WHERE h <> 0`); err != nil {
@@ -29,7 +30,7 @@ func TestDeleteSecurityEvents(t *testing.T) {
 		}
 	}
 	var left int
-	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM security_events").Scan(&left); err != nil || left != 5 {
+	if err := owner.QueryRow(t.Context(), "SELECT count(*) FROM security_events").Scan(&left); err != nil || left != 5 {
 		t.Errorf("%d events are left, %v, want the 5 younger ones", left, err)
 	}
 	pool.Close()

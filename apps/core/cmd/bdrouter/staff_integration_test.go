@@ -13,7 +13,7 @@ func TestStaffCommands(t *testing.T) {
 	roles := migrationstest.New(t)
 	owner := migrationstest.Connect(t, roles.Owner)
 	env := map[string]string{
-		"BDROUTER_ENVIRONMENT": "development", "DATABASE_URL": roles.App.Reveal(),
+		"BDROUTER_ENVIRONMENT": "development", "STAFF_DATABASE_URL": roles.Staff.Reveal(),
 		"STAFF_TOTP_KEY": "dev-only-staff-totp-key-0123456789abcdef", "CUSTOMER_TOTP_KEY": "dev-only-customer-totp-key-0123456789abcdef",
 	}
 	run := func(want int, args string) (stdout, stderr string) {
@@ -39,6 +39,11 @@ func TestStaffCommands(t *testing.T) {
 		if stdout, stderr := run(exitFailure, args); stdout != "" || !strings.HasPrefix(stderr, "bdrouter staff: ") {
 			t.Errorf("%s: stdout %q, stderr %q", args, stdout, stderr)
 		}
+	}
+	// Only the rotation works on the secrets of customers too.
+	env["DATABASE_URL"] = roles.App.Reveal()
+	if _, stderr := run(exitFailure, "reset-totp -email first@example.invalid"); !strings.Contains(stderr, "DATABASE_URL must not be given") {
+		t.Errorf("reset-totp with the credential of customers: stderr %q", stderr)
 	}
 	run(exitFailure, "rotate-totp-keys") // there is no old key
 	env["STAFF_TOTP_KEY_VERSION"], env["STAFF_TOTP_KEY_PREVIOUS"] = "2", "dev-only-staff-totp-key-of-before-0123456789"

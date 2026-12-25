@@ -23,7 +23,7 @@ func uuid7(at time.Time, fill byte) uuid.UUID {
 }
 
 func TestRowsLandInThePartitionOfTheirRequestMonth(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	january := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		id    uuid.UUID

@@ -104,14 +104,13 @@ func TestTheLoginThrottleDoesNotTellWhetherTheAddressIsKnown(t *testing.T) {
 	e, ctx := newEnv(t), t.Context()
 	known := e.user(true)
 	for _, email := range []string{known.Email, newEmail()} {
-		for i := range 5 {
-			if _, _, err := e.Login(ctx, client(), Credentials{Email: email, Password: wrongSecret}); !errors.Is(err, ErrLogin) {
-				t.Fatalf("%d: %v", i, err)
-			}
-		}
+		guess(t, ErrLogin, func() error {
+			_, _, err := e.Login(ctx, client(), Credentials{Email: email, Password: wrongSecret})
+			return err
+		})
 		for _, spelling := range []string{email, strings.ToUpper(email), " " + email} {
 			if _, _, err := e.Login(ctx, client(), Credentials{Email: spelling, Password: password}); !errors.Is(err, problem.Throttled(0)) {
-				t.Errorf("the sixth: %v", err)
+				t.Errorf("the right password while the wait lasts: %v", err)
 			}
 		}
 	}
@@ -394,11 +393,10 @@ func TestChangePassword(t *testing.T) {
 func TestAskingForThePasswordAgainIsThrottled(t *testing.T) {
 	e, ctx := newEnv(t), t.Context()
 	_, session := e.login(e.user(true))
-	for range 5 {
-		if _, err := e.Reauthenticate(ctx, client(), session, Reauthentication{CurrentPassword: wrongSecret}); !errors.Is(err, problem.InvalidCredentials) {
-			t.Fatal(err)
-		}
-	}
+	guess(t, problem.InvalidCredentials, func() error {
+		_, err := e.Reauthenticate(ctx, client(), session, Reauthentication{CurrentPassword: wrongSecret})
+		return err
+	})
 	for name, ask := range map[string]func() error{
 		"reauthenticate": func() error {
 			_, err := e.Reauthenticate(ctx, client(), session, Reauthentication{CurrentPassword: password})

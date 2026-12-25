@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Status | Draft for owner review |
-| Phase | Phases 1 to 3 are built and await the owner's review; Phase 4 is next |
-| Date | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24 |
+| Phase | Phases 1 to 3 and the database role for staff are built and await the owner's review; Phase 4 is next, beginning with a database role for the worker |
+| Date | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24, on the step after them 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [SECURITY](./SECURITY.md) |
 
 ## Purpose and scope
@@ -516,6 +516,7 @@ The production topology is not designed here. It is decided together with the ho
 
 - `gw-net`, `db-net` and `cache-net` use Docker's isolated mode, because on Linux a host otherwise reaches a
   container by its address although no port is published. This needs Docker Engine 28 or newer.
+- The step after Phase 3 added a fifth role, `bdrouter_staff` ([section 5.2](#52-phase-3-identity-and-access)).
 - Published ports are bound to `127.0.0.1`. PostgreSQL publishes none.
 - `make dev-check` tests the isolation, the roles, the recovery of the gateway, the restart and the reset on a
   throwaway stack, and so does a CI job (see 1.11).
@@ -751,7 +752,8 @@ hygiene group, because the adapter (1.9) is written against them. Then the rest.
 *Deliverables*
 
 - `bdrouter migrate`: a forward-only migration runner for the database `bdrouter`, connecting as
-  `bdrouter_owner`. The running application connects as `bdrouter_app`.
+  `bdrouter_owner`. The running application connects as `bdrouter_app`; since the step after Phase 3 the staff processes
+  connect as `bdrouter_staff`.
 - A first set of SQL migrations in `apps/core/migrations` that creates the minimal schema for the walking
   skeleton.
 - A development seed (not a migration) that creates one organization, one wallet with a starting balance, one
@@ -799,8 +801,8 @@ login, roles and the approval workflow itself stay in Phase 3.
   [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md).
 - **The seed command is `make seed`,** after `make dev-up`. It runs the Compose service `seed`, that is, the
   separate program `apps/core/cmd/devseed` with the flag `-dev`, in an image of its own; the `bdrouter` binary and
-  the Core image do not contain it. It connects as `bdrouter_app` and refuses an `API_KEY_PEPPER` without the
-  `dev-only-` prefix.
+  the Core image do not contain it. It connects as `bdrouter_owner` (until the step after Phase 3 as `bdrouter_app`) and
+  refuses an `API_KEY_PEPPER` without the `dev-only-` prefix.
 - Standard output holds only the key; the notice goes to standard error. Each run issues one more key, while the
   organization, the prices and the balance are created once.
 - The starting balance of 500 BDT (ILLUSTRATIVE) is posted as a goodwill credit, because a top-up would need a
@@ -1314,10 +1316,29 @@ exists, with these exceptions:
 - Requests and tokens per minute are limited per key and per organization, requests at the same time per organization only,
   as FR-KEY-07 in [PRD.md](./PRD.md) asks.
 - The audit head goes to a file in a development location (OD-11), and email to the development mail catcher (OD-12).
-- Customer and staff processes share the database role `bdrouter_app`. A separate role is recommended before the first real
-  staff account exists (P3-16 in the report).
+- At the end of the phase, customer and staff processes shared the database role `bdrouter_app` (P3-16 in the report). The
+  step below changed that.
 
 Every number in this phase is a working default, awaiting the owner.
+
+**Step after Phase 3: a database role for staff (P3-16), 2026-12-25.** Built, awaiting the owner's review. It follows the
+recommendation of the report.
+
+- `bdrouter admin` and the operator commands connect as `bdrouter_staff`, with `STAFF_DATABASE_URL`. `edge`, `api` and
+  `worker` keep `bdrouter_app`. A process refuses the address of another role (`TestEachAddressHasItsRole`,
+  `TestNoProcessWorksWithTheRoleOfAnotherOne`).
+- Migration `0017` gives each role only what its processes need. A break-in at a customer process can no longer make a staff
+  user, approve a request, raise a limit, change a price, end a suspension or credit a wallet through the ledger. The role of
+  staff sees no secret of a customer and moves no money. The tests are in
+  `apps/core/migrations/privileges_integration_test.go`; `TestPrivileges` has the complete list of rights.
+- The same migration closes a gap of `0014`: one statement could break the audit chain for good
+  (`TestARowThatIsLeftOutBreaksNoAuditChain`).
+- **An existing environment needs two new lines in `.env`** (`BDROUTER_STAFF_PASSWORD`, `STAFF_DATABASE_URL`); see
+  [README.md](../README.md). On any server the script that creates the roles runs before `bdrouter migrate`.
+- **Still open.** `edge`, `api` and `worker` share `bdrouter_app`. A break-in there can change a balance without a ledger
+  entry and hide it from reconciliation, and can read the whole audit log. The role for the worker is the first step of
+  [Phase 4](#53-phase-4-catalog-and-pricing). The database roles also have no limit of connections, and the script that
+  creates them does not reset settings that a role changed for itself.
 
 **Scope.** Real customers and real staff, replacing the seeded fixtures. ADR-28 (organizations own everything
 billable) applies: v1 ships personal organizations only.
@@ -1421,6 +1442,9 @@ change to the gateway configuration needs a Bifrost restart.
 
 **Deliverables**
 
+- First, a database role of its own for the worker, so that a process which customers can reach can no longer hide a changed
+  balance from reconciliation, and has no right that only the background jobs need. `edge` still opens findings when it
+  settles a request, so the design has to keep such a finding from taking the place of a real one. Planned, not built.
 - Admin API and screens for providers, provider models, models and routes, including the route probe. A
   probe requested through the admin API is queued and executed by `core-worker`; `core-admin` holds no
   gateway credential and has no route to the gateway network.
@@ -1496,8 +1520,12 @@ is verified.
   the calls of probes and drift checks do not.
 - *Cached keys.* A suspension or a changed limit reaches edge after up to 30 seconds. A drain flag that travels with the cached
   key would be as late, so it needs a path of its own.
-- *Database role.* Proposed as the first task: a separate role for the staff process (P3-16), before staff functions
-  increase in number.
+- *Database roles.* The role for the staff process (P3-16) is built ([section 5.2](#52-phase-3-identity-and-access)). The
+  first task of this phase is a role for the worker. Each migration of this phase states the rights of every role on what it
+  creates, grants `bdrouter_staff` what the functions for the catalog, prices and rates need, and extends the list in
+  `TestPrivileges`. Today that role can write none of these tables. Proposed for the same step: the script that creates the
+  roles resets their settings and limits their connections, and `disable_model_route()` writes an audit row
+  ([SECURITY.md](./SECURITY.md) sections 9.1 and 20.2, item 32).
 
 **Exit criteria**
 
@@ -1583,7 +1611,8 @@ use them. Two additions are proposed for this phase, because no phase had them:
   for payments, claims and holds in review are added.
 - *Approvals with an amount.* `manual_topup` and the function for a hold in review are the first ones that post money. Core has to
   compare the posting with the amount and the organization of its approval; the database refuses only a second use for a
-  posting of the same type. While the daily cap is 0, a single operator can approve neither.
+  posting of the same type. While the daily cap is 0, a single operator can approve neither. No database role of a running
+  process may post anything but a `usage_capture` since migration `0017`, so the first other posting comes with a grant.
 - *Low-balance notices.* The setting exists. The threshold of the wallet cannot be changed yet (API-Q8 in
   [API_SPECIFICATION.md](./API_SPECIFICATION.md)).
 - *Before the private beta:* a support procedure for customers who lost their second factor (P3-08), a period after which
@@ -2099,8 +2128,8 @@ each group of controls is built, so that no phase ships a surface before its con
 |---|---|
 | 1 | Secret scanning in CI and before commit; actions pinned by commit SHA; no secret available to pull requests from forks; `.env.example` with `dev-only-` placeholders; Bifrost image pinned by digest and mirrored; configuration lint; network separation in Compose; database roles; the hygiene and privacy contract tests (CT-11, CT-14, CT-22, CT-23, CT-28); the architecture check for the anti-corruption layer |
 | 2 | No content in logs on the streaming path; re-encoding of every streamed chunk; the output cap and timeouts as bounds on cost amplification; the refusal of `dev-only-` secrets outside development; separate credentials for `edge` and `worker`; the gateway's own database network. With the staging milestone, not built: separate processes, container scanning and a software bill of materials |
-| 3 | Password hashing, hashed session tokens, cookie and CSRF protection, session rotation, throttling, uniform answers against account enumeration; API-key hashing with a versioned pepper; the sealed authentication cache; a Valkey access-control user per process; staff separation with mandatory TOTP; the hash-chained audit log; security events; tenant-isolation tests; export of the audit chain head outside the database and the chain verification job (the head is exported to a development location until OD-11 fixes the real target) |
-| 4 | An approved request behind every price and exchange-rate version, and a second, different staff user for a change beyond the guard-rail percentage; the rule that content URLs must be `data:` URIs, which closes the server-side fetch path of the gateway (BF-66, Verified (main; identifier present at tag)); probe and drift check |
+| 3 | Password hashing, hashed session tokens, cookie and CSRF protection, session rotation, throttling, uniform answers against account enumeration; API-key hashing with a versioned pepper; the sealed authentication cache; a Valkey access-control user per process; staff separation with mandatory TOTP; the hash-chained audit log; security events; tenant-isolation tests; a database role of its own for the staff process (built in the step after the phase); export of the audit chain head outside the database and the chain verification job (the head is exported to a development location until OD-11 fixes the real target) |
+| 4 | A database role of its own for the worker (planned as the first step); an approved request behind every price and exchange-rate version, and a second, different staff user for a change beyond the guard-rail percentage; the rule that content URLs must be `data:` URIs, which closes the server-side fetch path of the gateway (BF-66, Verified (main; identifier present at tag)); probe and drift check |
 | 5 | Limits on top-up claims; sign-up verification and no free credit; before a beta, the acceptable-use policy, the abuse-response procedure and the disclosure that providers receive customer prompts; the staff-run account-deletion procedure |
 | 6 | Detection of traffic that bypassed Core (R3b); approvals on refunds, credits and adjustments |
 | 7 | Webhook signature checks, de-duplication, server-side verification before any credit; minimised event payloads; isolation of the gateway credentials |
@@ -2156,7 +2185,8 @@ A piece of work is done when all of the following are true.
 5. If it touches the gateway, the behaviour it relies on has a contract test with a result, and no knowledge
    of Bifrost exists outside the adapter package.
 6. It adds no secret, no real-looking domain and no dependency that it does not use.
-7. Its migrations are forward-only, and the runtime role needs no new privilege beyond what the design grants.
+7. Its migrations are forward-only, state the rights of every database role on what they create, and grant nothing beyond
+   the design.
 8. Every customer-visible error message is authored by Core.
 9. The documents are updated as [section 9.4](#94-documentation-upkeep) requires.
 10. It has been reviewed under the repository's code-owner rules.
@@ -2199,10 +2229,11 @@ This section lists risks to the *order and feasibility of the work*. Risks to th
 
 ## 11. Recommended next task
 
-**Current recommendation, after Phase 3.** It is in [section 10](./PHASE3_REPORT.md#10-recommendation-for-the-next-phase) of
-the Phase 3 report: a green pipeline, the owner's review of the three phases, the changes that follow from the answers, a
-database role of its own for the staff process, and then [Phase 4](#53-phase-4-catalog-and-pricing), beginning with prices and
-exchange rates.
+**Current recommendation, after the step that follows Phase 3.** [Section 10](./PHASE3_REPORT.md#10-recommendation-for-the-next-phase)
+of the Phase 3 report has the reasons. Of its list, the database role for the staff process is built. What remains: a
+green pipeline for that step, the owner's review of it and of the three phases, the changes that follow from the answers, and then
+[Phase 4](#53-phase-4-catalog-and-pricing), beginning with a database role for the worker, and after it prices and exchange
+rates.
 
 *The rest of this section is the recommendation made at the end of Phase 0 and is kept as it was written.*
 

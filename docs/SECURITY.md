@@ -4,7 +4,7 @@
 |---|---|
 | Status | Draft for owner review |
 | Phase | 0 (architecture planning); updated in Phases 1, 2 and 3 |
-| Date | 2026-12-20; Phase 1, Phase 2 and Phase 3 notes added 2026-12-24 |
+| Date | 2026-12-20; Phase 1, Phase 2 and Phase 3 notes added 2026-12-24; the database role of staff (P3-16) added 2026-12-25 |
 | Related | [PRD](./PRD.md) · [ARCHITECTURE](./ARCHITECTURE.md) · [DATABASE_SCHEMA](./DATABASE_SCHEMA.md) · [API_SPECIFICATION](./API_SPECIFICATION.md) · [BILLING_DESIGN](./BILLING_DESIGN.md) · [DEVELOPMENT_ROADMAP](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -320,9 +320,10 @@ deliberately compact; the controls are specified in the sections named in the la
 | TB-3 | D | Bifrost is a single replica and can fail or be restarted | Core returns 503 and releases holds; drain mode for planned restarts | 7.12 |
 | TB-3 | E | Customer-controlled headers change gateway behaviour | No customer header is forwarded | 6.5 |
 | TB-4 | T | Valkey poisoning (forged cache entry, flipped revocation, reset counters) | Sealed cache entries with a Core-held MAC key and a Core-enforced maximum age; no money or identity decisions from Valkey alone | 4.3, 9.3 |
-| TB-4 | T | Rewriting ledger or audit history | Separate owner and application roles, no UPDATE/DELETE grants, triggers, hash chain | 9.1, 9.2, 14.1 |
+| TB-4 | T | Rewriting ledger or audit history | The running processes do not have the owner role; no UPDATE/DELETE grants, triggers, hash chain | 9.1, 9.2, 14.1 |
 | TB-4 | I | Database dump or backup theft | Secrets stored as hashes or ciphertext; encrypted backups; keys held outside the backup | 9.4, 16.1 |
-| TB-4 | E | A flaw in a customer process writes a staff account, because all Core processes share one database role | **Open.** Nothing in the database prevents it. A separate role is recommended before the first real staff account | 9.1 |
+| TB-4 | E | A flaw in a customer process writes a staff account, an approval, a limit or a price | A database role of its own for the staff processes (`bdrouter_staff`); `bdrouter_app` has no right on the staff tables and only reads what staff decide | 9.1 |
+| TB-4 | T | A flaw in a customer process changes a balance without a ledger entry and hides it from reconciliation | **Open.** `edge`, `api` and `worker` share `bdrouter_app`. A role of its own for the worker is planned as the first step of Phase 4 | 9.1 |
 | TB-4 | E | The `bifrost` database role reaching Core's tables, or the reverse | No cross-database grants; connection rights restricted per role | 9.1 |
 | TB-4 | D | PostgreSQL unavailable | Fail closed for new requests; settlement recovers from the reservation lease and gateway evidence | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 | TB-5 | I | Customer prompts are sent to third-party providers | By design; disclosed as sub-processing; provider-side storage disabled where the provider honours it | 12.4 |
@@ -534,14 +535,15 @@ is not part of v1.
 **Phase 3 status.** Section 4.2 is built (`apps/core/internal/staff`, `apps/core/internal/admin`, `apps/admin`).
 `TestEveryRoleOnEveryEndpointWithRealSessions` calls every endpoint with every role. What is left:
 
-- **The separation ends at the database.** The customer processes and the staff processes use the same database role,
-  so a flaw that runs SQL in a customer process can write a staff account (section 9.1).
+- The separation goes on in the database: the staff processes have a role of their own, `bdrouter_staff` (section 9.1).
+  The database does not force two people to decide, so a compromised staff process can still approve a request alone.
 - The staff login has no device cookie. Whoever reaches the staff listener and knows an address can keep that staff
   user waiting with wrong passwords. This is one more reason for keeping the listener off the internet (section 8.4).
 - The person who creates a staff account in the Admin API sees its first password (section 5.5 says what follows).
 
-**Rules for operators: accounts of staff.** The commands run where the deployment is, with the database credential
-and no other secret. Only `rotate-totp-keys` needs the TOTP keys too (section 10.5).
+**Rules for operators: accounts of staff.** The commands run where the deployment is, with the credential of
+`bdrouter_staff` (`STAFF_DATABASE_URL`) and no other secret. Only `rotate-totp-keys` needs more: `DATABASE_URL` and the
+TOTP keys of both surfaces (section 10.5).
 
 | Situation | What to do |
 |---|---|
@@ -897,6 +899,8 @@ What these rules do not prevent, stated plainly:
 - Whoever has access to the deployment can create a second account on the command line, and it counts at once, without
   an alert.
 - An `owner` who disables everybody else can approve alone after a week.
+- The database does not count people. Whoever controls a staff process, or has the password of `bdrouter_staff`, can
+  decide a request in the name of any staff user. A customer process can no longer do this (section 9.1).
 - The daily review list is `GET /admin/v1/approvals?single_operator=true`. Nobody is reminded to read it, and it does
   not name approvals between two accounts of one person. The review by hand is therefore also about
   `staff_user.created` and `staff_user.updated`.
@@ -1826,15 +1830,16 @@ One PostgreSQL server (version 16 or newer) holds two databases with separate ro
 
 | Role | Database | Used by | Privileges | Must not have |
 |---|---|---|---|---|
-| `bdrouter_owner` | `bdrouter` | `bdrouter migrate` only | Owns all objects; runs forward-only migrations | Use by any long-running process |
-| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`, `core-admin`, `core-worker` | Data access needed at run time; may execute the maintenance functions of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 (one exists: `delete_expired_security_events`) | DDL; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
-| `bdrouter_ro` | `bdrouter` | Reporting and support read-only tools | `SELECT` | Any write; reading secret-bearing columns (recommended, see 9.4) |
+| `bdrouter_owner` | `bdrouter` | `bdrouter migrate`; in development also the seed | Owns all objects; runs forward-only migrations | Use by any long-running process |
+| `bdrouter_app` | `bdrouter` | `core-edge`, `core-api`, `core-worker`; `bdrouter staff rotate-totp-keys` for the secrets of customers | Data of customers, holds, charges and background jobs; reads limits, the catalog, prices, rates and settings; may execute the five maintenance functions of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4 | DDL; any right on `staff_users`, `staff_sessions`, `staff_recovery_codes`; writing approvals, limits, catalog, prices or rates; posting anything but a `usage_capture`; `UPDATE`, `DELETE` or `TRUNCATE` on `ledger_transactions`, `ledger_entries`, `audit_logs`, `security_events`; ownership of any object |
+| `bdrouter_staff` | `bdrouter` | `core-admin`; the `bdrouter staff` commands | Accounts and sessions of staff, approvals, limits, the status of organizations and users; reads wallets, ledger and requests | DDL; any hash or encrypted secret of a customer; writing a balance, a hold, the ledger, the catalog, prices, rates or settings; the maintenance functions; ownership of any object |
+| `bdrouter_ro` | `bdrouter` | Reporting and support read-only tools | `SELECT` | Any write; reading secret-bearing columns (section 9.4) |
 | `bifrost` | `bifrost` | The `bifrost` container | Owns database `bifrost`; Bifrost runs its own migrations there | Any right on database `bdrouter` |
 
 Requirements:
 
-- Because the application role does not own the tables, a compromised Core process cannot disable triggers,
-  re-grant itself privileges or truncate history.
+- Because neither `bdrouter_app` nor `bdrouter_staff` owns the tables, a compromised Core process cannot disable
+  triggers, re-grant itself privileges or truncate history. Neither can become the other role.
 - PostgreSQL grants `CONNECT` on a new database to every role by default. "No cross grants" therefore
   includes revoking that default on both databases and restricting host-based authentication so that role
   `bifrost` can connect only to database `bifrost`.
@@ -1852,50 +1857,85 @@ Illustrative statement of the privilege intent (not a migration):
 ```sql
 -- ILLUSTRATIVE
 REVOKE CONNECT ON DATABASE bdrouter FROM PUBLIC;
-GRANT  CONNECT ON DATABASE bdrouter TO bdrouter_app, bdrouter_ro;
+GRANT  CONNECT ON DATABASE bdrouter TO bdrouter_app, bdrouter_staff, bdrouter_ro;
 
-GRANT SELECT, INSERT ON ledger_transactions, ledger_entries, audit_logs, security_events
-  TO bdrouter_app;
--- no UPDATE, DELETE or TRUNCATE on these four tables, and no DDL, for bdrouter_app
+GRANT SELECT ON ledger_transactions, ledger_entries TO bdrouter_app, bdrouter_staff;
+GRANT INSERT ON ledger_entries TO bdrouter_app; -- and on six columns of ledger_transactions
+-- both roles add rows to audit_logs and security_events, and only bdrouter_staff writes staff_users
+-- no UPDATE, DELETE or TRUNCATE on the ledger, audit_logs and security_events, and no DDL, for either role
 ```
 
-**Phase 1 status.** `deploy/compose/postgres/init.sql` creates the four roles and both databases, revokes the
-default `CONNECT` right, and by default gives `bdrouter_app` only `SELECT` and `INSERT` on new tables; each
-migration grants more per table where it is needed. On `wallets` the role may read, insert, and change only the
-balance, the reserved amount, the non-refundable amount and the update time; it cannot move a wallet to another
-organization, change its status or delete it. Since Phase 2 the same holds for `wallet_reservations` and
-`inference_requests`: the role changes only the columns of their state, so a hold or a request keeps its
-organization, wallet, amount and price, and it deletes neither. It reads `system_settings` and cannot change them,
-and it can add reconciliation items and ledger checkpoints but not change them. A later function that needs more,
-such as freezing a wallet, needs a migration that grants it. The host-based rules (`pg_hba.conf`) list every allowed
-pair of role and database and refuse the rest. Connections in development are not encrypted.
+**Phase 1 status.** `deploy/compose/postgres/init.sql` creates the roles and both databases and revokes the default
+`CONNECT` right. Since P3-16 a new table gives nothing to `bdrouter_app` and `bdrouter_staff` by default; each
+migration grants what each role needs, so a forgotten grant fails visibly. On `wallets` `bdrouter_app` may read,
+insert, and change only the balance, the reserved amount, the non-refundable amount and the update time; it cannot
+move a wallet to another organization, change its status or delete it. Since Phase 2 the same holds for
+`wallet_reservations` and `inference_requests`: the role changes only the columns of their state, so a hold or a
+request keeps its organization, wallet, amount and price, and it deletes neither. It reads `system_settings` and
+cannot change them, and it can add reconciliation items and ledger checkpoints but not change them. A later function
+that needs more, such as freezing a wallet, needs a migration that grants it. The host-based rules (`pg_hba.conf`)
+list every allowed pair of role and database and refuse the rest. Connections in development are not encrypted.
 
 **Phase 3 status.** Migrations `0012` to `0016` add the accounts, the approvals, the audit chain and the security
-events, again with rights per column (`TestPrivileges` in `apps/core/migrations`). The role can add an audit row,
-but it cannot choose its position, time or hashes, and it cannot see the end of the chain (`audit_chain`). A key keeps
-its organization, creator and prefix, and no key, user, staff user or approval can be deleted.
+events, again with rights per column. Both running roles can add an audit row, but they cannot choose its position, time
+or hashes, and they cannot see the end of the chain (`audit_chain`). A key keeps its organization, creator and prefix,
+and neither role can delete a key, a user, a staff user or an approval.
 
-**Known gap: one role for customers and staff.** `core-edge`, `core-api`, `core-admin` and `core-worker` all connect
-as `bdrouter_app`. This role may write `staff_users`, `staff_sessions`, `staff_recovery_codes` and
-`approval_requests`, because `core-admin` needs it. So the database does not separate the two identity domains of
-section 4.2. Whoever can run SQL in a customer process, or has its database password, can add a staff account, or set
-the password hash of an existing one and remove its second factor, and then log in as staff; or write an approved
-request directly. The audit chain does not show it, because a plain `UPDATE` writes no audit row.
+**A role of its own for staff (P3-16).** Migration `0017` separates the two identity domains of section 4.2 in the
+database too. Before it, SQL in a customer process could set the password hash of a staff user.
 
-- What stands in the way today: all SQL has fixed text with parameters, the staff listener is not public
-  (section 8.4), and the password is with four processes only. None of this is a second barrier in the database.
-- **Recommended before the first real staff account:** a role of its own for `core-admin` and the `bdrouter staff`
-  commands, with the write rights on the staff tables, `approval_requests` and `org_limits`. `bdrouter_app` loses
-  them. The jobs of the worker that expire approvals and delete staff sessions then need a narrow function each. The
-  change touches the role script, the host-based rules, Compose and one migration. It is SR-30 in section 17.
+| Rule | How it is enforced |
+|---|---|
+| A customer process has no way to staff rights | `bdrouter_app` has no right on the three staff tables. Of `approval_requests` it reads `id`, `kind` and `status` only. It cannot write limits, the catalog, prices, rates or settings, nor the status of an organization or a user |
+| Staff processes do not act for customers | `bdrouter_staff` sees no password hash, TOTP secret or hash of a key, token or code of a customer, and it writes no balance, hold or ledger row. It can end a customer's session, and undo that, but not see or set the token |
+| What the jobs and the edge still do on tables that they cannot write | Functions with the rights of the owner and a fixed `search_path`: `expire_approval_requests()`, `delete_expired_staff_sessions()`, `delete_expired_idempotency_keys()`, `disable_model_route(uuid)`, next to `delete_expired_security_events()`. Only `bdrouter_app` may call them. None can approve anything or enable a route |
+| Who may claim to be whom | A trigger on `audit_logs` and `security_events`: `bdrouter_app` writes rows of the actor `user`, `bdrouter_staff` those of `staff` and `system`. One exception: `bdrouter_app` may write the `system` row about the rotation of the customers' TOTP keys |
+| Stored answers | Row-level security on `idempotency_keys`: each API sees and writes its own rows only |
+| One credential for each process | `admin` and `bdrouter staff` read `STAFF_DATABASE_URL`; `edge`, `api` and `worker` read `DATABASE_URL`; each refuses the other. Two exceptions need both: `rotate-totp-keys`, and `serve` in development. The address must name the right role, or the process does not start |
+| The server has to agree | Every new connection asks for `current_user`. With another role a command fails, a process is not ready, and the log names both roles |
+| No superuser in disguise | Outside development an address may not have the parameters `options`, `role`, `session_authorization` or `user` |
+
+`TestPrivileges` compares every right of the three roles that are not the owner, and every function and policy, with a
+list. `TestTheRoleOfCustomersIsNoWayToTheRightsOfStaff` and `TestTheRoleOfStaffDoesNotActForCustomers` try the attacks
+(all in `apps/core/migrations/privileges_integration_test.go`). `TestEachAddressHasItsRole` (`platform/config`) and
+`TestNoProcessWorksWithTheRoleOfAnotherOne` (`cmd/bdrouter`) cover the credentials, and `make dev-check` the running
+containers. On an existing server the administrator runs `init.sql` before the migration; without the new role migration
+`0017` stops with a message and changes nothing.
+
+**Known gap: one role for `edge`, `api` and `worker`.** All three connect as `bdrouter_app`, so each has the rights of
+the other two. Whoever can run SQL in one of them, or has its password, can still do the following:
+
+- **Change a balance without a ledger entry and hide it from reconciliation.** The role updates
+  `wallets.balance_micros`, because every charge needs it. It also writes the checkpoints, runs and findings of
+  reconciliation, because the worker needs that, so it can add false ones that keep the job silent. This follows from
+  the rights and the code of the job; no test shows it.
+- Charge a wallet for a request that never ran.
+- Read and change all accounts of customers, their sessions and keys, and write audit rows in the name of any customer.
+- Read the whole audit log, also the rows of staff, and add false heads to `audit_head_exports`, which raises an alert
+  that stays (section 14.1).
+- Take routes out of service with `disable_model_route`, which writes no audit row.
+
+A role of its own for the worker is planned as the first step of Phase 4; it is not built. It should come before real
+money is in the system. It would take the checkpoints and runs of reconciliation and the reading of the audit log away
+from `edge` and `api`. `edge` keeps two rights: it writes balances, and it opens findings when it settles a request. So
+the design also has to make sure that a finding opened by `edge` cannot take the place of a real one. Then a wrong
+balance would be found, not prevented. This is SR-32 in section 17.
+
+Three smaller gaps hold for both running roles, and rights on tables do not close them:
+
+- A role can change its own password and its own lasting settings, for example make every session read-only.
+  `init.sql` sets the password again at every start, but not the settings.
+- A role can use up all connections of the server, because it has no `CONNECTION LIMIT`.
+- A role can hold the end of the audit chain or lock `idempotency_keys`. Audited work of customers and staff then fails
+  until an administrator ends that session.
 
 ### 9.2 Append-only tables and integrity constraints
 
 | Table | Protection |
 |---|---|
-| `ledger_transactions`, `ledger_entries` | No `UPDATE`/`DELETE` grant for the application role and a trigger that blocks both; per transaction and currency the debits equal the credits (deferred constraint trigger, invariant I1); corrections are new `reversal` or `adjustment` transactions |
-| `audit_logs` | Append-only; hash-chained (section 14.1) |
-| `security_events` | Append-only for the application role |
+| `ledger_transactions`, `ledger_entries` | No `UPDATE`/`DELETE` grant for the running roles and a trigger that blocks both; `bdrouter_app` posts only the type `usage_capture` and cannot credit a customer wallet, and `bdrouter_staff` posts nothing; per transaction and currency the debits equal the credits (deferred constraint trigger, invariant I1); corrections are new `reversal` or `adjustment` transactions |
+| `audit_logs` | Append-only; hash-chained (section 14.1); the actor must fit the role (section 9.1) |
+| `security_events` | Append-only for the running roles, and neither can read it; the actor must fit the role |
 | Price and FX version tables | Version rows are immutable; a change inserts a new version; overlapping effective ranges are excluded by constraint |
 | `wallet_reservations` | Every close is one compare-and-set on the row (ADR-17); only the winning transaction may touch the wallet and the ledger. A trigger allows only the designed changes of state, freezes a closed row and applies to the owner role too |
 | `payment_intents` | One transaction reference can credit only once (partial unique index on `(provider, method, provider_reference)` over intents that are not `rejected`, `cancelled` or `expired`) |
@@ -1905,16 +1945,17 @@ request directly. The audit chain does not show it, because a plain `UPDATE` wri
 The financial invariants I1–I9 and the reconciliation jobs that verify them are specified in
 [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) and [BILLING_DESIGN.md](./BILLING_DESIGN.md).
 
-**Phase 1 status.** The migrations contain the ledger rows of the table (grants, append-only and balance
-triggers) and the version-table row, including a trigger that refuses a version without an approved request.
-That trigger protects against mistakes, not against a compromised Core: `bdrouter_app` can itself write
-`approval_requests`. Entries cannot be added to a committed transaction, the rows of
-`ledger_accounts` cannot be changed or deleted, and the kind and status of an approval are checked when the posting
-commits (section 10.3 of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
+**Phase 1 status.** The migrations contain the ledger rows of the table (grants, append-only and balance triggers) and
+the version-table row, including a trigger that refuses a version without an approved request. That trigger protects
+against mistakes. Since P3-16 it also holds against a compromised customer process, because `bdrouter_app` cannot
+write `approval_requests`; `bdrouter_staff` can. No running role can add a version today. Entries cannot be added to a
+committed transaction, the rows of `ledger_accounts` cannot be changed or deleted, and the kind and status of an
+approval are checked when the posting commits (section 10.3 of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)).
 
 **Phase 2 status.** Migrations `0008` to `0011` add the trigger on `wallet_reservations`, the rule that every entry of
 a customer wallet carries the balance after it, and the narrower rights of section 9.1. The tests are in
-`apps/core/migrations/settlement_integration_test.go` and `schema_integration_test.go`. The worker runs the
+`settlement_integration_test.go`, `schema_integration_test.go` and, for the rights, `privileges_integration_test.go` in
+`apps/core/migrations`. The worker runs the
 reconciliation jobs R1 and R2: they compare the ledger, the wallets, the holds, the requests and the usage records,
 and find a posting without an approval (I9). They detect a violation; they do not prevent it.
 
@@ -1922,9 +1963,13 @@ and find a posting without an approval (I9). They detect a violation; they do no
 changed, one approval covers one posting of each type, and an API key keeps its organization.
 
 What the database does not prevent today: the amount and the organization of an approval are not compared with the
-posting, and a top-up, a reversal or a chargeback started by staff is accepted without an approval. No staff function
-posts money yet, so nothing uses these paths. They have to be closed before the first one does (Phase 5; open
-question 23 of section 20.2).
+posting, and a top-up, a reversal or a chargeback started by staff is accepted without an approval. Since P3-16 no
+running role can post these types: `bdrouter_app` is refused by a trigger and by its rights on columns
+(`TestTheRoleOfCustomersCreditsNoWallet`), and `bdrouter_staff` has no write right on the ledger. That
+`bdrouter_app` posts nothing but `usage_capture` is a working default, awaiting the owner; the migration that brings
+payments has to extend it. The two checks have to exist before a role gets the right to post such a type (Phase 5;
+open question 23 of section 20.2). Nothing in the database compares `wallets.balance_micros` with the ledger at the
+time of a change either: only reconciliation does, with the gap of section 9.1.
 
 ### 9.3 Valkey (ADR-18)
 
@@ -2009,7 +2054,8 @@ Recommended: `bdrouter_ro` reads tenant and financial data through views or colu
 `password_hash`, `secret_hash`, `token_hash`, `code_hash`, `secret_encrypted`, `totp_secret_encrypted` and,
 later, BYOK ciphertext and wrapped keys. A read-only support tool has no need for them. The Phase 1 migrations
 do this with column-level grants, and so do those of Phase 3 for every table with such a column. `make dev-check`
-looks for these column names in the whole schema. The role still reads the audit log and the security events, which
+looks for these column names in the whole schema. `bdrouter_staff` cannot read these columns of customers either
+(section 9.1). `bdrouter_ro` still reads the audit log and the security events, which
 hold IP addresses.
 
 ---
@@ -2024,9 +2070,10 @@ hold IP addresses.
 3. **Each process receives only the secrets it needs** (10.3). Core should refuse to start when it is given
    a secret that its subcommand has no use for, so that a copied environment file is noticed. Phase 3 status: it does.
    `edge`, `api`, `admin` and `worker` each refuse to start with a secret of another process, also with an old value
-   in a `_PREVIOUS` variable, and all of them refuse `MIGRATE_DATABASE_URL`. `worker` also
-   refuses a `VALKEY_URL`, which holds a password
-   (`TestEveryProcessHasItsOwnSecrets`, `TestAPartRefusesTheSecretsOfTheOthers`).
+   in a `_PREVIOUS` variable, and all of them refuse `MIGRATE_DATABASE_URL`. `edge`, `api` and `worker` refuse
+   `STAFF_DATABASE_URL`; `admin` and the `bdrouter staff` commands refuse `DATABASE_URL`, except `rotate-totp-keys`,
+   which needs both. `worker` also refuses a `VALKEY_URL`, which holds a password
+   (`TestEveryProcessHasItsOwnSecrets`, `TestAPartRefusesTheSecretsOfTheOthers`, `TestEachAddressHasItsRole`).
 4. **Gateway secrets are environment references.** The Bifrost configuration file contains `env.VAR`
    references only (BF-54, Verified (tag)); vault secret back ends in Bifrost are Enterprise-only (BF-10).
 5. **Secrets are not logged**, not placed in audit rows, not echoed by the operator command line, and not
@@ -2050,8 +2097,9 @@ hold IP addresses.
 | CSRF key (one per surface) | `core-api`, `core-admin` | Secret store; process environment | Replace; open pages fetch a new token | CSRF tokens can be forged; still requires the victim's browser session |
 | Auth-cache MAC key | `core-edge` | Secret store; process environment | Replace at any time; old entries become cache misses | Together with Valkey write access, forged cache entries: impersonation of any tenant's key for up to the entry maximum age per forged entry |
 | TOTP encryption key (customer; staff) | `core-api`; `core-admin` | Secret store; process environment | Versioned; a one-off operator-run rotation command (`bdrouter staff` command line, given both key versions for that run only) re-encrypts every row | With a database copy, every TOTP secret: the second factor is defeated |
-| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`, `core-admin`, `core-worker`; `bdrouter staff` | Secret store; process environment | Change in PostgreSQL, redeploy | Read and write of Core's data within the role's grants (no history rewrite, no DDL). **This includes the accounts of staff** (section 9.1) |
-| PostgreSQL password, `bdrouter_owner` | `bdrouter migrate` only | Secret store; supplied only for the migration run | Change after staff changes and periodically | Full control of database `bdrouter`, including history |
+| PostgreSQL password, `bdrouter_app` | `core-edge`, `core-api`, `core-worker`; `bdrouter staff rotate-totp-keys` for its run | Secret store; process environment | Change in PostgreSQL, redeploy | Data of all customers, and **balances, with a way to hide the change from reconciliation** (section 9.1). No staff account, approval, limit or price; no history rewrite, no DDL |
+| PostgreSQL password, `bdrouter_staff` | `core-admin`; `bdrouter staff` | Secret store; process environment | Change in PostgreSQL, redeploy | Staff accounts, approvals in any staff name, limits, suspensions, the names and addresses of customers. No customer secret, no write to money, no history rewrite, no DDL |
+| PostgreSQL password, `bdrouter_owner` | `bdrouter migrate`; in development also the seed | Secret store; supplied only for the migration run | Change after staff changes and periodically | Full control of database `bdrouter`, including history |
 | PostgreSQL password, `bdrouter_ro` | Reporting and support tools | Secret store | Change, redeploy the tools | Read of tenant and financial data |
 | PostgreSQL password, `bifrost` | `bifrost` | Secret store; `bifrost` environment | Change, restart Bifrost under drain | Bifrost's database: stored provider keys and profile credentials (ciphertext if the encryption key is set), evidence logs |
 | PostgreSQL superuser password | Initial provisioning (`postgres-init`) | Secret store; not given to any application | After provisioning and after staff changes | Everything in both databases |
@@ -2075,7 +2123,8 @@ they have an owner.
 
 | Secret | `core-edge` | `core-api` | `core-admin` | `core-worker` | `migrate` | `bifrost` |
 |---|---|---|---|---|---|---|
-| `bdrouter_app` password | yes | yes | yes | yes | — | — |
+| `bdrouter_app` password | yes | yes | — | yes | — | — |
+| `bdrouter_staff` password | — | — | yes | — | — | — |
 | `bdrouter_owner` password | — | — | — | — | yes | — |
 | `bifrost` database password | — | — | — | — | — | yes |
 | Own Valkey ACL password | yes | yes | yes | — | — | — |
@@ -2100,11 +2149,12 @@ Notes:
   `core-admin` hold no gateway credential.
 - Phase 3 status: the four processes exist with the split of the table. `make dev-check` starts them apart and
   searches the environment of every container for the value of every secret.
-- In `bdrouter serve` mode one process holds every Core secret except the migration credential. That mode removes the
+- In `bdrouter serve` mode one process holds every Core secret except the migration credential. Its staff part still
+  works with the role `bdrouter_staff`, through a pool of its own. That mode removes the
   per-process separation described here, so `serve` refuses to start outside development.
 - `core-api` sends all email. Mail provider credentials (later) go to it alone.
-- The `bdrouter staff` commands get the database credential only. `rotate-totp-keys` needs the TOTP keys of customers
-  and staff in addition, for that run.
+- The `bdrouter staff` commands get the credential of `bdrouter_staff` only. `rotate-totp-keys` needs the credential of
+  `bdrouter_app` and the TOTP keys of customers and staff in addition, for that run.
 - Rotation commands receive the old and new key versions only for the duration of the run; `core-worker`
   never holds the TOTP or BYOK keys.
 
@@ -2116,12 +2166,12 @@ Notes:
   and no value may be reused outside a developer machine. One value has a different prefix: the profile
   credential is `sk-bf-dev-only-managed-default`, because the gateway silently replaces a value that does not
   start with `sk-bf-` (section 7.5).
-- Core and the deployment scripts refuse a non-development start when any secret begins with `dev-only-` or
-  equals a known example value. **Phase 2 status: Core does this.** Every subcommand that reads a secret refuses to
-  start when the value contains `dev-only-`, unless `BDROUTER_ENVIRONMENT` is `development`. A missing or any other
-  value counts as non-development. The text is found anywhere in the value: in `sk-bf-dev-only-`, in the password
-  inside `DATABASE_URL` and `MIGRATE_DATABASE_URL`, and also when it is percent-encoded. A test checks that the guard
-  recognises every secret of `.env.example`.
+- Core and the deployment scripts refuse a non-development start when any secret begins with `dev-only-` or equals a
+  known example value. **Phase 2 status: Core does this.** Every subcommand that reads a secret refuses to start when
+  the value contains `dev-only-`, unless `BDROUTER_ENVIRONMENT` is `development`. A missing or any other value counts
+  as non-development. The text is found anywhere in the value: in `sk-bf-dev-only-`, in the password inside
+  `DATABASE_URL`, `STAFF_DATABASE_URL` and `MIGRATE_DATABASE_URL`, and also when it is percent-encoded. A test checks
+  that the guard recognises every secret of `.env.example`.
 - **Still missing:** the secrets of the PostgreSQL roles and of the gateway, which Core never sees. A deployment script
   has to check them; no such script and no deployment exists. This is required before the first staging deployment.
 - The opposite guard exists as well: the development seed refuses an `API_KEY_PEPPER` *without* the prefix, so that it
@@ -2149,8 +2199,9 @@ variables listed for it.
 | Session and CSRF keys, staff | `STAFF_SESSION_KEY`, `STAFF_CSRF_KEY` (the same rules) | `core`, `core-admin` |
 | TOTP encryption keys | `CUSTOMER_TOTP_KEY`, `STAFF_TOTP_KEY` (at least 32 bytes), each with `_VERSION` and `_PREVIOUS` | `core`; `core-api` and `core-admin`, each its own |
 | Valkey ACL passwords | `VALKEY_EDGE_PASSWORD`, `VALKEY_API_PASSWORD`, `VALKEY_ADMIN_PASSWORD`, `VALKEY_SERVE_PASSWORD`, `VALKEY_MONITOR_PASSWORD`; for Core inside `VALKEY_URL` | `valkey`; the URL to the process of that name |
-| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core`, its four split processes, `staff` and `seed` |
-| PostgreSQL password, `bdrouter_owner` | `BDROUTER_OWNER_PASSWORD`, and inside `MIGRATE_DATABASE_URL` | `postgres-init`; the URL to `migrate` only |
+| PostgreSQL password, `bdrouter_app` | `BDROUTER_APP_PASSWORD`, and inside `DATABASE_URL` | `postgres-init`; the URL to `core`, `core-edge`, `core-api` and `core-worker` |
+| PostgreSQL password, `bdrouter_staff` | `BDROUTER_STAFF_PASSWORD`, and inside `STAFF_DATABASE_URL` | `postgres-init`; the URL to `core`, `core-admin` and `staff` |
+| PostgreSQL password, `bdrouter_owner` | `BDROUTER_OWNER_PASSWORD`, and inside `MIGRATE_DATABASE_URL` | `postgres-init`; the URL to `migrate` and `seed` |
 | PostgreSQL password, `bdrouter_ro` | `BDROUTER_RO_PASSWORD` | `postgres-init` |
 | PostgreSQL password, `bifrost` | `BIFROST_DB_PASSWORD` | `postgres-init`, `bifrost` |
 | PostgreSQL superuser password | `POSTGRES_PASSWORD` | `postgres`, `postgres-init` |
@@ -2228,12 +2279,13 @@ CSRF key has none of these effects.
 
 1. Give the process the new key, the version plus one, and the old key as `_PREVIOUS`. Replace **all** processes of
    that surface. A process with the old configuration cannot open what a new one has sealed.
-2. Then run `bdrouter staff rotate-totp-keys` with both keys of both surfaces. It can be repeated. It reports secrets
-   that neither key opens, and writes an audit row.
+2. Then run `bdrouter staff rotate-totp-keys` with both keys of both surfaces and both database addresses,
+   `STAFF_DATABASE_URL` and `DATABASE_URL`: the role of staff does not see the secrets of customers. It can be repeated.
+   It reports secrets that neither key opens, and writes audit rows for each surface.
 3. Remove `_PREVIOUS` only after a run without such a report. A user whose secret no key opens needs a reset of the
    second factor, which exists for staff only (section 4.1).
 
-The Compose service `staff` does not have these keys; in development they are given to the run by hand.
+The Compose service `staff` has neither these keys nor `DATABASE_URL`; in development they are given to the run by hand.
 
 **The non-rotatable Bifrost encryption key.** Bifrost's at-rest key cannot be changed without wiping its
 database (BF-54, Verified (main)). Because the gateway's configuration is file-authoritative (BF-64,
@@ -2356,7 +2408,7 @@ lawyer's input (OD-05, OD-14). The owner confirms or changes every row (OD-14).
 | Sessions | `sessions`, `staff_sessions` | 30 days after expiry or revocation, whichever came first | Scheduled deletion |
 | Email tokens | `email_tokens` | 7 days after expiry, used or not | Scheduled deletion |
 | Idempotency records | `idempotency_keys` | 24 hours (`expires_at`) | Scheduled deletion |
-| Security events (include IP addresses) | `security_events` | 90 days | Scheduled deletion through the maintenance function of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4, which holds the period; the application role has no delete right on this table |
+| Security events (include IP addresses) | `security_events` | 90 days | Scheduled deletion through the maintenance function of [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 2.4, which holds the period; no running role has a delete right on this table |
 | Audit log (includes IP addresses and user agents) | `audit_logs` | To be set with legal input; not shorter than the ledger | Not deleted row by row: the hash chain makes rows immutable (see note) |
 | Ledger, wallet, reservations, approvals | Ledger and wallet tables | To be set with legal and accounting input | Not deleted during the retention period |
 | Payment intents and refunds | `payment_intents`, `refunds` | Same as the ledger | — |
@@ -2412,7 +2464,7 @@ account-deletion request is carried out by staff with the procedure below, which
 before any private beta:
 
 1. Revoke all sessions and API keys; delete email tokens, TOTP factors and recovery codes. (No function does this yet.
-   The application role cannot change `users.email`, so step 2 also needs a migration or the owner role.)
+   No running role can change `users.email`, so step 2 also needs a migration or the owner role.)
 2. Replace the user's email address and display name with a non-identifying placeholder and set
    `users.status` to `deleted`.
 3. Close the organization (`organizations.status = closed`) once its wallet is settled according to the
@@ -2504,7 +2556,7 @@ kind `org_limit_change`).
 
 **Phase 3 status.** In step 3, suspending an organization and disabling a user exist in the Admin API. Staff cannot
 revoke a single key of a customer: the customer does that, or staff suspends the whole organization. Freezing a wallet
-does not exist, and the application role has no right to do it. No email tells the owner about a suspension. Exempting
+does not exist, and neither running role has the right to do it. No email tells the owner about a suspension. Exempting
 rows from the scheduled deletion (step 4) is not built, so security events of a case must be copied before their
 period ends (section 12.3).
 
@@ -2528,7 +2580,7 @@ organization, action, target, IP address, user agent, and redacted `before` and 
 | Property | Requirement |
 |---|---|
 | Coverage | Every write through the admin API; every approval request and decision; staff user and role changes; system-setting changes including drain mode; customer security actions (API key creation, rotation and revocation; password and TOTP changes; session revocation); secret rotations performed by operators |
-| Append-only | No `UPDATE`, `DELETE` or `TRUNCATE` for the application role (section 9.1) |
+| Append-only | No `UPDATE`, `DELETE` or `TRUNCATE` for the running roles (section 9.1) |
 | Ordering | A monotonically increasing `seq` |
 | Hash chain | Each row stores `prev_hash` (the previous row's hash) and `row_hash` (a hash over the row's canonical content and `prev_hash`). Changing or removing any earlier row breaks every later hash |
 | External anchor | The chain head (latest `seq` and `row_hash`) is exported periodically to a location outside the database and outside the control of the database's administrators. Without this, someone with full database control could rewrite the whole chain consistently |
@@ -2541,11 +2593,13 @@ development only.
 - *Coverage.* Every write through the Admin API; approval requests, decisions and expiries; staff reads of customer
   data (section 5.6); the operator commands; the security actions of customers (registration, verification, password,
   second factor, sessions, API keys, settings of the organization); the rotation of the TOTP keys. Not covered: a
-  change made with SQL, a change of `system_settings`, which only SQL can make today, and rotations of other secrets.
+  change made with SQL, a change of `system_settings`, which only SQL can make today, a route that Core takes out of
+  service (question 32 of section 20.2), and rotations of other secrets.
   Wrong attempts are in `security_events`. A successful login of a customer is in neither: the session row shows it.
 - *One transaction.* The row is written with the change or not at all. The database gives it the position, the time and
   the hashes. `UPDATE`, `DELETE` and `TRUNCATE` are refused for everybody by a trigger, which only the owner of the
-  schema can remove.
+  schema can remove. An id that exists is an error and is never skipped, because a skipped row would break the chain
+  (`TestARowThatIsLeftOutBreaksNoAuditChain`).
 - *One writer at a time.* Writers wait for each other on one row (`audit_chain`). Whoever waits longer than 3 seconds
   gives up, and the change with it: the caller gets 503. A stuck transaction therefore stops audited work and does
   not take every connection. No load has been measured.
@@ -2563,7 +2617,8 @@ The tests alter, remove, insert and cut rows as the owner of the schema and expe
 outside. Whoever controls the database can remove or replace the newest ones and leave a chain that is intact. With the
 defaults this is up to 5 minutes, and longer when the worker does not run or the export fails. A shorter interval makes
 the window smaller; only an export with every row would close it. A row that is false when it is written is not found
-either: `bdrouter_app` can add rows with any actor.
+either. Since P3-16 the type of the actor has to fit the role (section 9.1), but not the person: `bdrouter_app` can add
+rows in the name of any customer, `bdrouter_staff` in the name of any staff user or of the system.
 
 **Rules for operators: alerts about the audit log.** Each is a log line with `audit alert` and a count in
 `bdrouter_audit_alerts_total`. It comes back in every round until the cause is gone.
@@ -2571,7 +2626,7 @@ either: `bdrouter_app` can add rows with any actor.
 | Event | Meaning | What to do |
 |---|---|---|
 | `chain_broken`, `chain_gap`, `head_mismatch` | A row was changed, inserted or removed, or the database was restored from an older backup | Treat it as an attack until the opposite is shown. Keep the database, the file of heads and the logs as they are. Compare the row at `seq` with a backup. Change the credentials of the owner role and of the superuser. The export of new heads stops meanwhile |
-| `head_store_incomplete` | The file of heads was lost, cut or changed | Do not begin with an empty file: then nothing proves the older rows. Restore the file from its own copy. Without a copy, compare the log with a backup and write down that the proof begins anew |
+| `head_store_incomplete` | The file of heads was lost, cut or changed; or somebody with `bdrouter_app` added a false row to `audit_head_exports` | Do not begin with an empty file: then nothing proves the older rows. Restore the file from its own copy. Without a copy, compare the log with a backup and write down that the proof begins anew |
 | `export_stale` | Rows older than three intervals have no head outside | See whether the worker runs and can write to the place. The window above grows until this is solved |
 | `export_failed`, `verify_failed` | The round itself failed, for example because the database or the file could not be read | See the error in the log line |
 
@@ -2591,7 +2646,8 @@ address and a small detail object without secrets.
 
 **Phase 3 status.** The table exists with these six kinds. Refused keys do not fill it: 20 failures from one network
 within a minute make one `key_auth_failed_burst`, counted in each process. An event that cannot be stored is an alert
-and does not change the answer. No API shows the events; they are read with `bdrouter_ro`.
+and does not change the answer. No API shows the events; they are read with `bdrouter_ro`, and no running role can
+read them.
 
 ### 14.3 Alerts worth paging for
 
@@ -2844,7 +2900,8 @@ written review and, where needed, a change to this document or to a control.
 | Copy of database `bdrouter` leaked | Revoke all sessions; rotate the API-key pepper on the emergency schedule; rotate the TOTP encryption key and consider re-enrolment; notify affected users as legal advice requires |
 | Staff account compromised | Disable the staff user, which ends the sessions, or use `bdrouter staff reset-totp`; look for accounts that it created or changed (`access_changed`, `staff_user.created`); review the audit log and every approval the account requested or decided; verify the audit chain; correct fraudulent postings with reversal transactions |
 | Valkey compromised | Rotate ACL passwords and the auth-cache MAC key; flush; review rate-limit anomalies |
-| Password of `bdrouter_app` leaked, or foreign SQL run in a customer process | Change the password. Treat every staff account as compromised too (section 9.1): compare the accounts and approvals with a backup, then `bdrouter staff reset-totp` for each |
+| Password of `bdrouter_app` leaked, or foreign SQL run in `core-edge`, `core-api` or `core-worker` | Change the password, end the open connections of the role and remove settings that were stored on it. Treat all accounts, sessions and API keys of customers as compromised. **Do not trust a silent reconciliation** (section 9.1): compare every wallet with the sum of its ledger entries by hand, and the ledger with a backup. Staff accounts are not reachable with this role |
+| Password of `bdrouter_staff` leaked, or foreign SQL run in `core-admin` | Change the password, end the open connections of the role and remove settings that were stored on it. Treat every staff account as compromised: compare accounts, approvals, limits and suspensions with a backup, then `bdrouter staff reset-totp` for each |
 | Secret committed to the public repository | Rotate immediately; then clean up; review how scanning missed it |
 | Provider abuse notice | Section 13.4 |
 | Suspected tampering with the ledger or audit log | Freeze staff write access; verify the chain against exported heads; run R1; restore from backup only as a last resort |
@@ -2901,7 +2958,7 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-18 | **Log injection and content leakage in logs.** | Medium | Medium | Structured logging with encoded fields; redaction list; bodies and upstream errors never logged; content logging disabled in the gateway. CT-22 failed: provider error texts and function names are stored in the gateway's log (section 12.1) | Periodic log sampling for secrets and content; scanner on log pipelines | Engineering lead |
 | SR-19 | **Webhook forgery or replay; forged browser return; false manual claim.** | Medium (once a gateway exists) | High | Server-side verification before any credit; de-duplication; `needs_review`; unique transaction reference; staff verification of manual top-up claims against the statement; body and rate limits on the webhook route | Payment reconciliation (R5); daily review; invariant I6 | Finance lead; engineering lead |
 | SR-20 | **BYOK key disclosure** (later): a customer's provider key leaks from storage, logs, errors or cross-tenant use. | Low to Medium | High | Separate gateway instance with no platform keys; envelope encryption bound to the tenant; `sk-bf-` prefix rejected; served-key verification; Core-authored errors; key value never logged; contract test CT-16 | Served-key mismatch alert; duplicate-fingerprint signal; log sampling | Engineering lead |
-| SR-21 | **Staff account takeover.** | Low to Medium | High | Mandatory TOTP; short sessions; admin listener not publicly routed; no self-service reset; maker-checker limits the damage of one account; factor locked after 50 wrong codes. Whoever has access to the deployment can reset every account, without an alert. See also SR-30 | `staff_login` anomalies; `mfa_failed`; audit review | Platform owner |
+| SR-21 | **Staff account takeover.** | Low to Medium | High | Mandatory TOTP; short sessions; admin listener not publicly routed; no self-service reset; maker-checker limits the damage of one account; factor locked after 50 wrong codes. Whoever has access to the deployment, or the password of `bdrouter_staff`, can reset every account, without an alert. See also SR-30 | `staff_login` anomalies; `mfa_failed`; audit review | Platform owner |
 | SR-22 | **Database copy or backup theft.** | Low | High | Hashes and ciphertext at rest; pepper and encryption keys outside the database; encrypted backups with the key held elsewhere; restricted read-only role. No backup exists yet | Access logs of backup storage; restore-drill findings | Operations lead |
 | SR-23 | **Silent gateway misconfiguration**: profile key skipped or regenerated, compatibility plugin left on, passthrough open on one provider, configuration drift. | Medium | High | Configuration lint in CI; repeated authenticated canary per profile; prefix check in Core; file-authoritative configuration with the exceptions of section 7.4; adapter rejects reported drops and conversions; drift check (Phase 4) | Canary and drift alerts; contract suite; R3b | Engineering lead; operations lead |
 | SR-24 | **Abusive tenant causes a provider to suspend the platform's account.** | Medium | High | Acceptable-use policy; limits; prepaid only; abuse-response procedure; fast suspension. BDRouter holds no content, so detection relies on metadata and notices | Abuse signals (13.2); provider notices | Platform owner; support |
@@ -2910,8 +2967,9 @@ not a person: the owner assigns people, and in a small team one person may hold 
 | SR-27 | **Account-recovery social engineering** (lost second factor, support reset). | Medium | Medium | Recovery codes; reset does not remove the second factor; a written, audited support procedure before TOTP is offered. The procedure and a function for it do not exist; the one for staff is in section 4.2 | Audit of support resets | Support lead |
 | SR-28 | **Plaintext link between Core and the gateway** is observed or altered. | Low | High | Same host or encrypted link as a deployment invariant; segment isolation | Deployment review; network policy tests | Operations lead |
 | SR-29 | **One provider answer stops the gateway for every customer.** A negative token count in a non-streamed answer ended the Bifrost process while its telemetry plugin was on (CT-13, section 7.12). | Low | High | The plugin is off in the template, and the lint requires that; automatic restart (exists in development); Core never charges impossible counts | Alert on a restart of the gateway; errors of requests in flight; readiness of Core | Engineering lead; operations lead |
-| SR-30 | **A flaw in a customer process gives staff access.** All Core processes share the role `bdrouter_app`, which can write the accounts, sessions and approvals of staff (section 9.1). | Low (needs foreign SQL in a customer process, or its database password) | High | **Open.** Today only parameterised SQL, the private staff listener and the custody of the password. Recommended before the first real staff account: a database role of its own for `core-admin` and the operator commands | Weak: a direct change writes no audit row; a login of staff at an odd time; comparison with a backup | Engineering lead |
+| SR-30 | **A flaw in a customer process gives staff access.** Until migration `0017` all Core processes shared one database role, which could write the accounts, sessions and approvals of staff. | Low | High | Closed in the database with the role `bdrouter_staff` (P3-16, section 9.1). **Left:** the custody of its password, which only `core-admin` and the operator commands have | `TestPrivileges` refuses a right that is not in its list; at run time only a login of staff at an odd time | Engineering lead |
 | SR-31 | **The newest audit rows are removed or replaced** by somebody who controls the database, before their head is exported; or the exported heads are changed, because they are in a file next to Core. | Low | Medium | Export every 5 minutes; alerts when it is late or the file is incomplete. **Left:** the exposure of one export interval, and a place outside the control of the operator, which waits for OD-11 (section 14.1) | `head_mismatch`, `export_stale`, `head_store_incomplete`; nothing for rows that were never exported | Platform owner; operations lead |
+| SR-32 | **A flaw in a customer process changes a balance unnoticed.** `edge`, `api` and `worker` share the role `bdrouter_app`. It can write a balance without a ledger entry, and false checkpoints, runs and findings that keep reconciliation silent (section 9.1). | Low (needs foreign SQL in one of these processes, or their database password) | High | **Open.** Today only parameterised SQL and the custody of the password. The role cannot post a credit. Planned as the first step of Phase 4: a role of its own for `core-worker`. Recommended before real money is in the system | Weak: comparison of every wallet with its whole ledger by hand, or with a backup | Engineering lead |
 
 ---
 
@@ -2962,7 +3020,8 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
       (limits in section 7.2)
 - [x] Pinned datasheet copies in `deploy/bifrost/` (the vendor's sample, section 7.6)
 - [x] Development Compose with the four network segments; Bifrost port not published
-- [x] Database provisioning with the four roles, no cross grants, default connect right revoked
+- [x] Database provisioning with separate roles, no cross grants, default connect right revoked (four roles in Phase 1;
+      `bdrouter_staff` since P3-16)
 - [ ] Security-relevant contract tests: CT-01, CT-02, CT-03, CT-11, CT-14, CT-20 to CT-25, CT-28 (all have run;
       CT-14, CT-20, CT-21 and CT-22 failed, and the owner has not approved the proposed consequences, section 7.13)
 - [x] Walking skeleton builds the upstream request from scratch and re-encodes the response (non-streaming chat)
@@ -2972,7 +3031,7 @@ lists the security work that belongs to each. Phase 0 delivers this document onl
 
 **Phase 2 — Money core hardening** (first staging deployment needs OD-11)
 
-- [x] Append-only grants and triggers on ledger tables; application role owns nothing (built in Phase 1, together
+- [x] Append-only grants and triggers on ledger tables; the running roles own nothing (built in Phase 1, together
       with the column-level rights on `wallets`)
 - [x] Reservation compare-and-set and the interleaving property test (`apps/core/internal/settlement`)
 - [x] Streaming relay with a strict event parser, Core-authored error events and write deadlines (section 6.6)
@@ -3017,12 +3076,15 @@ all numbers are working defaults.
 - [x] Idempotency scoping and the secret-response rule
 - [x] Protection of logs and audit rows against secrets: two lists of names. The logger withholds the value (section
       14.4), and the audit log refuses the row (section 9.4)
-- [ ] **Before the first real staff account:** a database role of its own for the staff processes (section 9.1)
+- [x] A database role of its own for the staff processes (P3-16, migration `0017`, section 9.1)
 - [ ] **Before a console is reachable by others:** content security policy and the other browser headers (OD-11)
 - [ ] **Before a real mail provider:** TLS and a login in the mail client (OD-12)
 
 **Phase 4 — Catalog and pricing**
 
+- [ ] **First step:** a database role of its own for the worker (section 9.1, SR-32)
+- [ ] `init.sql` removes settings that a role stored on itself, and each role has a connection limit (section 9.1)
+- [ ] Rights of all three roles stated for each new table and function, and the list of `TestPrivileges` extended
 - [ ] Route activation gate: probe, verified usage, verified cap
 - [ ] Price and FX changes through approval with guard rails (a guard-rail breach is never approvable in
       single-operator mode); fail closed without a valid version
@@ -3120,7 +3182,7 @@ A row marked "Settled" records a point that has since been decided and names the
 | 3 | Settled: one key per surface, and the version of the key is in the ciphertext. | — | Sections 10.5 and 11 |
 | 4 | Recovery when a **customer** has lost both authenticator and recovery codes. Neither a procedure nor a function exists. | Written support procedure with identity checks, audited; and a function for `owner` or the command line | Before TOTP is offered to real customers |
 | 5 | Settled: a staff password or second factor is reset on the operator command line only, audited; no public email flow and no reset in the Admin API. Working default, awaiting the owner. | An alert for these commands is missing | Section 4.2 |
-| 6 | Settled: the function `delete_expired_security_events()` belongs to the owner role, deletes only rows past their period, and is the only way for the application role. | — | Sections 9.1 and 12.3 |
+| 6 | Settled: the function `delete_expired_security_events()` belongs to the owner role, deletes only rows past their period, and is the only way for a running role. | — | Sections 9.1 and 12.3 |
 | 7 | Personal data inside hash-chained audit rows cannot be redacted later. The set of fields is built as section 12.3 says; it includes IP address and user agent. | Confirm the set together with the retention of the log (OD-14) | Before the first real customer |
 | 8 | Staff reads of customer data are audited (section 5.6). Open: lists of wallets and requests that no filter ties to an organization leave no row. | Record these lists too, or limit them | Owner's review of Phase 3 |
 | 9 | Per-request records hold no client address, which limits stolen-key investigations. Phase 3 did not change this. | Consider a truncated address with short retention, subject to OD-14 | With OD-14 |
@@ -3141,11 +3203,12 @@ A row marked "Settled" records a point that has since been decided and names the
 | 24 | Bifrost's route for asynchronous chat cannot be closed by configuration, as far as known, and it stores answers (section 7.2). | Covered by the list of allowed routes of the path-filtering proxy | With the proxy (P1-03) |
 | 25 | An organization can have 20 streams at the same time, each of which can take about 8 MiB of Core's memory when nobody reads it (section 6.7). Many organizations together have no common limit. | A limit on the waiting bytes of the whole process; measure before choosing numbers | Before real customers have keys |
 | 26 | What monitors the gateway, whose own metrics went away with the telemetry plugin (section 14.4). | Restarts, memory and readiness from the container runtime, and Core's own counters for its calls | With the monitoring tools, before the first staging deployment (OD-11) |
-| 27 | Customer and staff processes share the database role `bdrouter_app` (sections 9.1 and 17, SR-30). | A role of its own for `core-admin` and the `bdrouter staff` commands | Before the first real staff account |
+| 27 | Settled for staff: `bdrouter_staff` is the role of `core-admin` and the `bdrouter staff` commands (P3-16). Open: `core-edge`, `core-api` and `core-worker` share `bdrouter_app` (sections 9.1 and 17, SR-32). | A role of its own for `core-worker` | Phase 4, first step; before real money is in the system |
 | 28 | What an operator does to go on after a break of the audit chain, or after a restore to an earlier point (section 14.1). | A documented new beginning: an audited mark with the old head, the reason and the person | Before the first deployment with real data |
 | 29 | Accounts whose address was never verified stay in the database for good (section 12.3). | Delete them after a period | With OD-14 |
 | 30 | Somebody at a shared address who sends wrong attempts without end makes new logins from there wait up to 15 minutes. The staff login has no device cookie. | Let attempts with a valid device cookie skip the count of the network; add the cookie for staff before the listener is reachable by others | Owner's review of Phase 3 |
 | 31 | At the end of a pepper rotation nothing lists, ends or announces the API keys that are left (section 4.3). The same is true for recovery codes after a change of a session key (section 10.5). | An operator command for both; a hash key for recovery codes that does not depend on the session key | Before the first rotation with real customers |
+| 32 | A route that Core takes out of service leaves no audit row, so staff cannot see in the audit log who did it (`disable_model_route`, section 9.1). | The function writes the row | Phase 4 |
 
 ### 20.3 Assumptions
 

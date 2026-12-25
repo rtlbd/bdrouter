@@ -4,6 +4,7 @@ package audit_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/audit"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
@@ -21,11 +21,13 @@ import (
 )
 
 func TestList(t *testing.T) {
-	pool, err := database.OpenPool(t.Context(), migrationstest.New(t).App)
+	roles := migrationstest.New(t)
+	pool, err := database.OpenPool(t.Context(), roles.Staff)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	app := migrationstest.Connect(t, roles.App)
 	list := func(f audit.Filter, p webapi.Page) webapi.List[audit.Row] {
 		t.Helper()
 		if p.Limit == 0 {
@@ -49,7 +51,15 @@ func TestList(t *testing.T) {
 		{Actor: audit.System, Action: audit.ApprovalExpired, TargetType: "approval_request"},
 		{Actor: audit.User(user), Action: audit.UserPasswordChanged, TargetType: "user", TargetID: user.String()},
 	} {
-		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error { return audit.Write(t.Context(), tx, e) }); err != nil {
+		begin := pool.Begin
+		if e.Client.IP.IsValid() || e.Action == audit.UserPasswordChanged { // the ones of a customer
+			begin = app.Begin
+		}
+		tx, err := begin(t.Context())
+		if err == nil {
+			err = errors.Join(audit.Write(t.Context(), tx, e), tx.Commit(t.Context()))
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

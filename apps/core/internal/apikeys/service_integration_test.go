@@ -767,7 +767,7 @@ func TestAKeyIsIssuedCompletelyOrNotAtAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := audit.Write(t.Context(), tx, audit.Entry{Actor: audit.System, Action: audit.KeyCreated, TargetType: "api_key"}); err != nil {
+	if err := audit.Write(t.Context(), tx, audit.Entry{Actor: audit.User(f.by.UserID), Action: audit.KeyCreated, TargetType: "api_key"}); err != nil {
 		t.Fatal(err)
 	}
 	results := map[string]error{"revoke": f.service.Revoke(t.Context(), f.by, f.orgID, key.ID)}

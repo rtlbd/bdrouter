@@ -22,10 +22,10 @@ import (
 )
 
 func TestIdentityConstraints(t *testing.T) {
-	_, app := seeded(t)
+	owner, _, _ := seeded(t)
 	const user = "(SELECT id FROM users)"
 	const staff = "(SELECT id FROM staff_users)"
-	expect(t, app, "", "",
+	expect(t, owner, "", "",
 		"INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (gen_random_uuid(), "+user+", 'a', now())",
 		"INSERT INTO staff_sessions (id, staff_user_id, token_hash, expires_at) VALUES (gen_random_uuid(), "+staff+", 'a', now())",
 		"INSERT INTO email_tokens (id, user_id, purpose, token_hash, expires_at) VALUES (gen_random_uuid(), "+user+", 'verify_email', 'a', now())",
@@ -67,12 +67,12 @@ func TestIdentityConstraints(t *testing.T) {
 			`INSERT INTO api_keys (id, org_id, created_by, name, key_prefix, secret_hash, pepper_version, last4, scopes)
 			 SELECT gen_random_uuid(), id, gen_random_uuid(), 'x', 'aaaaaaaaaaaa', 'a', 1, 'aaaa', '{}' FROM organizations`},
 	} {
-		expect(t, app, c.code, c.message, c.statement)
+		expect(t, owner, c.code, c.message, c.statement)
 	}
 }
 
 func TestDecidedApprovalsDoNotChange(t *testing.T) {
-	owner, app := seeded(t)
+	owner, staff, _ := seeded(t)
 	const insert = `INSERT INTO approval_requests (id, kind, subject_type, payload, reason, requested_by)
 	                SELECT md5('%s')::uuid, 'org_limit_change', 'organization', '{}', 'test', id FROM staff_users`
 	decide := func(name, status string) string {
@@ -80,27 +80,27 @@ func TestDecidedApprovalsDoNotChange(t *testing.T) {
 		                           single_operator = true WHERE id = md5('%s')::uuid`, status, name)
 	}
 	for _, status := range []string{"approved", "rejected", "cancelled", "expired"} {
-		expect(t, app, "", "", fmt.Sprintf(insert, status), decide(status, status))
+		expect(t, staff, "", "", fmt.Sprintf(insert, status), decide(status, status))
 		for _, next := range []string{"pending", "approved", "rejected"} {
-			expect(t, app, restrictViolation, "is "+status, decide(status, next))
+			expect(t, staff, restrictViolation, "is "+status, decide(status, next))
 		}
 		expect(t, owner, restrictViolation, "is "+status, fmt.Sprintf("UPDATE approval_requests SET reason = 'other' WHERE id = md5('%s')::uuid", status))
 		expect(t, owner, restrictViolation, "is "+status, fmt.Sprintf("DELETE FROM approval_requests WHERE id = md5('%s')::uuid", status))
 	}
 
 	// While it is pending, only the decision is open, even for the owner.
-	expect(t, app, "", "", fmt.Sprintf(insert, "open"))
+	expect(t, staff, "", "", fmt.Sprintf(insert, "open"))
 	for _, change := range []string{"payload = '{\"rpm_limit\": 1}'", "kind = 'refund'", "reason = 'other'", "created_at = now() - interval '1 day'",
 		"subject_type = 'wallet'", "subject_id = gen_random_uuid()", "amount_micros = 1, currency = 'BDT'"} {
 		expect(t, owner, restrictViolation, "only the decision", "UPDATE approval_requests SET "+change+" WHERE id = md5('open')::uuid")
 	}
 	// Nobody decides a request of their own outside single-operator mode.
-	expect(t, app, checkViolation, "maker_checker",
+	expect(t, staff, checkViolation, "maker_checker",
 		"UPDATE approval_requests SET status = 'approved', decided_by = requested_by, decided_at = now() WHERE id = md5('open')::uuid")
 }
 
 func TestAnApprovalAuthorizesOnePostingOfAType(t *testing.T) {
-	_, app := seeded(t)
+	owner, _, _ := seeded(t)
 	request, id := approvalRequest("refund", "approved")
 	posting := func(key, kind string) []string {
 		return []string{
@@ -109,8 +109,9 @@ func TestAnApprovalAuthorizesOnePostingOfAType(t *testing.T) {
 			entry(key, wallet, "debit", 5, "BDT"), entry(key, revenue, "credit", 5, "BDT"),
 		}
 	}
-	expect(t, app, "", "", append(append([]string{request}, posting("first", "refund")...), posting("payout", "refund_payout")...)...)
-	expect(t, app, uniqueViolation, "ledger_transactions_approval_request_id_type_key", posting("second", "refund")...)
+	expect(t, owner, "", "", request)
+	expect(t, owner, "", "", append(posting("first", "refund"), posting("payout", "refund_payout")...)...)
+	expect(t, owner, uniqueViolation, "ledger_transactions_approval_request_id_type_key", posting("second", "refund")...)
 }
 
 const auditRow = `INSERT INTO audit_logs (id, actor_type, actor_id, org_id, action, target_type, target_id, ip, user_agent, before, after)
@@ -119,13 +120,17 @@ const auditRow = `INSERT INTO audit_logs (id, actor_type, actor_id, org_id, acti
 // The chain is recomputed here without the function of the database. The verification job
 // does the same: the format is a contract between the two.
 func TestTheAuditChainCanBeRecomputedOutsideTheDatabase(t *testing.T) {
-	owner, app := seeded(t)
+	owner, staff, app := seeded(t)
 	for _, values := range []string{
 		`'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`,
 		`'staff', gen_random_uuid(), gen_random_uuid(), 'org.suspend', 'organization', 'x', '192.0.2.1', 'agent; "é"', '{"b": 1, "aa": "é"}', '{"status": null}'`,
 		`'user', gen_random_uuid(), NULL, 'a:b', '-', '', '2001:db8::1', '', '{}', '{"n": 1.50}'`,
 	} {
-		expect(t, app, "", "", fmt.Sprintf(auditRow, values))
+		conn := staff
+		if strings.HasPrefix(values, "'user'") {
+			conn = app
+		}
+		expect(t, conn, "", "", fmt.Sprintf(auditRow, values))
 	}
 	for i, message := range map[string]string{
 		`'staff', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`:                "audit_logs_actor_check",
@@ -134,10 +139,10 @@ func TestTheAuditChainCanBeRecomputedOutsideTheDatabase(t *testing.T) {
 		`'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, '"text"', NULL`:           "audit_logs_before_check",
 		`'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, '["no", "object"]'`: "audit_logs_after_check",
 	} {
-		expect(t, app, checkViolation, message, fmt.Sprintf(auditRow, i))
+		expect(t, owner, checkViolation, message, fmt.Sprintf(auditRow, i))
 	}
 	// A refused row leaves no gap: the position was never committed.
-	expect(t, app, "", "", fmt.Sprintf(auditRow, `'system', NULL, NULL, 'last', 'b', NULL, NULL, NULL, NULL, NULL`))
+	expect(t, staff, "", "", fmt.Sprintf(auditRow, `'system', NULL, NULL, 'last', 'b', NULL, NULL, NULL, NULL, NULL`))
 
 	verify := func() string {
 		rows, err := app.Query(t.Context(), `
@@ -196,11 +201,14 @@ func TestAuditRowsOfConcurrentTransactionsAreChained(t *testing.T) {
 	roles := migrationstest.New(t)
 	const writers, rows = 4, 10
 	errs := make(chan error, writers)
-	for range writers {
-		conn := migrationstest.Connect(t, roles.App)
+	for i := range writers {
+		conn, actor := migrationstest.Connect(t, roles.App), "'user', gen_random_uuid()"
+		if i%2 == 0 {
+			conn, actor = migrationstest.Connect(t, roles.Staff), "'system', NULL"
+		}
 		go func() {
 			for range rows {
-				if _, err := conn.Exec(t.Context(), fmt.Sprintf(auditRow, `'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`)); err != nil {
+				if _, err := conn.Exec(t.Context(), fmt.Sprintf(auditRow, actor+`, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`)); err != nil {
 					errs <- err
 					return
 				}
@@ -229,7 +237,7 @@ func TestTheReadOnlyRoleCannotHoldUpTheAuditLog(t *testing.T) {
 	app, ro := migrationstest.Connect(t, roles.App), migrationstest.Connect(t, roles.ReadOnly)
 	expect(t, ro, noPrivilege, "audit_chain", "SELECT FROM audit_chain FOR UPDATE")
 	expect(t, ro, noPrivilege, "audit_logs", "SELECT FROM audit_logs FOR UPDATE")
-	row := fmt.Sprintf(auditRow, `'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`)
+	row := fmt.Sprintf(auditRow, `'user', gen_random_uuid(), NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL`)
 	for _, statement := range []string{
 		"BEGIN", "SELECT pg_advisory_xact_lock(hashtextextended('bdrouter.audit_logs', 0))", "SELECT FROM audit_logs", "SELECT FROM audit_head_exports",
 	} {
@@ -241,17 +249,17 @@ func TestTheReadOnlyRoleCannotHoldUpTheAuditLog(t *testing.T) {
 }
 
 func TestExportedHeadsAndSecurityEvents(t *testing.T) {
-	owner, app := seeded(t)
+	owner, _, app := seeded(t)
 	const head = "INSERT INTO audit_head_exports (seq, row_hash) VALUES (%d, sha256('a'))"
 	expect(t, app, foreignKeyMissing, "audit_head_exports_seq_fkey", fmt.Sprintf(head, 1)) // a head of no row
-	expect(t, app, "", "", fmt.Sprintf(auditRow, "'system', NULL, NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL"), fmt.Sprintf(head, 1))
+	expect(t, app, "", "", fmt.Sprintf(auditRow, "'user', gen_random_uuid(), NULL, 'a', 'b', NULL, NULL, NULL, NULL, NULL"), fmt.Sprintf(head, 1))
 	expect(t, app, uniqueViolation, "audit_head_exports_pkey", fmt.Sprintf(head, 1))
 	expect(t, app, checkViolation, "row_hash_check", "INSERT INTO audit_head_exports (seq, row_hash) VALUES (2, 'short')")
 
 	const event = "INSERT INTO security_events (id, kind, actor_type, detail) VALUES (gen_random_uuid(), '%s', '%s', '%s')"
 	expect(t, app, "", "", fmt.Sprintf(event, "login_failed", "user", `{"reason": "unknown"}`))
 	expect(t, app, checkViolation, "security_events_kind_check", fmt.Sprintf(event, "other", "user", "{}"))
-	expect(t, app, checkViolation, "security_events_actor_type_check", fmt.Sprintf(event, "login_failed", "robot", "{}"))
+	expect(t, owner, checkViolation, "security_events_actor_type_check", fmt.Sprintf(event, "login_failed", "robot", "{}"))
 	expect(t, app, checkViolation, "security_events_detail_check", fmt.Sprintf(event, "login_failed", "user", "[]"))
 
 	expect(t, owner, "", "", `INSERT INTO security_events (id, kind, actor_type, created_at)
@@ -260,13 +268,13 @@ func TestExportedHeadsAndSecurityEvents(t *testing.T) {
 	if first, second := query[int](t, app, removed)[0], query[int](t, app, removed)[0]; first != 2 || second != 0 {
 		t.Errorf("removed %d, then %d events, want 2 and 0", first, second)
 	}
-	if left := query[int](t, app, "SELECT count(*) FROM security_events")[0]; left != 2 {
+	if left := query[int](t, owner, "SELECT count(*) FROM security_events")[0]; left != 2 {
 		t.Errorf("%d events are left, want 2", left)
 	}
 }
 
 func TestIdempotencyConstraints(t *testing.T) {
-	_, app := seeded(t)
+	_, _, app := seeded(t)
 	const claim = `INSERT INTO idempotency_keys (scope, key, request_hash, state, locked_until, expires_at)
 	               VALUES ('user:x:org:y:POST:/keys', '%s', 'hash', '%s', %s, now() + interval '1 day')`
 	expect(t, app, "", "", fmt.Sprintf(claim, "a", "in_progress", "now()"))
@@ -295,16 +303,15 @@ func TestKeysOfPhase2SurviveTheMigrations(t *testing.T) {
 	if _, err := migrate.Run(t.Context(), owner, all[:lastOfPhase2], log); err != nil {
 		t.Fatal(err)
 	}
-	app := migrationstest.Connect(t, roles.App)
 	seed := func() {
-		if _, err := devseed.Run(t.Context(), app, config.NewSecret("dev-only-test-pepper")); err != nil {
+		if _, err := devseed.Run(t.Context(), owner, config.NewSecret("dev-only-test-pepper")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	seed()
 	seed()
 	// The seed of Phase 2 left its staff user active.
-	expect(t, app, "", "", "UPDATE staff_users SET status = 'active' WHERE password_hash = '!'")
+	expect(t, owner, "", "", "UPDATE staff_users SET status = 'active' WHERE password_hash = '!'")
 	const rows = `
 		SELECT (SELECT string_agg(k::text, ',' ORDER BY id) FROM api_keys k) ||
 		       (SELECT string_agg(a::text, ',' ORDER BY id) FROM approval_requests a) ||
@@ -319,24 +326,24 @@ func TestKeysOfPhase2SurviveTheMigrations(t *testing.T) {
 	}
 	// An active owner that nobody can use would end the rules for a platform with one person, and
 	// it would let the only real owner disable itself.
-	if n := query[int](t, app, "SELECT count(*) FROM staff_users WHERE status = 'active'")[0]; n != 0 {
+	if n := query[int](t, owner, "SELECT count(*) FROM staff_users WHERE status = 'active'")[0]; n != 0 {
 		t.Errorf("%d staff users without a password are active", n)
 	}
 	const creators = `SELECT count(DISTINCT u.id) FROM api_keys k JOIN users u ON u.id = k.created_by
 	                   WHERE u.status = 'suspended' AND u.password_hash = '!'`
-	if n := query[int](t, app, creators)[0]; n != 1 {
+	if n := query[int](t, owner, creators)[0]; n != 1 {
 		t.Errorf("the old keys have %d creators, want 1", n)
 	}
-	expect(t, app, "", "", "UPDATE api_keys SET last_used_at = now()")
+	expect(t, owner, "", "", "UPDATE api_keys SET last_used_at = now()")
 	seed()
-	if got := query[string](t, app, "SELECT string_agg(status, ' ' ORDER BY status) FROM users")[0]; got != "active suspended" {
+	if got := query[string](t, owner, "SELECT string_agg(status, ' ' ORDER BY status) FROM users")[0]; got != "active suspended" {
 		t.Errorf("users after the next seed: %s", got)
 	}
 }
 
 func TestTheIdentityQueriesHaveIndexes(t *testing.T) {
-	_, app := seeded(t)
-	expect(t, app, "", "", "SET enable_seqscan = off", "SET enable_sort = off", "SET enable_bitmapscan = off")
+	owner, _, _ := seeded(t)
+	expect(t, owner, "", "", "SET enable_seqscan = off", "SET enable_sort = off", "SET enable_bitmapscan = off")
 	const id = "'01a2ce8b-d400-7000-8000-000000000105'"
 	for index, statement := range map[string]string{
 		"sessions_token_hash_key":            "SELECT FROM sessions WHERE token_hash = 'a'",
@@ -361,7 +368,7 @@ func TestTheIdentityQueriesHaveIndexes(t *testing.T) {
 		"_api_key_id_id_idx on inference_requests": "SELECT FROM inference_requests WHERE api_key_id = " + id + " AND id < " + id + " ORDER BY id DESC",
 		"_attempt_id_idx on inference_requests":    "SELECT FROM inference_requests WHERE attempt_id = " + id,
 	} {
-		plan := strings.Join(query[string](t, app, "EXPLAIN "+statement), "\n")
+		plan := strings.Join(query[string](t, owner, "EXPLAIN "+statement), "\n")
 		if !strings.Contains(plan, index) {
 			t.Errorf("%s does not use %s:\n%s", statement, index, plan)
 		}

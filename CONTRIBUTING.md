@@ -15,6 +15,9 @@ Follow [README.md](README.md), then enable the secret scan that runs before each
 make hooks
 ```
 
+After you pull a newer version, compare your `.env` with `.env.example`, copy the lines that are new, and run `make dev-up`.
+README.md has the details.
+
 ## Before you open a pull request
 
 ```sh
@@ -52,6 +55,9 @@ CI runs all of them, plus a scan of the dependencies (`make vuln-check`) and the
   are unsafe.
 - **Money is integer micro-units.** No floating-point value touches an amount or a price (ADR-10).
 - **Migrations are forward-only.** Never edit a migration that is on the default branch; add a new one.
+- **Every migration states who may do what.** One that creates a table or a function removes every right first and then
+  grants `bdrouter_app`, `bdrouter_staff` and `bdrouter_ro` only what they need. Extend the list in `TestPrivileges`
+  (`apps/core/migrations/privileges_integration_test.go`) with it.
 - **Dependencies need a reason.** State it in the pull request. Commit the lockfile. Pin container images
   by digest and GitHub Actions by commit SHA.
 - **Generated files are generated.** Run `make api-client` after changing an OpenAPI file and commit the

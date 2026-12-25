@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Draft for owner review |
 | **Phase** | 0 (architecture planning). The parts of Phases 1 to 3 are built, except the staging milestone of Phase 2; nothing is deployed |
-| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24 |
+| **Date** | 2026-12-20; notes of Phases 1, 2 and 3 added 2026-12-24, of the database role for staff 2026-12-25 |
 | **Related** | [PRD](./PRD.md) · [Architecture](./ARCHITECTURE.md) · [Database schema](./DATABASE_SCHEMA.md) · [API specification](./API_SPECIFICATION.md) · [Security](./SECURITY.md) · [Development roadmap](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -1014,8 +1014,8 @@ One request therefore leads to at most one capture.
 captured later. While a reservation is `held`, its `amount_micros` may only shrink (section 7.3), never grow.
 `closed_by` records which layer closed the hold: `inline`, `worker`, `sweeper` or `staff`. Closure by `staff`
 is an exceptional path (`held → released` only), used when a reconciliation item has to be resolved by hand. No staff
-function exists yet, and nothing in Core shrinks a hold: `cancel` is not built, and the application role may not change
-`amount_micros`.
+function exists yet, and nothing in Core shrinks a hold: `cancel` is not built, and no role of a running process may
+change `amount_micros`.
 
 ```mermaid
 stateDiagram-v2
@@ -1734,10 +1734,17 @@ from a gateway dispute, are authorised.
 
 ### 9.4 Immutability and corrections
 
-- The runtime database role (`bdrouter_app`) has no `UPDATE` or `DELETE` privilege on `ledger_transactions`
+- The database roles of the running processes (`bdrouter_app` for `edge`, `api` and `worker`, `bdrouter_staff` for `admin`
+  and the operator commands) have no `UPDATE` or `DELETE` privilege on `ledger_transactions`
   and `ledger_entries`, and a trigger blocks such statements as a second barrier. The trigger also blocks
   `TRUNCATE`, and it applies to the owner role as well (migration `0004_wallet_and_ledger.sql`). Migration `0006`
   protects `ledger_accounts` in the same way.
+- Since migration `0017` a process of customers can only take money out of a wallet through the ledger: the database lets
+  `bdrouter_app` post the type `usage_capture` alone, refuses it a credit of a `customer_wallet` account, and takes from
+  it neither an approval nor the name of a staff user. `bdrouter_staff` cannot post at all yet. The development seed posts
+  its goodwill credit as the owner role. The phase that builds another posting (top-ups in Phase 5, adjustments and refunds
+  in Phase 6) has to grant it to the role that makes it. The test is `TestTheRoleOfCustomersCreditsNoWallet` in
+  `apps/core/migrations`.
 - `ledger_transactions.idempotency_key` is unique, so replaying an operation cannot post twice.
 - A mistake is never edited away. It is corrected by a new `reversal` or `adjustment` transaction that
   references what it corrects, so the history of what was believed at each moment stays intact.
@@ -1761,6 +1768,12 @@ that touches the account.
   The incremental check is then cheap: from the last checkpoint on, the entries must add up to the wallet's balance,
   and their balance-after values must form one unbroken chain. The check does not depend on the order of the ids,
   because the ids of two processes need not follow the order of the postings.
+- **Known gap.** I2 is a rule of Core and not of the database: `bdrouter_app` may update `wallets.balance_micros` without a
+  ledger entry. R1 finds such a change by a defect. It does not reliably find one by an attacker who has taken over `edge`
+  or `api`, because the worker shares the role with them, so the attacker can also write a false checkpoint, a false
+  successful run, or an open item of low severity that takes the place of the real finding. A database role of its own for
+  the worker is planned as the first step of Phase 4 and is not built ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section
+  2.3).
 - `ledger_balance_checkpoints` stores periodic per-account balances so that the full daily verification does
   not have to sum the whole history every time. **Phase 2** sets a checkpoint only at an entry older than 10 minutes
   whose balance-after equals the sum up to it. The full run does not rely on checkpoints: it sums the whole history and
@@ -1859,7 +1872,7 @@ closed with a `writeoff` against `bad_debt_expense`, approved under kind `wallet
 A wallet in status `frozen` admits no new holds and no refunds. A request against a frozen or closed wallet
 is refused before a hold is placed with 403 `wallet_inactive` (section 5.6). Requests that are already in
 flight still settle: settlement never depends on the wallet status, otherwise a freeze would turn valid
-charges into lost ones. The runtime role cannot change `wallets.status` yet; the migration that brings the freeze
+charges into lost ones. No role of a running process can change `wallets.status` yet; the migration that brings the freeze
 function grants it ([DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) section 4.6). A wallet is frozen when a chargeback
 arrives and can be frozen by staff during a
 payment dispute or a fraud investigation; unfreezing is a staff action recorded in the audit log. Suspending
@@ -2567,6 +2580,7 @@ toward the same rate limits. Contract test CT-16 covers the gateway side.
 | F28 | **Tax treatment decided late** | Tax fields and account present from the start | — | Open (OD-05). Tax at consumption would need a schema change. |
 | F29 | **Absurd usage**: a provider reports a count that is possible but wrong by orders of magnitude, and the wallet is charged for it | Impossible counts are never charged; output above the cap is parked instead of charged (working default, Q19); new requests are blocked while available ≤ 0 | Alerts `output_above_cap` and `overage`; R4 | Medium: a wrong input count is still charged in full. The charge can be corrected by an approved `adjustment`, but the customer is blocked until then. |
 | F30 | **One bad answer stops the gateway**: a non-streamed answer with a negative token count ends the Bifrost process (CT-13), and every request in flight loses its answer while its provider may bill it | Core keeps the holds of requests whose outcome is unknown; the gateway is restarted. The plugin that fails is switched off in the gateway's template (working default, P1-05 in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) section 12.3) | Alert when the process ends; R3, R4 | Low while the plugin is off. After any other crash of the gateway, the cost of the interrupted requests is absorbed when no evidence was written. |
+| F31 | **Balance changed outside the ledger**: somebody who has taken over `edge` or `api` writes `wallets.balance_micros` and hides it from reconciliation (section 9.5) | Parameterised SQL and the custody of the database password. The ledger itself accepts no credit from that role (migration `0017`) | R1 (I2), but not reliably against an attacker, because the worker shares the database role | Open until the worker has a role of its own, which is planned as the first step of Phase 4 (SR-32 in [SECURITY.md](./SECURITY.md)). After that the change can still be made, and R1 should find it. |
 
 ---
 

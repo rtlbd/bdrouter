@@ -27,7 +27,7 @@ func worker(ctx context.Context, env environment) error {
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	b, err := newBase(ctx, env, cfg.LogLevel, cfg.DatabaseURL)
+	b, err := newBase(ctx, env, cfg.LogLevel, cfg.Database)
 	if err != nil {
 		return err
 	}

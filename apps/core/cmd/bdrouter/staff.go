@@ -109,11 +109,11 @@ func withOperator(ctx context.Context, env environment, work func(*staff.Operato
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	return operate(ctx, cfg.DatabaseURL, work)
+	return operate(ctx, cfg.Database, work)
 }
 
-func operate(ctx context.Context, databaseURL config.Secret, work func(*staff.Operator) error) error {
-	pool, err := database.OpenPool(ctx, databaseURL)
+func operate(ctx context.Context, db config.Database, work func(*staff.Operator) error) error {
+	pool, err := database.OpenPool(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -136,8 +136,13 @@ func rotateTOTPKeys(ctx context.Context, env environment) error {
 	if err != nil {
 		return invalidConfiguration(err)
 	}
-	return operate(ctx, cfg.DatabaseURL, func(o *staff.Operator) error {
-		staffUsers, customers, err := o.RotateTOTPKeys(ctx, cfg.StaffKeys, cfg.CustomerKeys)
+	customerPool, err := database.OpenPool(ctx, cfg.Customers)
+	if err != nil {
+		return err
+	}
+	defer customerPool.Close()
+	return operate(ctx, cfg.Database, func(o *staff.Operator) error {
+		staffUsers, customers, err := o.RotateTOTPKeys(ctx, customerPool, cfg.StaffKeys, cfg.CustomerKeys)
 		// Also after an error: what was sealed again stays so.
 		_, _ = fmt.Fprintf(env.stderr, "Sealed again: %d secrets of staff, %d of customers.\n", staffUsers, customers)
 		return err

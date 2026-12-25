@@ -19,7 +19,7 @@ import (
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-func connect(t *testing.T, url config.Secret) *pgx.Conn {
+func connect(t *testing.T, url config.Database) *pgx.Conn {
 	t.Helper()
 	conn, err := database.Connect(t.Context(), url)
 	if err != nil {

@@ -86,11 +86,7 @@ func TestAStrangerCannotKeepTheOwnerOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 5 {
-		if _, err := try(wrongSecret, ""); !errors.Is(err, ErrLogin) {
-			t.Fatal(err)
-		}
-	}
+	guess(t, ErrLogin, func() error { _, err := try(wrongSecret, ""); return err })
 	for name, device := range map[string]string{"none": "", "another account": answer.Device, "cut": home[:len(home)-3], "made up": "a.b", "only an id": strings.Split(home, ".")[0]} {
 		if _, err := try(password, device); !errors.Is(err, problem.Throttled(0)) {
 			t.Errorf("a browser with the token %s: %v", name, err)
@@ -99,11 +95,7 @@ func TestAStrangerCannotKeepTheOwnerOut(t *testing.T) {
 	if _, err := try(password, home); err != nil {
 		t.Errorf("the browser of the owner: %v", err)
 	}
-	for range 5 { // there, too, guesses have to wait
-		if _, err := try(wrongSecret, home); !errors.Is(err, ErrLogin) {
-			t.Fatal(err)
-		}
-	}
+	guess(t, ErrLogin, func() error { _, err := try(wrongSecret, home); return err }) // there, too, guesses have to wait
 	if _, err := try(password, home); !errors.Is(err, problem.Throttled(0)) {
 		t.Errorf("after five guesses in the browser of the owner: %v", err)
 	}

@@ -59,17 +59,16 @@ func newCore(t *testing.T, gateway http.HandlerFunc, settings ...func(map[string
 	server := httptest.NewServer(gateway)
 	t.Cleanup(server.Close)
 	roles := migrationstest.New(t)
-	env := edgeEnv(serveEnv(t, roles.App.Reveal()))
+	env := edgeEnv(serveEnv(t, roles.App.Reveal(), ""))
 	env["GATEWAY_BASE_URL"] = server.URL
 	for _, set := range settings {
 		set(env)
 	}
-	db := migrationstest.Connect(t, roles.App)
-	key, err := devseed.Run(t.Context(), db, config.NewSecret(env["API_KEY_PEPPER"]))
+	key, err := devseed.Run(t.Context(), migrationstest.Connect(t, roles.Owner), config.NewSecret(env["API_KEY_PEPPER"]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &core{t: t, env: env, key: key.Reveal(), db: db, stop: start(t, env, "edge")}
+	return &core{t: t, env: env, key: key.Reveal(), db: migrationstest.Connect(t, roles.App), stop: start(t, env, "edge")}
 }
 
 func (c *core) chat() (status int, header http.Header, body string) {

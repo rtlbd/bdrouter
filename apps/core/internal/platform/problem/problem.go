@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/httpserver"
 )
@@ -145,15 +146,18 @@ func (c *Check) Err() error {
 	return &e
 }
 
-// Write answers a request with an error.
+// lockNotAvailable is how PostgreSQL ends a statement that waited for a lock longer than lock_timeout.
+const lockNotAvailable = "55P03"
+
+// Write answers a request with an error. A lock that somebody held for too long is no fault of Core: the
+// same request can work a moment later.
 func Write(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
-	e := internal
-	switch {
-	case errors.As(err, &e):
-		if e.Status >= http.StatusInternalServerError {
-			log.Error("request failed", "request_id", httpserver.RequestID(r.Context()).String(), "error", err.Error())
-		}
-	case r.Context().Err() == nil: // otherwise the caller has gone, which is no fault
+	e, ofDatabase := internal, (*pgconn.PgError)(nil)
+	if !errors.As(err, &e) && errors.As(err, &ofDatabase) && ofDatabase.Code == lockNotAvailable {
+		e = Unavailable(time.Second)
+	}
+	gone := e == internal && r.Context().Err() != nil // the caller, which is no fault
+	if e.Status >= http.StatusInternalServerError && !gone {
 		log.Error("request failed", "request_id", httpserver.RequestID(r.Context()).String(), "error", err.Error())
 	}
 	if e.RetryAfter > 0 {

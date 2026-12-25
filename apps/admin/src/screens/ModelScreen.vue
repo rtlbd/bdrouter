@@ -18,7 +18,7 @@ import { api, may, send } from '../lib/session';
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
 
-const { value: model, action: loading } = useItem(() => send(api.GET('/admin/v1/models/{id}', { params })));
+const { value: model, action: loading, renew } = useItem(() => send(api.GET('/admin/v1/models/{id}', { params })));
 const routes = computed(() => fixedList(model.value?.routes ?? []));
 const activeRoute = computed(() => model.value?.routes.find((route) => route.status === 'active'));
 
@@ -33,7 +33,7 @@ async function change(body: Schemas['UpdateModelRequest']) {
   outcome.value = '';
   await send(api.PATCH('/admin/v1/models/{id}', { params, body }));
   outcome.value = 'The model is changed.';
-  await loading.start();
+  await renew();
 }
 
 const save = useAction(async () => {
@@ -51,7 +51,7 @@ const setStatus = useAction(async (status: Schemas['ModelStatus']) => {
   try {
     await change({ status });
   } catch (error) {
-    await loading.start(); // the conditions have changed since they were read
+    await renew(); // the conditions have changed since they were read
     throw error;
   }
 });

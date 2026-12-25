@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -208,6 +209,9 @@ func (c *chatCall) addFormat(format *responseFormat) *httpserver.APIError {
 	if problem := checkSchema(body.Schema, path+".schema"); problem != nil {
 		return problem
 	}
+	if !numbersInRange(body.Schema) {
+		return invalid(path+".schema", "A number in the schema is too large.")
+	}
 	schema := slices.Clone(body.Schema)
 	if err := schema.Compact(); err != nil {
 		return invalid(path+".schema", wrongSchema)
@@ -265,8 +269,8 @@ func checkSchema(schema jsontext.Value, param string) *httpserver.APIError {
 }
 
 // parameters checks the schema of the arguments of a function and returns it in the order in which it was
-// written. The gateway knows the keywords at its root and loses any other one without a word, so Core
-// refuses what it does not know there. Below the root everything passes.
+// written, with the numbers in the form of the gateway. The gateway knows the keywords at its root and loses
+// any other one without a word, so Core refuses what it does not know there. Below the root everything passes.
 func (c *chatCall) parameters(schema jsontext.Value, path string) ([]byte, *httpserver.APIError) {
 	if schema == nil || schema.Kind() == 'n' {
 		schema = jsontext.Value("{}")
@@ -319,8 +323,10 @@ func (c *chatCall) parameters(schema jsontext.Value, path string) ([]byte, *http
 		if !numbersSurvive(value) {
 			return nil, unsupported(param, "A number in the parameters of a function has more digits than BDRouter can pass on.")
 		}
+		// The numbers get the form in which the gateway writes them (CT-29). It can be longer than the one of
+		// the customer, 9e20 has 21 digits there, and the hold must cover what arrives at the provider.
 		text := value.Clone()
-		if err := text.Compact(); err != nil {
+		if err := text.Compact(jsontext.CanonicalizeRawInts(true), jsontext.CanonicalizeRawFloats(true)); err != nil {
 			return nil, invalid(path, wrongSchema)
 		}
 		members = append(members, `"`+name+`":`+string(text)) // one of the names above, so there is nothing to escape
@@ -335,20 +341,36 @@ func (c *chatCall) parameters(schema jsontext.Value, path string) ([]byte, *http
 	return []byte("{" + strings.Join(members, ",") + "}"), nil
 }
 
+// numbers returns the text of every number in the value, which was read before.
+func numbers(value jsontext.Value) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		d := jsontext.NewDecoder(bytes.NewReader(value))
+		for {
+			token, err := d.ReadToken()
+			if err != nil || token.Kind() == '0' && !yield(token.String()) {
+				return
+			}
+		}
+	}
+}
+
+// numbersInRange reports whether a float64 can hold every number in the value, exactly or not. The gateway
+// reads the schema of an answer into such numbers and forwards its text as it was written. It refuses the
+// whole request when one is too large (CT-29), which would look like a fault of the gateway.
+func numbersInRange(value jsontext.Value) bool {
+	for text := range numbers(value) {
+		if _, err := strconv.ParseFloat(text, 64); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // numbersSurvive reports whether every number in the value keeps its value as a float64. The gateway reads
 // the parameters of a tool into such numbers and writes them again (CT-29), so another one would reach the
 // provider changed, and nobody would say so.
 func numbersSurvive(value jsontext.Value) bool {
-	d := jsontext.NewDecoder(bytes.NewReader(value))
-	for {
-		token, err := d.ReadToken()
-		if err != nil {
-			return true // the end: the value was read before
-		}
-		if token.Kind() != '0' {
-			continue
-		}
-		text := token.String()
+	for text := range numbers(value) {
 		number, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return false // too large
@@ -359,6 +381,7 @@ func numbersSurvive(value jsontext.Value) bool {
 			return false
 		}
 	}
+	return true
 }
 
 // decimalOf splits a number of JSON into its digits, without zeros at either end, and the power of ten of the

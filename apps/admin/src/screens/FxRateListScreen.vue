@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Query, Schemas } from '@bdrouter/api-client/admin';
-import { computed, reactive, shallowRef } from 'vue';
+import { computed, reactive } from 'vue';
 import FilterForm from '../components/FilterForm.vue';
 import ListTable from '../components/ListTable.vue';
 import ProblemNote from '../components/ProblemNote.vue';
@@ -11,7 +11,7 @@ import WithdrawPlan from '../components/WithdrawPlan.vue';
 import { useNow } from '../lib/clock';
 import { formatAge, formatBps, formatDecimal } from '../lib/format';
 import { useFilters, useItem, useList } from '../lib/list';
-import { usePresent } from '../lib/prices';
+import { usePresent, useWithdrawal } from '../lib/prices';
 import { api, may, send } from '../lib/session';
 
 const filters = useFilters<Query<'/admin/v1/fx-rates'>>([
@@ -48,14 +48,17 @@ function fill(from: Schemas['FxRate']) {
   Object.assign(form, { mid_rate: from.mid_rate, spread_bps: from.spread_bps, source: from.source });
 }
 
-const withdrawing = shallowRef<Schemas['FxRate']>();
+const { plan: withdrawing, outcome, open: openWithdrawal, close: closeWithdrawal } = useWithdrawal<Schemas['FxRate']>();
 async function changed() {
   await Promise.all([list.reload(), present.read('USD BDT')]);
 }
 </script>
 
 <template>
-  <h1 tabindex="-1">
+  <h1
+    ref="heading"
+    tabindex="-1"
+  >
     Exchange rates
   </h1>
   <ProblemNote :refusal="present.refusal ?? readingLimit.refusal" />
@@ -77,6 +80,13 @@ async function changed() {
   >
     <strong>No rate is in force. Requests of customers are refused with 503 until one is approved.</strong>
   </p>
+  <p
+    ref="status"
+    role="status"
+    tabindex="-1"
+  >
+    {{ outcome }}
+  </p>
   <WithdrawPlan
     v-if="withdrawing"
     :key="withdrawing.id"
@@ -87,7 +97,7 @@ async function changed() {
         await changed();
       }
     }"
-    @close="withdrawing = undefined"
+    @close="closeWithdrawal"
   />
   <FilterForm
     :fields="filters.fields"
@@ -113,7 +123,8 @@ async function changed() {
     <td>{{ row.source }}</td>
     <VersionCells
       :version="row"
-      @withdraw="withdrawing = row"
+      :locked="withdrawing !== undefined"
+      @withdraw="openWithdrawal(row)"
     />
   </ListTable>
 

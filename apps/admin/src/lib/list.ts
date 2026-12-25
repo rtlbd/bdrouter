@@ -106,11 +106,44 @@ export async function readAll<T>(
 /** Reads one thing at once. */
 export function useItem<T>(load: () => Promise<T>) {
   const value = shallowRef<T>();
-  const action = useAction(async () => {
-    value.value = await load();
-  });
+  let run = 0;
+
+  /** The answer counts only when nothing newer was stored or asked for since it was requested. */
+  const read = async () => {
+    const mine = ++run;
+    try {
+      const found = await load();
+      if (mine === run) {
+        value.value = found;
+      }
+    } catch (error) {
+      const refusal = asRefusal(error);
+      if (mine === run) {
+        throw refusal;
+      }
+    }
+  };
+  const action = useAction(read);
   void action.start();
-  return { value, action };
+
+  return {
+    value: value as Readonly<typeof value>,
+    action,
+    /** Stores what a write returned. A read that is still on its way may be older. */
+    set(changed: T) {
+      run++;
+      value.value = changed;
+    },
+    /** Reads it again after a write was refused, also while an older read is on its way. */
+    async renew() {
+      action.refusal = undefined;
+      try {
+        await read();
+      } catch (error) {
+        action.refusal = asRefusal(error);
+      }
+    },
+  };
 }
 
 export interface Field<Name extends string = string> {

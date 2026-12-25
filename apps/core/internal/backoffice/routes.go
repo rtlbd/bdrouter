@@ -253,8 +253,10 @@ func (s *Service) RequestProbe(ctx context.Context, c webapi.Client, session sta
 		if open {
 			return route(ctx, tx, id)
 		}
-		// One at a time, so that nobody passes the limit between the count and the row.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('bdrouter route probes'))"); err != nil {
+		// One at a time, so that nobody passes the limit between the count and the row. The lock is the row of
+		// the other limit on what providers are paid, and no advisory lock: every role may take one of those,
+		// the read-only one included, and would hold up all probes. Only staff may lock a setting.
+		if _, err := tx.Exec(ctx, "SELECT FROM system_settings WHERE key = 'provider_spend_alarm_usd_micros' FOR NO KEY UPDATE"); err != nil {
 			return r, fmt.Errorf("lock the requests of probes: %w", err)
 		}
 		var wait time.Duration // until the oldest of the last ones is an hour ago

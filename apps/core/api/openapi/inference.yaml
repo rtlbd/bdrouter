@@ -334,9 +334,9 @@ components:
         Some fields need a capability of the model, which the public catalog shows. Without it they are
         answered with 400 `unsupported_parameter`.
 
-        BDRouter accepts a form of a request only after a test has shown that it reaches the provider as it
-        was written. For these no test has shown it for every name of a model, so they are answered with 400
-        `unsupported_parameter` as well, although the schema has them:
+        BDRouter accepts a form of a request only after a test has shown that it reaches the provider with
+        the same meaning. For these no test has shown it for every name of a model, so they are answered with
+        400 `unsupported_parameter` as well, although the schema has them:
 
         - `tool_choice` with `required` or a named function
         - `reasoning_effort` with `none`, `minimal`, `xhigh` or `max`
@@ -498,6 +498,9 @@ components:
                     description:
                       $ref: "#/components/schemas/FunctionDescription"
                     schema:
+                      description: |
+                        It is forwarded as it was written. A number beyond the range of a 64-bit
+                        floating-point number is answered with 400 `invalid_request`.
                       $ref: "#/components/schemas/JsonSchema"
                     strict:
                       type: [boolean, "null"]
@@ -520,7 +523,10 @@ components:
     ChatMessage:
       description: |
         A message from an answer can be sent back as it is, apart from the forms that
-        `ChatCompletionRequest` names.
+        `ChatCompletionRequest` names, and apart from a tool call whose id is empty, longer than 64
+        characters or not printable ASCII, or whose name is no name of a function (1 to 64 letters, digits,
+        underscores or hyphens): some models write such calls, and they are answered with 400
+        `invalid_request`.
       oneOf:
         - $ref: "#/components/schemas/InstructionMessage"
         - $ref: "#/components/schemas/UserMessage"
@@ -687,6 +693,9 @@ components:
                 are accepted there and dropped. Any other one is answered with 400 `unsupported_parameter`,
                 because it would not reach the provider. So is a number with more digits than a 64-bit
                 floating-point number keeps, at any depth.
+
+                The names in `properties` keep their order. The order of the other names can change, and
+                numbers are written in their shortest usual form; the values stay the same.
               oneOf:
                 - $ref: "#/components/schemas/JsonSchema"
                 - type: "null"
@@ -697,8 +706,8 @@ components:
       type: object
       maxProperties: 64
       description: |
-        A JSON Schema. It is forwarded in the order in which it was written. At most 32 levels deep, and at
-        most 64 names in each object. `$ref` has to begin with `#`.
+        A JSON Schema. At most 32 levels deep, and at most 64 names in each object. `$ref` has to begin with
+        `#`.
       additionalProperties: true
     ChatCompletion:
       type: object

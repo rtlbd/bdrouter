@@ -1,7 +1,7 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
 import {
-  approval, auditRow, buttons, callsOf, enter, gatewayHealth, id, list, ok, open, page, press, problem, type Reply,
-  serve, setting, settle, signedIn, submit, time,
+  approval, auditRow, button, buttons, callsOf, enter, focused, gatewayHealth, id, later, list, ok, open, page, press,
+  problem, type Reply, serve, setting, settle, signedIn, submit, time,
 } from './testing/console';
 
 const drained = gatewayHealth({ drain: { on: true, since: time, open_requests: 2, quiet: false } });
@@ -171,8 +171,57 @@ test('a request to raise a guard shows both values, and never lets the requester
   serve({ [`GET /admin/v1/approvals/${id('e')}`]: () => ok(request) });
   await open(`#/approvals/${id('e')}`);
   expect(page()).toContain('price_guard_rail_bps 5 % 6 %');
+  expect(document.querySelector('table')?.parentElement?.className).toBe('scroll');
   expect(page()).toContain('it needs a second person');
   expect(buttons()).toEqual(['Sign out', 'Cancel your request']);
+});
+
+/** Opens the second question about raising the guard from 5 % to 6 %. */
+async function askForSix(put: () => Reply | Promise<Reply>) {
+  signedIn();
+  serve({
+    'GET /admin/v1/system-settings/price_guard_rail_bps': () => ok(setting('price_guard_rail_bps', 500)),
+    'PUT /admin/v1/system-settings/price_guard_rail_bps': put,
+  });
+  await open('#/system-settings/price_guard_rail_bps');
+  await enter({ 'New value, in hundredths of a percent': '600', 'Reason for the change': 'More room.' });
+  await submit('Change the setting');
+}
+
+test('nobody can go back while the change runs, and its refusal is seen', async () => {
+  const put = later();
+  await askForSix(() => put.reply);
+  expect(button('Go back').disabled).toBe(false);
+  await press('Yes, set it to 6 %');
+  expect(button('Go back').disabled).toBe(true);
+  await press('Go back');
+  expect(page()).toContain('from 5 % to 6 % ?');
+  await put.arrive(problem(503, 'service_unavailable'));
+  expect(page()).toContain('Title of service_unavailable');
+  expect(button('Go back').disabled).toBe(false);
+});
+
+test('the refusal of one question is not shown under the next one', async () => {
+  await askForSix(() => problem(409, 'conflict'));
+  await press('Yes, set it to 6 %');
+  expect(page()).toContain('Title of conflict');
+  await press('Go back');
+  expect(page()).not.toContain('Title of conflict');
+  await enter({ 'New value, in hundredths of a percent': '700' });
+  await submit('Change the setting');
+  expect(puts('price_guard_rail_bps')).toHaveLength(1);
+  expect(page()).toContain('to 7 %');
+  expect(page()).not.toContain('Title of conflict');
+});
+
+test('when a question closes, the focus goes to its form or to what became of it', async () => {
+  await askForSix(() => ok(setting('price_guard_rail_bps', 600)));
+  expect(document.activeElement?.getAttribute('role')).toBe('alertdialog');
+  await press('Go back');
+  expect(focused()).toBe('Change');
+  await submit('Change the setting');
+  await press('Yes, set it to 6 %');
+  expect(focused()).toBe('The setting is changed.');
 });
 
 /** Opens the screen of the gateway so many minutes after its checks. */
@@ -314,11 +363,14 @@ test('the daily review shows today, by the day in UTC', async () => {
       list([auditRow({
         action: 'system_setting.updated', target_type: 'system_setting', target_id: 'inference_drain', org_id: null,
         before: { value: false }, after: { value: true, reason: 'Restart.' },
+      }), auditRow({
+        id: id('f', 2), action: 'system_setting.updated', target_type: 'system_setting', target_id: 'single_operator_daily_cap_micros', org_id: null,
+        before: { value: 5_000_000_000 }, after: { value: 4_000_000_000, reason: 'Less.' },
       })]),
   });
   await open('#/daily-review');
   const text = page();
-  for (const shown of ['Alone 1.', 'Alone 3.', 'Raise 5.', 'Raise 7.', 'inference_drain', '"reason": "Restart."']) {
+  for (const shown of ['Alone 1.', 'Alone 3.', 'Raise 5.', 'Raise 7.', 'off on Restart.', '5,000.00 in each currency 4,000.00 in each currency Less.', 'price_guard_rail_bps 5 % 6.05 % pending']) {
     expect(text).toContain(shown);
   }
   for (const hidden of ['Alone 2.', 'Alone 4.', 'Raise 6.', 'Title of internal_error']) {

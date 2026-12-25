@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/catalog"
@@ -201,9 +202,79 @@ func TestNumbersOfParameters(t *testing.T) {
 		if (problem == nil) != passes || problem != nil && (problem.Code != "unsupported_parameter" || problem.Param != "tools[0].function.parameters.properties") {
 			t.Errorf("%s: %+v", number, problem)
 		}
-		// The schema of an answer arrives as it was written.
-		if _, problem := parseChat([]byte(chat(hi, `"response_format":{"type":"json_schema","json_schema":{"name":"a","schema":{"const":`+number+`}}}`)), manyMessages); problem != nil {
-			t.Errorf("%s in a schema of the answer: %+v", number, problem)
+	}
+}
+
+// parametersWith returns the parameters of a tool as Core sends them, for an enum of this value.
+func parametersWith(t *testing.T, enum string) string {
+	t.Helper()
+	call, problem := parseChat([]byte(chat(hi, toolWith(`"parameters":{"properties":{"n":{"enum":`+enum+`}}}`))), manyMessages)
+	if problem != nil {
+		t.Fatalf("%+v", problem)
+	}
+	return string(call.upstream.Tools[0].Parameters)
+}
+
+// Core writes the numbers of parameters as the gateway does (CT-29), and changes nothing else.
+func TestTheFormOfNumbersInParameters(t *testing.T) {
+	for _, test := range [][2]string{
+		{`[1e20,9E+20,1e21,1e-6,1e-7,1e300]`, `[100000000000000000000,900000000000000000000,1e+21,0.000001,1e-7,1e+300]`},
+		{`[0,-0.0,1.0,1.50,-2.50,1e2,100000000000000000000000]`, `[0,0,1,1.5,-2.5,100,1e+23]`},
+		{`["1e20","\u00e9<b>",{"z":1e2,"a":[1.0]}]`, `["1e20","\u00e9<b>",{"z":100,"a":[1]}]`},
+	} {
+		if got, want := parametersWith(t, test[0]), `{"type":"object","properties":{"n":{"enum":`+test[1]+`}}}`; got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
+// The gateway reads the parameters into float64 and writes them again, so 9e20 arrives with 21 digits. The
+// hold covers one token for each byte that arrives.
+func TestTheHoldCoversTheNumbersThatTheGatewayWrites(t *testing.T) {
+	const count = 20_000
+	call, problem := parseChat([]byte(chat(hi, toolWith(`"parameters":{"properties":{"n":{"enum":`+list("9e20", count)+`}}}`))), manyMessages)
+	if problem != nil {
+		t.Fatalf("%+v", problem)
+	}
+	var tree any
+	if err := json.Unmarshal(call.upstream.Tools[0].Parameters, &tree); err != nil {
+		t.Fatal(err)
+	}
+	arrives := int64(len(dump(tree)))
+	if arrives < 22*count {
+		t.Fatalf("only %d bytes arrive", arrives)
+	}
+	one := pricing.Rates{Input: decimal.NewFromInt(1), Output: decimal.NewFromInt(1)}
+	versions := pricing.Versions{Provider: one, List: one, FXRate: decimal.NewFromInt(125)}
+	quote, err := versions.Quote(call.estimate, 16, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	charge, err := versions.Charge(aigateway.Usage{InputTokens: arrives, OutputTokens: 16, TotalTokens: arrives + 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if charge.Micros > quote.HoldMicros {
+		t.Errorf("%d tokens are counted and %d bytes arrive: the charge of %d is above the hold of %d", call.estimate.Tokens(), arrives, charge.Micros, quote.HoldMicros)
+	}
+}
+
+// The schema of an answer arrives as it was written (CT-29). The gateway refuses only a number that no
+// float64 can hold, and Core does so before it: the customer has to hear about it, and no hold is needed.
+func TestNumbersInTheSchemaOfAnAnswer(t *testing.T) {
+	for number, passes := range map[string]bool{
+		"1.0": true, "1e2": true, "12345678901234567890": true, "0.1000000000000000000001": true, "1e308": true, "1e-400": true,
+		"1e309": false, "-1e400": false, "1e99999999999999999999": false,
+	} {
+		schema := `{"properties":{"n":{"type":"number","maximum":` + number + `}}}`
+		call, problem := parseChat([]byte(chat(hi, `"response_format":{"type":"json_schema","json_schema":{"name":"a","schema":`+schema+`}}`)), manyMessages)
+		switch {
+		case passes && problem != nil:
+			t.Errorf("%s: %+v", number, problem)
+		case passes && string(call.upstream.ResponseFormat.Schema) != schema:
+			t.Errorf("%s: sent as %s", number, call.upstream.ResponseFormat.Schema)
+		case !passes && (problem == nil || problem.Status != 400 || problem.Code != "invalid_request" || problem.Param != "response_format.json_schema.schema"):
+			t.Errorf("%s: %+v", number, problem)
 		}
 	}
 }
@@ -211,7 +282,7 @@ func TestNumbersOfParameters(t *testing.T) {
 func TestParseTools(t *testing.T) {
 	const schema = `{ "$schema": "https://example.invalid/s", "properties": {"b": {"enum": [1.0, 2e3]}, "a": {"$ref": "#/x", "type": ["string", "null"]}, "$ref": {}},
 		"$id": "x", "required": ["b"], "additionalProperties": false, "type": "object" }`
-	const compact = `{"properties":{"b":{"enum":[1.0,2e3]},"a":{"$ref":"#/x","type":["string","null"]},"$ref":{}},"required":["b"],"additionalProperties":false,"type":"object"}`
+	const compact = `{"properties":{"b":{"enum":[1,2000]},"a":{"$ref":"#/x","type":["string","null"]},"$ref":{}},"required":["b"],"additionalProperties":false,"type":"object"}`
 	got, problem := parseChat([]byte(chat(called+`,{"role":"tool","tool_call_id":"c1","content":"[1,2]"},{"role":"user","content":[{"type":"text","text":"abc"},`+theImage+`]}`,
 		`"tools":[{"type":"function","function":{"name":"look_up","description":"আমি","strict":true,"parameters":`+schema+`}},{"type":"function","function":{"name":"b","parameters":null}}]`,
 		`"tool_choice":{"type":"function","function":{"name":"b"}}`, `"parallel_tool_calls":false`, `"reasoning_effort":"low"`, `"logit_bias":{"5":-1,"6":100}`,
@@ -497,6 +568,26 @@ func TestAnswersAreAccepted(t *testing.T) {
 		sent := got.upstream.Messages[1]
 		if !reflect.DeepEqual(sent.ToolCalls, response.ToolCalls) || response.Refusal != nil && sent.Refusal != *response.Refusal {
 			t.Errorf("%s: got %+v", name, sent)
+		}
+	}
+}
+
+// The stated exception: some models write calls that no request may have. The next request is refused.
+func TestCallsThatCannotBeSentBack(t *testing.T) {
+	const call = "messages[1].tool_calls[0]"
+	for name, test := range map[string]struct {
+		call  aigateway.ToolCall
+		param string
+	}{
+		"no id":                 {aigateway.ToolCall{Name: "look_up", Arguments: "{}"}, call + ".id"},
+		"a long id":             {aigateway.ToolCall{ID: strings.Repeat("c", 65), Name: "look_up", Arguments: "{}"}, call + ".id"},
+		"an id outside ASCII":   {aigateway.ToolCall{ID: "আ", Name: "look_up", Arguments: "{}"}, call + ".id"},
+		"no name of a function": {aigateway.ToolCall{ID: "c1", Name: "look.up", Arguments: "{}"}, call + ".function.name"},
+	} {
+		answer := encodeChat(uuid.Nil, "m", time.Now(), aigateway.ChatResponse{ToolCalls: []aigateway.ToolCall{test.call}}, nil)
+		_, problem := parseChat([]byte(chat(hi+","+dump(answer.Choices[0].Message))), manyMessages)
+		if problem == nil || problem.Status != 400 || problem.Code != "invalid_request" || problem.Param != test.param {
+			t.Errorf("%s: %+v", name, problem)
 		}
 	}
 }

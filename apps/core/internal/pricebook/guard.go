@@ -3,6 +3,7 @@ package pricebook
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -79,14 +80,10 @@ func (p proposal) beyond(ctx context.Context, tx pgx.Tx, routes []route) (reason
 	if p.planned != nil {
 		reasons = append(reasons, withdrawsPlan)
 	}
-	// A provider that asks for more has to be recorded, also by one person.
-	if p.book != providerPrices {
-		for _, r := range routes {
-			if r.active && r.after.losesMoreThan(r.before) {
-				reasons = append(reasons, belowCost)
-				break
-			}
-		}
+	// A provider that asks for more has to be recorded, also by one person. Every route counts: one person
+	// can stop a route and start it again.
+	if p.book != providerPrices && slices.ContainsFunc(routes, route.losesMore) {
+		reasons = append(reasons, belowCost)
 	}
 	return reasons, move, nil
 }

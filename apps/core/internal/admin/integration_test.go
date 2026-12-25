@@ -29,6 +29,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/crypto"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database/dbtest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/valkey/valkeytest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/webapi"
@@ -50,6 +51,13 @@ type system struct {
 }
 
 func setup(t *testing.T) *system {
+	t.Helper()
+	s, _ := setupRoles(t)
+	return s
+}
+
+// setupRoles is setup for a test that also needs the other roles of the database.
+func setupRoles(t *testing.T) (*system, dbtest.Roles) {
 	t.Helper()
 	roles := migrationstest.New(t)
 	pool, err := database.OpenPool(t.Context(), roles.Staff)
@@ -85,7 +93,7 @@ func setup(t *testing.T) *system {
 	}
 	s.handler = mux
 	s.exec("INSERT INTO organizations (id, name, slug) VALUES ($1, 'o', 'o')", s.orgID)
-	return s
+	return s, roles
 }
 
 func (s *system) exec(sql string, args ...any) {
@@ -117,6 +125,7 @@ type answered struct {
 	status int
 	code   string
 	body   string
+	retry  string // the header Retry-After
 }
 
 func (a answered) into(t *testing.T, value any) {
@@ -164,7 +173,7 @@ func (b *browser) do(method, path string, body any) answered {
 	}
 	var refusal struct{ Code string }
 	_ = json.Unmarshal(w.Body.Bytes(), &refusal)
-	return answered{w.Code, refusal.Code, w.Body.String()}
+	return answered{w.Code, refusal.Code, w.Body.String(), w.Header().Get("Retry-After")}
 }
 
 func (b *browser) want(got answered, status int, code string) {

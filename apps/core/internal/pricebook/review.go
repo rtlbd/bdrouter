@@ -20,17 +20,20 @@ type Review struct {
 	MarginBps       *int64           `json:"margin_bps"`
 	MarginModel     *string          `json:"margin_model"`
 	BelowCost       bool             `json:"below_cost"`
-	OtherRoutes     *[]ReviewedRoute `json:"other_routes,omitempty"` // nil unless it is about a list price
+	OtherRoutes     *[]ReviewedRoute `json:"other_routes,omitempty"` // nil when it is about a rate
 }
 
-// ReviewedRoute is a route that is not active, whose price the approval confirms.
+// ReviewedRoute is a route that is not active. The approval of a list price confirms the price for it; that
+// of a provider price does not.
 type ReviewedRoute struct {
 	ID              uuid.UUID `json:"id"`
+	ModelSlug       string    `json:"model_slug"`
 	ProviderModelID uuid.UUID `json:"provider_model_id"`
 	ProviderSlug    string    `json:"provider_slug"`
 	UpstreamModelID string    `json:"upstream_model_id"`
 	ListPrice       *amounts  `json:"list_price"`
 	MarginBps       *int64    `json:"margin_bps"`
+	BelowCost       bool      `json:"below_cost"`
 }
 
 // review reads the same as alone and apply, without their locks.
@@ -51,31 +54,32 @@ func review(ctx context.Context, tx pgx.Tx, a approvals.Approval) (Review, error
 	if o := p.obstacle(); o != "" {
 		r.Obstacle = &o
 	}
+	r.BelowCost = sellsBelowCost(routes)
 	others := []ReviewedRoute{}
 	var lowest *decimal.Decimal
+	unbounded := false // an amount is free, and the provider charges for it: no margin is lower
 	for _, route := range routes {
-		margin := route.after.margin()
+		margin, loses := route.margin(), route.loses()
 		if !route.active {
 			// A route that is younger than the request needs another one: see route_unmet in the database.
-			if !route.createdAt.After(a.CreatedAt) {
+			if p.book == providerPrices || !route.createdAt.After(a.CreatedAt) {
 				others = append(others, ReviewedRoute{
 					ID: route.id, ProviderModelID: route.providerModelID, ProviderSlug: route.provider, UpstreamModelID: route.upstream,
-					ListPrice: route.after.price(), MarginBps: shown(margin),
+					ModelSlug: route.model, ListPrice: route.steps[0].after.price(), MarginBps: shown(margin), BelowCost: loses,
 				})
 			}
 			continue
 		}
-		loses := route.after.loses()
-		r.BelowCost = r.BelowCost || loses
 		switch {
+		case unbounded:
+		case margin == nil && loses:
+			unbounded, lowest, r.MarginModel = true, nil, &route.model
 		case margin != nil && (lowest == nil || margin.LessThan(*lowest)):
 			lowest, r.MarginModel = margin, &route.model
-		case margin == nil && loses && r.MarginModel == nil:
-			r.MarginModel = &route.model // it is free, and the provider is not
 		}
 	}
 	r.MarginBps = shown(lowest)
-	if p.book == modelPrices {
+	if p.book != fxRates {
 		r.OtherRoutes = &others
 	}
 	return r, nil

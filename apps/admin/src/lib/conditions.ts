@@ -12,7 +12,10 @@ const fitness: Condition[] = [
 /** What a route needs to start. */
 export const startConditions: Condition[] = [
   ...fitness,
-  { text: 'the price of the model, if it has one, is confirmed for this route', words: ['price_not_confirmed'] },
+  {
+    text: 'the price of the model, if it has one, is confirmed for this route, and for its cost when it is below that',
+    words: ['price_not_confirmed'],
+  },
   { text: 'a check passed within the last hour', words: ['route_not_probed', 'probe_failed', 'probe_outdated'] },
 ];
 

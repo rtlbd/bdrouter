@@ -73,3 +73,9 @@ export const aboutSetting = (key: string): About =>
 
 export const formatSetting = (key: string, value: Setting['value']): string =>
   typeof value === 'boolean' ? (value ? 'on' : 'off') : (aboutSetting(key).number?.show(value) ?? String(value));
+
+/** A value from a payload or an audit row, whose type nobody has checked. */
+export const showSetting = (key: unknown, value: unknown): string =>
+  typeof value === 'number' || typeof value === 'boolean'
+    ? formatSetting(String(key), value)
+    : (JSON.stringify(value) ?? '—');

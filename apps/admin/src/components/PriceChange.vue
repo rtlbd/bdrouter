@@ -2,7 +2,7 @@
 import type { Schemas } from '@bdrouter/api-client/admin';
 import { computed } from 'vue';
 import { formatBps, formatDecimal, formatTime } from '../lib/format';
-import { amounts } from '../lib/prices';
+import { amounts, amountTitles } from '../lib/prices';
 import { href } from '../lib/router';
 import { guardRailTexts, say } from '../lib/words';
 
@@ -20,20 +20,26 @@ const bps = (value: unknown) => (typeof value === 'number' ? formatBps(value) : 
 const decimal = (unit: string) => (value: unknown) => (typeof value === 'string' ? formatDecimal(value, unit) : undefined);
 const word = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
+const requested = computed(() => (isObject(approval.payload.new) ? approval.payload.new : {}));
+const isRate = computed(() => approval.kind === 'fx_change');
+const rate = (value: unknown) => {
+  const { base_currency: base, quote_currency: quote } = requested.value;
+  return decimal(typeof base === 'string' && typeof quote === 'string' ? `${quote} for 1 ${base}` : '')(value);
+};
+
 const lines: { name: string; label: string; show: (value: unknown) => string | undefined }[] = [
   { name: 'pricing_mode', label: 'Pricing mode', show: word },
   { name: 'markup_bps', label: 'On top of the provider price', show: bps },
   ...amounts.map(({ name, label, unit }) => ({ name, label, show: decimal(unit) })),
   { name: 'base_currency', label: 'From', show: word },
   { name: 'quote_currency', label: 'To', show: word },
-  { name: 'mid_rate', label: 'Market rate', show: decimal('') },
+  { name: 'mid_rate', label: 'Market rate', show: rate },
   { name: 'spread_bps', label: 'Spread', show: bps },
-  { name: 'rate', label: 'Rate for customers', show: decimal('') },
+  { name: 'rate', label: 'Rate for customers', show: rate },
   { name: 'source', label: 'Source', show: word },
 ];
 
 const review = computed(() => approval.review);
-const requested = computed(() => (isObject(approval.payload.new) ? approval.payload.new : {}));
 /** A pending request is compared with what applies now, a decided one with what applied when it was made. */
 const before = computed(() => (review.value ? review.value.replaces : approval.payload.replaces));
 
@@ -49,12 +55,23 @@ const rows = computed(() => {
     return { name, label, before: text(old[name]), after: text(requested.value[name]) };
   });
 });
+
+const lowestMargin = computed(() => {
+  const { margin_bps: margin = null, margin_model: model = null } = review.value ?? {};
+  if (margin === null && model === null) {
+    return 'not known: no route is active, or a price or the rate is missing';
+  }
+  const text = margin === null ? 'none: an amount is free for customers, and the provider charges for it' : formatBps(margin);
+  return model === null ? text : `${text} (${model})`;
+});
 </script>
 
 <template>
   <div class="scroll">
     <table>
-      <caption>In USD, for a million tokens where nothing else is said</caption>
+      <caption>
+        {{ isRate ? 'Values of the exchange rate' : 'In USD, for a million tokens where nothing else is said' }}
+      </caption>
       <thead>
         <tr>
           <th scope="col">
@@ -119,20 +136,22 @@ const rows = computed(() => {
       v-if="review.below_cost"
       class="notice"
     >
-      <strong>Below cost.</strong> Customers would pay less than the provider charges.
+      <strong>Below cost.</strong> Customers would pay less than the provider charges. This can also be about a
+      route that is not active, or about the time from a planned version on.
     </p>
     <dl>
       <dt>Largest change of a value</dt>
       <dd>{{ review.change_bps === null ? 'has no percentage' : formatBps(review.change_bps) }}</dd>
-      <dt>Lowest margin after it</dt>
-      <dd>
-        {{ review.margin_bps === null ? 'not known: a price or the rate is missing' : formatBps(review.margin_bps) }}
-        {{ review.margin_model ? `(${review.margin_model})` : '' }}
-      </dd>
+      <dt>Lowest margin of the active routes</dt>
+      <dd>{{ lowestMargin }}</dd>
     </dl>
     <template v-if="review.other_routes && review.other_routes.length > 0">
       <h3>Other routes</h3>
-      <p>
+      <p v-if="approval.subject_type === 'provider_model'">
+        These routes are not active. One that would sell below cost starts only after two people approved the list
+        price again.
+      </p>
+      <p v-else>
         These routes of the model are not active. The approval confirms the price for them as well, so one person can
         start them afterwards.
       </p>
@@ -141,14 +160,17 @@ const rows = computed(() => {
           <thead>
             <tr>
               <th scope="col">
+                Model
+              </th>
+              <th scope="col">
                 Route to
               </th>
               <th
-                v-for="amount in amounts"
-                :key="amount.name"
+                v-for="title in amountTitles"
+                :key="title"
                 scope="col"
               >
-                {{ amount.label }}
+                {{ title }}
               </th>
               <th scope="col">
                 Margin
@@ -160,6 +182,7 @@ const rows = computed(() => {
               v-for="route in review.other_routes"
               :key="route.id"
             >
+              <td>{{ route.model_slug }}</td>
               <td><a :href="href(`routes/${route.id}`)">{{ route.provider_slug }} {{ route.upstream_model_id }}</a></td>
               <td
                 v-for="amount in amounts"
@@ -169,7 +192,10 @@ const rows = computed(() => {
                 {{ formatDecimal(route.list_price?.[amount.name] ?? null) }}
               </td>
               <td class="number">
-                {{ route.margin_bps === null ? 'not known' : formatBps(route.margin_bps) }}
+                {{ route.margin_bps === null ? (route.below_cost ? 'none' : 'not known') : formatBps(route.margin_bps) }}
+                <template v-if="route.below_cost">
+                  <br><strong>Below cost</strong>
+                </template>
               </td>
             </tr>
           </tbody>

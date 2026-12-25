@@ -99,12 +99,20 @@ func (f *catalogFixture) newRoute(m Model, pm ProviderModel) Route {
 
 const why = "The evidence is in a test."
 
+// seen returns the time of the last change of a provider model, as somebody has it who reads the model now.
+func (f *catalogFixture) seen(id uuid.UUID) webapi.Field[string] {
+	f.Helper()
+	m, err := f.ProviderModel(f.Context(), id)
+	f.wantErr(err, nil, "read a provider model")
+	return field(m.UpdatedAt.Format(time.RFC3339Nano))
+}
+
 // verify sets both flags, each with a request of its own.
 func (f *catalogFixture) verify(id uuid.UUID) {
 	f.Helper()
-	_, err := f.UpdateProviderModel(f.Context(), client, f.editor, id, ProviderModelChange{UsageReliability: field("verified"), Reason: why})
+	_, err := f.UpdateProviderModel(f.Context(), client, f.editor, id, ProviderModelChange{UsageReliability: field("verified"), SeenUpdatedAt: f.seen(id), Reason: why})
 	f.wantErr(err, nil, "verify the usage")
-	_, err = f.UpdateProviderModel(f.Context(), client, f.editor, id, ProviderModelChange{CapVerified: field(true), Reason: why})
+	_, err = f.UpdateProviderModel(f.Context(), client, f.editor, id, ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: f.seen(id), Reason: why})
 	f.wantErr(err, nil, "verify the cap")
 }
 
@@ -384,16 +392,20 @@ func TestUpdateProviderModelRefusals(t *testing.T) {
 		"a limit below the default":     {ProviderModelChange{MaxOutputTokens: field(int64(100)), Reason: why}, "default_output_cap"},
 		"a default above the limit":     {ProviderModelChange{DefaultOutputCap: field(int64(4097)), Reason: why}, "default_output_cap"},
 		"an embedding with its limits":  {ProviderModelChange{Modality: field("embedding"), Reason: why}, "max_output_tokens default_output_cap"},
-		"both flags":                    {ProviderModelChange{UsageReliability: field("verified"), CapVerified: field(true), Reason: why}, "cap_verified"},
-		"the cap and a flag taken back": {ProviderModelChange{UsageReliability: field("unverified"), CapVerified: field(true), Reason: why}, "usage_reliability"},
+		"both flags":                    {ProviderModelChange{UsageReliability: field("verified"), CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why}, "cap_verified"},
+		"the cap and a flag taken back": {ProviderModelChange{UsageReliability: field("unverified"), CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why}, "usage_reliability"},
+		"the cap, as nobody read it":    {ProviderModelChange{CapVerified: field(true), Reason: why}, "seen_updated_at"},
+		"the usage, as nobody read it":  {ProviderModelChange{UsageReliability: field("verified"), Reason: why}, "seen_updated_at"},
+		"read at no time":               {ProviderModelChange{Status: field("disabled"), SeenUpdatedAt: field("yesterday"), Reason: why}, "seen_updated_at"},
+		"read at null":                  {ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: null[string](), Reason: why}, "seen_updated_at"},
 		"the usage with other fields": {ProviderModelChange{UsageReliability: field("verified"), ContextWindow: null[int64](), MaxOutputTokens: field(int64(4096)),
-			DefaultOutputCap: field(int64(16)), Capabilities: raw("{}"), Status: field("active"), Modality: field("chat"), Reason: why},
+			DefaultOutputCap: field(int64(16)), Capabilities: raw("{}"), Status: field("active"), Modality: field("chat"), SeenUpdatedAt: f.seen(pm.ID), Reason: why},
 			"modality context_window max_output_tokens default_output_cap capabilities status"},
 	} {
 		_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, c.in)
 		f.wantFields(err, c.fields, what)
 	}
-	_, err := f.UpdateProviderModel(t.Context(), client, f.editor, ids.New(), ProviderModelChange{CapVerified: field(true), Reason: why})
+	_, err := f.UpdateProviderModel(t.Context(), client, f.editor, ids.New(), ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why})
 	f.wantErr(err, problem.NotFound, "an unknown id")
 	same, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{
 		Modality: field("chat"), ContextWindow: null[int64](), CapVerified: field(false), Reason: why,
@@ -403,6 +415,60 @@ func TestUpdateProviderModelRefusals(t *testing.T) {
 	f.want(same.UpdatedAt, pm.UpdatedAt, "nothing is written")
 	f.want(f.recorded(), "null", "audit of refusals and of no change")
 	f.want(f.one("SELECT concat(cap_verified, usage_reliability, status, max_output_tokens) FROM provider_models WHERE id = $1", pm.ID), "funverifiedactive4096", "stored")
+}
+
+// A verification says something about the values that the person has read. What came since is not verified,
+// not even when it does not take the flags back.
+func TestAVerificationHoldsForWhatWasRead(t *testing.T) {
+	f := setupCatalog(t)
+	pm := f.newProviderModel(f.newProvider("p"), "m")
+	change := func(in ProviderModelChange) (ProviderModel, error) {
+		t.Helper()
+		in.Reason = why
+		u, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, in)
+		return u.ProviderModel, err
+	}
+	at := func(m ProviderModel) webapi.Field[string] { return field(m.UpdatedAt.Format(time.RFC3339Nano)) }
+	flags := func(want, what string) {
+		t.Helper()
+		f.want(f.one("SELECT concat(cap_verified, ' ', usage_reliability) FROM provider_models WHERE id = $1", pm.ID), want, what)
+	}
+
+	lower, err := change(ProviderModelChange{MaxOutputTokens: field(int64(2048))})
+	f.wantErr(err, nil, "somebody lowers a limit meanwhile")
+	f.recorded()
+	_, err = change(ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: at(pm)})
+	f.wantErr(err, problem.Conflict, "the cap of the old values")
+	_, err = change(ProviderModelChange{UsageReliability: field("verified"), SeenUpdatedAt: at(pm)})
+	f.wantErr(err, problem.Conflict, "the usage of the old values")
+	_, err = change(ProviderModelChange{ContextWindow: field(int64(9000)), SeenUpdatedAt: at(pm)})
+	f.wantErr(err, problem.Conflict, "another change of the old values")
+	_, err = change(ProviderModelChange{MaxOutputTokens: field(int64(2048)), SeenUpdatedAt: at(pm)})
+	f.wantErr(err, problem.Conflict, "a change that would change nothing")
+	flags("f unverified", "after the refusals")
+	f.want(f.recorded(), "null", "audit of the refusals")
+
+	// Another way to write the same time. One verification after the other, each as the one before left it.
+	dhaka := field(lower.UpdatedAt.In(time.FixedZone("", 6*60*60)).Format(time.RFC3339Nano))
+	usage, err := change(ProviderModelChange{UsageReliability: field("verified"), SeenUpdatedAt: dhaka})
+	f.wantErr(err, nil, "verify the usage")
+	f.want(strings.Contains(f.recorded(), "seen"), false, "the audit row names the time that was read")
+	_, err = change(ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: at(usage)})
+	f.wantErr(err, nil, "verify the cap")
+	flags("t verified", "both")
+
+	// The platform found that the cap does not hold, between the reading and the verification: also when the
+	// cap was not verified then, so that nothing else tells.
+	read, err := change(ProviderModelChange{CapVerified: field(false)})
+	f.wantErr(err, nil, "take the cap back")
+	if _, err := f.worker.Exec(t.Context(), "SELECT withdraw_output_cap($1, 'output_above_cap')", pm.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = change(ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: at(read)})
+	f.wantErr(err, problem.Conflict, "verify the cap after the finding")
+	flags("f verified", "after the finding")
+	_, err = change(ProviderModelChange{Status: field("disabled")})
+	f.wantErr(err, nil, "stopping needs no time")
 }
 
 // Each kind of widening takes the verification back and stops the active route; what allows less does
@@ -448,11 +514,11 @@ func TestWhatIsVerifiedHoldsForItsValues(t *testing.T) {
 			if !u.CapVerified || u.UsageReliability != "verified" {
 				f.wantErr(f.setRoute(r.ID, "active"), problem.Unmet([]string{"x"}), c.what+": start it again")
 				if !u.CapVerified {
-					_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{CapVerified: field(true), Reason: why})
+					_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why})
 					f.wantErr(err, nil, "verify the cap")
 				}
 				if u.UsageReliability != "verified" {
-					_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{UsageReliability: field("verified"), Reason: why})
+					_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{UsageReliability: field("verified"), SeenUpdatedAt: f.seen(pm.ID), Reason: why})
 					f.wantErr(err, nil, "verify the usage")
 				}
 			}
@@ -843,7 +909,7 @@ func TestTheWayBackAfterAWithdrawnCap(t *testing.T) {
 	_, pm, _, r := f.serving("m")
 	verify := func() {
 		f.Helper()
-		_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{CapVerified: field(true), Reason: why})
+		_, err := f.UpdateProviderModel(t.Context(), client, f.editor, pm.ID, ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why})
 		f.wantErr(err, nil, "verify the cap")
 	}
 	withdraw := func() {
@@ -929,7 +995,7 @@ func TestWithdrawalAndActivationAtOnce(t *testing.T) {
 				_, err := f.UpdateProviderModel(t.Context(), client, f.second, pm.ID, ProviderModelChange{CapVerified: field(false), Reason: why})
 				return err
 			}, func() error {
-				_, err := f.UpdateProviderModel(t.Context(), client, f.second, pm.ID, ProviderModelChange{CapVerified: field(true), Reason: why})
+				_, err := f.UpdateProviderModel(t.Context(), client, f.second, pm.ID, ProviderModelChange{CapVerified: field(true), SeenUpdatedAt: f.seen(pm.ID), Reason: why})
 				return err
 			}, "cap_not_verified",
 		},

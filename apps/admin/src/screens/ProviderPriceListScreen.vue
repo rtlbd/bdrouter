@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Query, Schemas } from '@bdrouter/api-client/admin';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import AmountFields from '../components/AmountFields.vue';
 import ChoiceField from '../components/ChoiceField.vue';
 import FilterForm from '../components/FilterForm.vue';
@@ -13,7 +13,7 @@ import VersionCells from '../components/VersionCells.vue';
 import WithdrawPlan from '../components/WithdrawPlan.vue';
 import { formatDecimal } from '../lib/format';
 import { readAll, useFilters, useItem, useList } from '../lib/list';
-import { amounts, amountsOf, enteredAmounts, usePresent } from '../lib/prices';
+import { amounts, amountsOf, amountTitles, enteredAmounts, usePresent, useWithdrawal } from '../lib/prices';
 import { route } from '../lib/router';
 import { api, may, send } from '../lib/session';
 
@@ -41,17 +41,27 @@ watch(subject, (id) => may('prices.request') && present.read(id), { immediate: t
 
 const values = () => ({ provider_model_id: subject.value, ...amountsOf(form.value), source: source.value });
 
-const withdrawing = shallowRef<Schemas['ProviderPrice']>();
+const { plan: withdrawing, outcome, open: openWithdrawal, close: closeWithdrawal } = useWithdrawal<Schemas['ProviderPrice']>();
 async function changed() {
   await Promise.all([list.reload(), present.read(subject.value)]);
 }
 </script>
 
 <template>
-  <h1 tabindex="-1">
+  <h1
+    ref="heading"
+    tabindex="-1"
+  >
     Provider prices
   </h1>
   <p>What the providers charge BDRouter, in USD. Staff only.</p>
+  <p
+    ref="status"
+    role="status"
+    tabindex="-1"
+  >
+    {{ outcome }}
+  </p>
   <WithdrawPlan
     v-if="withdrawing"
     :key="withdrawing.id"
@@ -62,7 +72,7 @@ async function changed() {
         await changed();
       }
     }"
-    @close="withdrawing = undefined"
+    @close="closeWithdrawal"
   />
   <FilterForm
     :fields="filters.fields"
@@ -73,8 +83,8 @@ async function changed() {
   <ListTable
     v-slot="{ row }"
     :list="list"
-    caption="Versions of the provider prices, in USD per million tokens"
-    :columns="['Provider model', ...amounts.map((a) => a.label), 'Source', 'Status', 'Begins', 'Ends', 'Approval']"
+    caption="Versions of the provider prices"
+    :columns="['Provider model', ...amountTitles, 'Source', 'Status', 'Begins', 'Ends', 'Approval']"
   >
     <td>
       <ThingLink
@@ -93,7 +103,8 @@ async function changed() {
     <td>{{ row.source }}</td>
     <VersionCells
       :version="row"
-      @withdraw="withdrawing = row"
+      :locked="withdrawing !== undefined"
+      @withdraw="openWithdrawal(row)"
     />
   </ListTable>
 

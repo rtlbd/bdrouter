@@ -6,12 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/shopspring/decimal"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
 	"github.com/rtlbd/bdrouter/apps/core/internal/billing"
@@ -21,6 +24,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 	"github.com/rtlbd/bdrouter/apps/core/internal/pricing"
+	"github.com/rtlbd/bdrouter/apps/core/internal/settlement"
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
 )
 
@@ -312,6 +316,125 @@ func (m *money) expire() {
 		}
 	}
 	m.expect(fmt.Sprint(len(claims)), "SELECT count(*) FROM inference_requests WHERE status = 'released' AND outcome = 'abandoned'")
+}
+
+// noUsage answers for every request in the same way, and never with usage.
+type noUsage aigateway.EvidenceState
+
+func (state noUsage) FetchEvidence(context.Context, uuid.UUID) (aigateway.Evidence, error) {
+	return aigateway.Evidence{State: aigateway.EvidenceState(state)}, nil
+}
+
+// release lets the worker close so many requests that have no usage.
+func (m *money) release(requests int, state aigateway.EvidenceState) {
+	m.Helper()
+	ctx, stop := context.WithCancel(m.Context())
+	defer stop()
+	worker := settlement.New(m.worker, noUsage(state), config.Intervals{Settlement: 50 * time.Millisecond, Sweeper: time.Hour},
+		slog.New(slog.DiscardHandler), prometheus.NewRegistry())
+	ended := make(chan error, 1)
+	go func() { ended <- worker.Run(ctx) }()
+	eventually(m.T, func() bool {
+		var released int
+		err := m.owner.QueryRow(m.Context(), "SELECT count(*) FROM inference_requests WHERE status = 'released'").Scan(&released)
+		return err == nil && released == requests
+	})
+	stop()
+	if err := <-ended; err != nil {
+		m.Fatal(err)
+	}
+}
+
+// The worker releases what has no usage: the customer pays nothing, but the provider may bill all of it.
+// So the worst case stays in the alarm until the hour is over, less what Core absorbed by its own estimate.
+func TestReleasedRequestsStayInTheAlarm(t *testing.T) {
+	const graceOver = "UPDATE inference_requests SET settle_after = now(), evidence_until = now() - interval '1 second' WHERE status = 'settling'"
+	const leaseOver = "UPDATE wallet_reservations SET lease_until = now() - interval '1 second' WHERE status = 'held'"
+	for name, test := range map[string]struct {
+		arrange             func(*money)
+		recorded, unsettled float64
+	}{
+		"lost answers, no record of the gateway": {func(m *money) {
+			for range 3 {
+				m.park(m.dispatched(m.a, 10_000), billing.Deferral{Rule: billing.RuleProviderUsageOnly, Cause: billing.CauseConnectionLost})
+			}
+			m.run(m.service.checkSpend)
+			m.spent(m.a, 0, 33, 0)
+			m.wantAlerts("provider_spend_rate")
+			m.exec(graceOver)
+			m.release(3, aigateway.EvidenceNotFound)
+			m.expect("3", "SELECT count(*) FROM usage_records WHERE usage_source = 'core_estimate' AND absorbed_cost_usd = 1")
+		}, 3, 30},
+		"the edge has crashed, a record without usage": {func(m *money) {
+			for range 3 {
+				m.dispatched(m.a, 10_000)
+			}
+			m.exec(leaseOver)
+			m.release(3, aigateway.EvidenceTerminal)
+			m.expect("0", "SELECT count(*) FROM usage_records")
+		}, 0, 33},
+		"the provider hung": {func(m *money) {
+			for range 3 {
+				m.releaseInline(billing.OutcomeTimeout)
+			}
+		}, 0, 33},
+
+		// What counts nothing, or only in the other part.
+		"no provider has seen it": {func(m *money) {
+			m.exec("UPDATE inference_requests SET status = 'reserved' WHERE id = $1", m.dispatched(m.a, 21_000))
+			m.exec(leaseOver)
+			m.release(1, aigateway.EvidenceNotFound)
+		}, 0, 0},
+		"the provider refused it": {func(m *money) { m.releaseInline(billing.OutcomeUpstreamError) }, 0, 0},
+		"an estimate was charged": {func(m *money) {
+			m.park(m.dispatched(m.a, 10_000), billing.Deferral{Rule: billing.RuleEstimateAllowed, OutputEstimate: 4000})
+			m.exec(graceOver)
+			worker := billing.New(m.worker)
+			claims, err := worker.Claim(m.Context(), billing.QueueParked, 1)
+			if err != nil || len(claims) != 1 {
+				m.Fatal(len(claims), err)
+			}
+			p, err := billing.PriceEstimate(m.prices[m.a.ProviderModelID], claims[0].Quote, 4000)
+			if err != nil {
+				m.Fatal(err)
+			}
+			if _, err := worker.SettleClaim(m.Context(), claims[0], p, success); err != nil {
+				m.Fatal(err)
+			}
+			m.expect("core_estimate", "SELECT usage_source FROM usage_records WHERE absorbed_cost_usd IS NULL")
+		}, 5, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMoney(t)
+			test.arrange(m)
+			m.run(m.service.checkSpend)
+			m.spent(m.a, test.recorded, test.unsettled, 0)
+			m.spent(m.b, 0, 0, 0)
+		})
+	}
+}
+
+// The whole input can come from the cache or go into it, and either can cost more than input.
+func TestTheWorstCaseOfTheAlarm(t *testing.T) {
+	usd := decimal.NewFromInt
+	for name, rates := range map[string]pricing.Rates{
+		"input":          {Input: usd(9), Output: usd(1)},
+		"read":           {Input: usd(1), Output: usd(1), CachedRead: decimal.NewNullDecimal(usd(9)), CachedWrite: decimal.NewNullDecimal(usd(2))},
+		"written":        {Input: usd(1), Output: usd(1), CachedRead: decimal.NewNullDecimal(usd(2)), CachedWrite: decimal.NewNullDecimal(usd(9))},
+		"cheaper caches": {Input: usd(9), Output: usd(1), CachedRead: decimal.NewNullDecimal(usd(1)), CachedWrite: decimal.NewNullDecimal(usd(1))},
+	} {
+		got := costOf(pricing.Versions{Provider: rates}, pricing.Quote{EstInputTokens: 1_000_000, OutputCap: 1_000_000}, nil)
+		if !got.Equal(usd(10)) {
+			t.Errorf("%s: %s USD, want 10", name, got)
+		}
+	}
+}
+
+func (m *money) releaseInline(outcome billing.Outcome) {
+	m.Helper()
+	if err := m.billing.Release(m.Context(), m.dispatched(m.a, 10_000), billing.Result{Outcome: outcome, HTTPStatus: 502}, nil); err != nil {
+		m.Fatal(err)
+	}
 }
 
 // When a request is settled late, its cost moves to the other part and counts once.

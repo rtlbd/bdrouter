@@ -74,6 +74,21 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
+/** An answer that arrives when the test says so. */
+export function later() {
+  let arrive: (reply: Reply) => void = () => undefined;
+  const reply = new Promise<Reply>((resolve) => {
+    arrive = resolve;
+  });
+  return {
+    reply,
+    async arrive(value: Reply) {
+      arrive(value);
+      await settle();
+    },
+  };
+}
+
 /** Adds or replaces answers. The keys are such as 'GET /admin/v1/me'. */
 export function serve(added: Record<string, Handler>): void {
   Object.assign(handlers, added);
@@ -130,6 +145,13 @@ const named = (selector: string, name: string) =>
 
 export const buttons = (): string[] =>
   [...document.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim());
+
+export function button(name: string): HTMLButtonElement {
+  return only(named('button', name) as HTMLButtonElement[], `the button ${name}`);
+}
+
+/** The text of the element that has the focus. */
+export const focused = (): string => (document.activeElement?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
 export const links = (): string[] =>
   [...document.querySelectorAll('a')].map((a) => (a.textContent ?? '').trim());

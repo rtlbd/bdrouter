@@ -28,8 +28,8 @@ func (s *Settings) Draining(ctx context.Context) bool {
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout) // the answer is for the next callers too
 	defer cancel()
-	var draining bool
-	if err := s.pool.QueryRow(ctx, "SELECT value::boolean FROM system_settings WHERE key = 'inference_drain'").Scan(&draining); err != nil {
+	draining, err := DrainingNow(ctx, s.pool)
+	if err != nil {
 		return last
 	}
 	s.mu.Lock()
@@ -38,6 +38,14 @@ func (s *Settings) Draining(ctx context.Context) bool {
 		s.draining = draining
 	}
 	return draining
+}
+
+// DrainingNow reads whether drain mode is on, for a decision after which nobody looks at the setting again.
+func DrainingNow(ctx context.Context, db Querier) (draining bool, err error) {
+	if err := db.QueryRow(ctx, "SELECT value::boolean FROM system_settings WHERE key = 'inference_drain'").Scan(&draining); err != nil {
+		return false, fmt.Errorf("read whether drain mode is on: %w", err)
+	}
+	return draining, nil
 }
 
 // SpendAlarm returns the cost of one provider in one hour above which staff are told, in micro-units

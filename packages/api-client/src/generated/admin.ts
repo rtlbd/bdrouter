@@ -338,7 +338,7 @@ export interface paths {
          *     disabled. Verifying it again starts none of them.
          *
          *     Setting `usage_reliability` to `verified` or `cap_verified` to `true` is a request of its own: that
-         *     field and `reason`, and no other one.
+         *     field, `reason` and `seen_updated_at`, and no other one.
          */
         patch: operations["updateProviderModel"];
         trace?: never;
@@ -496,6 +496,7 @@ export interface paths {
          * Withdraw a planned version of a provider price
          * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
          *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
          */
         post: operations["withdrawProviderPrice"];
         delete?: never;
@@ -546,6 +547,7 @@ export interface paths {
          * Withdraw a planned version of a list price
          * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
          *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
          */
         post: operations["withdrawModelPrice"];
         delete?: never;
@@ -595,6 +597,7 @@ export interface paths {
          * Withdraw a planned version of an exchange rate
          * @description One person may do this alone. The version in force, which was approved, goes on. A pending request
          *     that would replace the plan can no longer be applied.
+         *     When what goes on sells below cost, the audit row has `below_cost`, and an alert says so.
          */
         post: operations["withdrawFxRate"];
         delete?: never;
@@ -1365,6 +1368,13 @@ export interface components {
             cap_verified?: boolean;
             status?: components["schemas"]["ProviderModelStatus"];
             /**
+             * Format: date-time
+             * @description The `updated_at` that the person saw, exactly as it was read. Required to set
+             *     `usage_reliability` or `cap_verified` to verified, because a verification holds for the values
+             *     that were read. When the provider model has changed since, the answer is 409.
+             */
+            seen_updated_at?: string;
+            /**
              * @description Why, and where the evidence is. It is recorded for good, so it holds no secret and no
              *     needless personal data.
              */
@@ -1381,7 +1391,8 @@ export interface components {
         Visibility: "public" | "private";
         /**
          * @description What keeps a route or a model from starting. `price_not_confirmed`: the price of the model was
-         *     requested before the route was made, so it has to be requested and approved again.
+         *     requested before the route was made, or the route would sell below cost and the price was requested
+         *     before the provider price was approved; request it again, two people approve it.
          *     `probe_outdated`: the last check is older than an hour.
          * @enum {string}
          */
@@ -2015,16 +2026,25 @@ export interface components {
              * Format: int64
              * @description The lowest margin after the change, over the amounts and the models with an active route that
              *     the change concerns, in hundredths of a percent and rounded down. It can be negative. `null`
-             *     when a price or the rate is missing.
+             *     with a `margin_model`: an amount is free for customers, and the provider charges for it. `null`
+             *     without one: no route is active, or a price or the rate is missing.
              */
             margin_bps: number | null;
-            /** @description The slug of the model with that margin. */
+            /**
+             * @description The slug of the model with that margin, or of the one with an amount that is free for customers
+             *     and not at the provider.
+             */
             margin_model: string | null;
-            /** @description Whether customers would pay less than the provider charges. A warning for two people, no refusal. */
+            /**
+             * @description Whether customers would pay less than the provider charges: on an active route after the change,
+             *     or on a stopped one because of the change, from its beginning or from a planned version on. A
+             *     warning for two people, no refusal.
+             */
             below_cost: boolean;
             /**
-             * @description Only for a list price. The routes of the model that are not active: the approval confirms the
-             *     price for them as well.
+             * @description Not for a rate. The routes that are not active. For a list price those of the model that were
+             *     made before the request: the approval confirms the price for them as well. For a provider price
+             *     all of the provider model: the approval confirms nothing for them.
              */
             other_routes?: components["schemas"]["ReviewedRoute"][];
         };
@@ -2040,7 +2060,8 @@ export interface components {
         };
         /**
          * @description `drift_above_guard_rail`: small steps add up to more than one person may change, counted from the
-         *     last version that two people approved, or from the first one. `below_cost`: the margin of a model
+         *     last version that two people approved, or from the first one. `below_cost`: the margin of a model, on
+         *     an active route or on a stopped one that one person could start, now or from a planned version on,
          *     becomes negative and lower than before. A provider price has not this reason.
          * @enum {string}
          */
@@ -2048,6 +2069,8 @@ export interface components {
         ReviewedRoute: {
             /** Format: uuid */
             id: string;
+            /** @description The model that customers name to use this route. */
+            model_slug: string;
             /** Format: uuid */
             provider_model_id: string;
             provider_slug: string;
@@ -2056,9 +2079,15 @@ export interface components {
             list_price: components["schemas"]["ListPrice"] | null;
             /**
              * Format: int64
-             * @description As above, for this route.
+             * @description The lowest margin of this route over the amounts. `null` when a price or the rate is missing, or
+             *     with `below_cost` when an amount is free for customers and the provider charges for it.
              */
             margin_bps: number | null;
+            /**
+             * @description Whether customers would pay less than the provider charges on this route, from the beginning of
+             *     the change or from a planned version on.
+             */
+            below_cost: boolean;
         };
         ListPrice: {
             input_usd_per_mtok: components["schemas"]["ListAmount"];
@@ -3380,8 +3409,14 @@ export interface operations {
             /** @description `not_found`: no such provider model. */
             404: components["responses"]["Problem"];
             /**
+             * @description `conflict`: the provider model has changed since `seen_updated_at`. Read it again. Nothing was
+             *     changed.
+             */
+            409: components["responses"]["Problem"];
+            /**
              * @description `validation_failed`, with one entry in `errors` for each field.
-             *     Another field beside one that is set to verified is invalid.
+             *     Another field beside one that is set to verified is invalid, apart from `reason` and
+             *     `seen_updated_at`. Without `seen_updated_at` a verification is invalid.
              */
             422: components["responses"]["Problem"];
             /** @description `request_too_large` (413), `internal_error` (500) or `service_unavailable` (503). */

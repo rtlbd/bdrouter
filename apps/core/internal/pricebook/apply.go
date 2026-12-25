@@ -105,10 +105,8 @@ func apply(ctx context.Context, tx pgx.Tx, a approvals.Approval) (before, after 
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, r := range routes {
-		if r.active && r.after.loses() {
-			after[belowCost] = true
-		}
+	if sellsBelowCost(routes) {
+		after[belowCost] = true
 	}
 	return before, after, nil
 }

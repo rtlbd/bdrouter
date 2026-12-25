@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Schemas } from '@bdrouter/api-client/admin';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import ChoiceField from '../components/ChoiceField.vue';
 import FactList from '../components/FactList.vue';
 import ProblemNote from '../components/ProblemNote.vue';
@@ -9,6 +9,7 @@ import SecondQuestion from '../components/SecondQuestion.vue';
 import TextField from '../components/TextField.vue';
 import { useAction, useIntention } from '../lib/action';
 import { readDrain } from '../lib/drain';
+import { focusOn } from '../lib/focus';
 import { formatTime, yesNo } from '../lib/format';
 import { linkTo } from '../lib/links';
 import { useItem } from '../lib/list';
@@ -20,7 +21,7 @@ import { aboutSetting, formatSetting } from '../lib/settings';
 const { id } = defineProps<{ id: string }>();
 const path = { key: id as Schemas['SystemSettingKey'] }; // an unknown one is a 404
 
-const { value: setting, action: loading } = useItem(() =>
+const { value: setting, action: loading, set } = useItem(() =>
   send(api.GET('/admin/v1/system-settings/{key}', { params: { path } })),
 );
 const about = computed(() => aboutSetting(id));
@@ -39,6 +40,8 @@ const wanted = computed(() =>
 
 type Body = Schemas['UpdateSystemSettingRequest'];
 const question = shallowRef<Body>();
+const heading = useTemplateRef<HTMLElement>('heading');
+const status = useTemplateRef<HTMLElement>('status');
 const outcome = ref('');
 const approvalId = ref('');
 const intention = useIntention();
@@ -48,13 +51,16 @@ async function apply(body: Body) {
     api.PUT('/admin/v1/system-settings/{key}', { params: { path, header: intention.header(body) }, body }),
   );
   intention.done();
-  question.value = undefined;
+  if (question.value) {
+    question.value = undefined;
+    void focusOn(status);
+  }
   reason.value = '';
   if ('payload' in answer) {
     approvalId.value = answer.id; // 202: a second person decides
     return;
   }
-  setting.value = answer;
+  set(answer);
   outcome.value = 'The setting is changed.';
   await readDrain();
 }
@@ -82,6 +88,13 @@ const confirmed = useAction(async () => {
     await apply(question.value);
   }
 });
+watch(question, () => {
+  confirmed.refusal = undefined; // it is about the question before
+});
+function goBack() {
+  question.value = undefined;
+  void focusOn(heading);
+}
 </script>
 
 <template>
@@ -100,7 +113,11 @@ const confirmed = useAction(async () => {
         { name: 'Changed', value: formatTime(setting.updated_at) },
       ]"
     />
-    <p role="status">
+    <p
+      ref="status"
+      role="status"
+      tabindex="-1"
+    >
       {{ outcome }}
       <template v-if="approvalId">
         Nothing has changed yet. <a :href="href(`approvals/${approvalId}`)">The approval request</a> waits for a second
@@ -108,13 +125,18 @@ const confirmed = useAction(async () => {
       </template>
     </p>
     <template v-if="may('settings.edit')">
-      <h2>Change</h2>
+      <h2
+        ref="heading"
+        tabindex="-1"
+      >
+        Change
+      </h2>
       <SecondQuestion
         v-if="question"
         :yes="`Yes, set it to ${formatSetting(id, question.value)}`"
         :busy="confirmed.busy"
         @yes="confirmed.start"
-        @no="question = undefined"
+        @no="goBack"
       >
         <p>
           Change <code>{{ id }}</code> from {{ formatSetting(id, setting.value) }} to

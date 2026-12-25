@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/settings"
 )
 
 // The alerts.
@@ -54,7 +56,7 @@ func newAlerts(log *slog.Logger) *alerts {
 // raise reports a condition, unless that was done less than an hour ago. No attribute may hold text of
 // the gateway.
 func (s *Service) raise(ctx context.Context, event, subject string, attrs ...any) {
-	if slices.Contains(expectedInDrain, event) && s.settings.Draining(ctx) {
+	if slices.Contains(expectedInDrain, event) && s.draining(ctx) {
 		return
 	}
 	a, c := s.alerts, condition{event, subject}
@@ -68,6 +70,18 @@ func (s *Service) raise(ctx context.Context, event, subject string, attrs ...any
 	if due {
 		a.now(event, attrs...)
 	}
+}
+
+// draining reads the setting itself. Settings.Draining gives an old answer to a second caller at the same
+// moment, and the jobs do find the same fault at the same moment. Here no billing.Reserve decides afterwards.
+func (s *Service) draining(ctx context.Context) bool {
+	read, cancel := context.WithTimeout(ctx, drainTimeout)
+	defer cancel()
+	on, err := settings.DrainingNow(read, s.pool)
+	if err != nil {
+		return s.settings.Draining(ctx)
+	}
+	return on
 }
 
 // now reports something that has happened and does not last.

@@ -6,12 +6,12 @@ import { lastWithdrawal, type Version } from '../lib/prices';
 import ProblemNote from './ProblemNote.vue';
 import ReasonField from './ReasonField.vue';
 
-/** Takes back a version that has not begun. */
+/** Takes back a version that has not begun. While that runs, the form stays until the answer is there. */
 const { version, withdraw } = defineProps<{
   version: Version;
   withdraw: (body: { reason: string }, header: { 'Idempotency-Key': string }) => Promise<void>;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: [withdrawn: boolean] }>();
 
 const reason = ref('');
 const intention = useIntention();
@@ -22,7 +22,7 @@ const action = useAction(async () => {
   const body = { reason: reason.value };
   await withdraw(body, intention.header({ id: version.id, ...body }));
   intention.done();
-  emit('close');
+  emit('close', true);
 });
 </script>
 
@@ -55,7 +55,8 @@ const action = useAction(async () => {
         <button
           type="button"
           class="quiet"
-          @click="emit('close')"
+          :disabled="action.busy"
+          @click="emit('close', false)"
         >
           Keep the plan
         </button>

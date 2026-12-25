@@ -1,5 +1,6 @@
 import type { Schemas } from '@bdrouter/api-client/admin';
-import { reactive } from 'vue';
+import { reactive, ref, shallowRef, useTemplateRef } from 'vue';
+import { focusOn } from './focus';
 import type { Page } from './list';
 import { timeInUTC } from './list';
 import { asRefusal, type Refusal } from './session';
@@ -20,6 +21,9 @@ export const amounts = [
   { name: 'cached_write_usd_per_mtok', label: 'Written to the cache', unit: 'USD per million tokens', optional: true },
   { name: 'per_request_usd', label: 'Each request', unit: 'USD', optional: true },
 ] as const;
+
+/** For the head of a table. The amounts have two units, so no caption can say one for all. */
+export const amountTitles = amounts.map(({ label, unit }) => `${label}, ${unit}`);
 
 type AmountName = (typeof amounts)[number]['name'];
 
@@ -45,6 +49,27 @@ export const startOf = (entered: string): string | null => (entered === '' ? nul
 /** A plan can be withdrawn until a minute before it begins. */
 export const lastWithdrawal = (version: Version): string =>
   new Date(Date.parse(version.effective_from) - 60_000).toISOString();
+
+/** The plan that a list is about to withdraw. The page has the elements `heading` and `status`, for the focus. */
+export function useWithdrawal<V extends Version>() {
+  const plan = shallowRef<V>();
+  const outcome = ref('');
+  const heading = useTemplateRef<HTMLElement>('heading');
+  const status = useTemplateRef<HTMLElement>('status');
+  return {
+    plan,
+    outcome,
+    open(version: V) {
+      outcome.value = '';
+      plan.value = version;
+    },
+    close(withdrawn: boolean) {
+      outcome.value = withdrawn ? 'The plan is withdrawn.' : '';
+      plan.value = undefined;
+      void focusOn(withdrawn ? status : heading);
+    },
+  };
+}
 
 /** The version in force and the planned one of one thing, read when it is chosen. */
 export function usePresent<V extends Version>(load: (id: string) => Promise<Page<V>>) {

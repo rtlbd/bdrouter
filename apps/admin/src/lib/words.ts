@@ -15,7 +15,7 @@ export const unmetTexts: Texts<Schemas['UnmetCondition']> = {
   usage_not_verified: 'Nobody has verified that the provider reports the usage correctly.',
   cap_not_verified: 'Nobody has verified that the provider keeps the output cap.',
   price_not_confirmed:
-    'The price of the model was requested before the route was made. Request it again, also unchanged. It counts when two people have approved it.',
+    'The price of the model was requested before the route was made, or the route would sell below cost and the price was requested before the provider price was approved. Request it again, also unchanged. It counts when two people have approved it.',
   route_not_probed: 'The route was never probed.',
   probe_failed: 'The last check of the route failed.',
   probe_outdated: 'The last check of the route is older than an hour.',
@@ -47,7 +47,8 @@ export const guardRailTexts: Texts<Schemas['GuardRailReason']> = {
   change_above_guard_rail: 'A value changes by more than one person may change.',
   drift_above_guard_rail: 'Since two people last approved a version, the small steps add up to more than one person may change.',
   withdraws_planned_version: 'A planned version is replaced.',
-  below_cost: 'The margin of a model becomes negative, and lower than before.',
+  below_cost:
+    'The margin of a model becomes negative, and lower than before: on an active route or on a stopped one that one person could start, now or from a planned version on.',
 };
 
 type Canary = NonNullable<Schemas['GatewayHealth']['profiles'][number]['canary_error']>;

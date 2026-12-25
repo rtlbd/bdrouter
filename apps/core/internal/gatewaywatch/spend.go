@@ -26,7 +26,7 @@ type spending struct {
 	slug, gatewayName string
 
 	recorded  decimal.Decimal // usage records: charged and absorbed
-	unsettled decimal.Decimal // requests whose cost is not recorded yet, or never will be
+	unsettled decimal.Decimal // the worst case of requests whose cost is not recorded, or only by an estimate of Core
 	platform  decimal.Decimal // the calls that Core made for itself
 }
 
@@ -39,26 +39,35 @@ SELECT p.id, p.slug, p.gateway_provider_name, coalesce(c.cost, 0)::text
               GROUP BY pm.provider_id) c ON c.provider_id = p.id
  ORDER BY p.slug`
 
-// The requests of the window that were dispatched and have no usage record. One with a live lease still
-// runs. What runs away is among the others: output above the cap waits for a person, and without the
-// records of the gateway everything with a lost answer waits. The ids contain the time of the request.
+// The requests of the window that were dispatched and whose cost nobody knows: it is not recorded, or only
+// by an estimate of Core that nobody was charged. One with a live lease still runs. What runs away is among
+// the others: output above the cap waits for a person, and without the records of the gateway everything
+// with a lost answer waits. The release of a request does not end the doubt. The provider may bill all of it
+// when the worker found no usage, and when the call ended by a timeout. So such a request stays until the
+// window is over. One without a cause that ended as platform_error was never dispatched. What Core absorbed
+// is in the recorded part. The ids contain the time of the request.
 const unsettledRequests = `
 SELECT pm.provider_id, h.price_snapshot::text,
        ARRAY(SELECT i.observed::text FROM reconciliation_items i
-              WHERE i.subject_type = 'inference_request' AND i.subject_id = r.id::text AND i.code = $2 AND i.observed IS NOT NULL)
+              WHERE i.subject_type = 'inference_request' AND i.subject_id = r.id::text AND i.code = $2 AND i.observed IS NOT NULL),
+       coalesce(u.absorbed_cost_usd, 0)::text
   FROM inference_requests r
   JOIN wallet_reservations h ON h.request_id = r.id
   JOIN provider_models pm    ON pm.id = r.provider_model_id
+  LEFT JOIN usage_records u  ON u.request_id = r.id AND u.request_id >= $1
  WHERE r.id >= $1
    AND (r.status = 'settling'
         OR r.status = 'in_flight' AND (h.lease_until IS NULL OR h.lease_until <= now())
-        OR r.status = 'released' AND r.outcome = 'abandoned' AND (r.settle_rule IS NOT NULL OR r.evidence_until IS NOT NULL))
-   AND NOT EXISTS (SELECT FROM usage_records u WHERE u.request_id = r.id AND u.request_id >= $1)`
+        OR r.status = 'released' AND r.outcome = 'abandoned' AND (r.settle_rule IS NOT NULL OR r.evidence_until IS NOT NULL)
+        OR r.status = 'released' AND r.outcome = 'timeout'
+        OR r.status = 'released' AND h.closed_by = 'worker' AND (r.termination_cause IS NOT NULL OR r.outcome <> 'platform_error'))
+   AND (u.request_id IS NULL OR u.usage_source = 'core_estimate' AND u.absorbed_cost_usd IS NOT NULL)`
 
 type unsettledRequest struct {
 	Provider uuid.UUID
 	Snapshot string
 	Reported []string // the usage of each finding that the provider counted more output than the cap
+	Absorbed string   // USD, by the estimate of Core
 }
 
 // checkSpend compares what each provider cost in the last hour with the level that staff have set. It
@@ -163,6 +172,10 @@ func (s *Service) addUnsettled(ctx context.Context, providers map[uuid.UUID]*spe
 				return err // the database is away
 			}
 		}
+		var absorbed decimal.Decimal
+		if err == nil {
+			absorbed, err = decimal.NewFromString(r.Absorbed)
+		}
 		if err != nil {
 			if unpriced++; first == nil {
 				first = err
@@ -170,10 +183,10 @@ func (s *Service) addUnsettled(ctx context.Context, providers map[uuid.UUID]*spe
 			continue
 		}
 		p := providers[r.Provider]
-		p.unsettled = p.unsettled.Add(costOf(v, q, r.Reported))
+		p.unsettled = p.unsettled.Add(decimal.Max(decimal.Zero, costOf(v, q, r.Reported).Sub(absorbed)))
 	}
 	if unpriced > 0 {
-		return fmt.Errorf("%d requests without a usage record cannot be priced, one of them: %w", unpriced, first)
+		return fmt.Errorf("%d requests whose cost is not known cannot be priced, one of them: %w", unpriced, first)
 	}
 	return nil
 }
@@ -206,11 +219,12 @@ func costOf(v pricing.Versions, q pricing.Quote, findings []string) decimal.Deci
 	if reported {
 		return cost
 	}
-	// As in the hold: the whole input can have been written to the cache, which may cost more.
+	// As in the hold: the whole input can have been read from the cache or written to it, and either may
+	// cost more.
 	worst := aigateway.Usage{InputTokens: q.EstInputTokens, OutputTokens: q.OutputCap}
-	written := worst
-	written.CachedWriteTokens = q.EstInputTokens
-	return decimal.Max(decimal.Zero, providerCost(v, worst), providerCost(v, written))
+	read, written := worst, worst
+	read.CachedReadTokens, written.CachedWriteTokens = q.EstInputTokens, q.EstInputTokens
+	return decimal.Max(decimal.Zero, providerCost(v, worst), providerCost(v, read), providerCost(v, written))
 }
 
 func providerCost(v pricing.Versions, u aigateway.Usage) decimal.Decimal {

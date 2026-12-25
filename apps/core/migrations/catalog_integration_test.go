@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/rtlbd/bdrouter/apps/core/internal/devseed"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/database/dbtest"
+	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/migrate"
 	"github.com/rtlbd/bdrouter/apps/core/migrations"
 	"github.com/rtlbd/bdrouter/apps/core/migrations/migrationstest"
@@ -37,7 +39,7 @@ const (
 	                 WHERE status = 'queued'`
 	// The last probe that the worker has claimed.
 	finishProbe = "SELECT finish_route_probe(id, attempt_id, %s) FROM route_probes WHERE attempt_id IS NOT NULL ORDER BY created_at DESC LIMIT 1"
-	checkRoute  = "SELECT record_route_check(id, %s) FROM model_routes"
+	checkRoute  = "SELECT record_route_check(id, clock_timestamp(), %s) FROM model_routes"
 
 	catalogState = `SELECT concat_ws(' ', r.status, r.last_probe_status, r.last_probe_error, pm.cap_verified::text, pm.usage_reliability)
 	                  FROM model_routes r JOIN provider_models pm ON pm.id = r.provider_model_id`
@@ -152,6 +154,79 @@ func TestARouteNeedsAPriceThatWasApprovedForIt(t *testing.T) {
 	// Without a price nothing is sold, and nothing has to be confirmed.
 	expect(t, owner, "", "", "ALTER TABLE model_price_versions DISABLE TRIGGER USER", "DELETE FROM model_price_versions",
 		"UPDATE model_routes SET created_at = clock_timestamp()", stopRoute, startRoute)
+}
+
+// A price that was requested before the provider price came at which it loses money has to be requested
+// again. Otherwise one person who starts a route could sell below cost, and nobody would have agreed.
+func TestARouteThatLosesNeedsItsPriceAgain(t *testing.T) {
+	owner, _, _ := seeded(t)
+	expect(t, owner, "", "", "UPDATE model_routes SET created_at = now() - interval '1 day'",
+		`INSERT INTO staff_users (id, email, password_hash, role) VALUES (gen_random_uuid(), 'second@example.invalid', '!', 'owner')`)
+	// version ends the open version of a table when the new one begins. All times count from now.
+	version := func(table, kind, columns, values, requested, begins string) []string {
+		id := ids.New().String()
+		return []string{
+			"UPDATE " + table + " SET effective_to = now() + interval '" + begins + "' WHERE effective_to IS NULL",
+			`INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status, requested_by, decided_by, decided_at, created_at)
+			 SELECT '` + id + "', '" + kind + "', 'x', '{}', 'test', 'approved', min(id::text)::uuid, max(id::text)::uuid, now(), now() - interval '" + requested + "' FROM staff_users",
+			"INSERT INTO " + table + " (id, effective_from, approval_request_id, created_by, " + columns + `)
+			 SELECT id, now() + interval '` + begins + "', id, requested_by, " + values + " FROM approval_requests WHERE id = '" + id + "'",
+		}
+	}
+	const amounts = "input_usd_per_mtok, output_usd_per_mtok, cached_read_usd_per_mtok, cached_write_usd_per_mtok, per_request_usd"
+	cost := func(values, begins string) []string {
+		return version("provider_price_versions", "price_change", "provider_model_id, source, "+amounts, "(SELECT id FROM provider_models), 'test', "+values, "0", begins)
+	}
+	list := func(values, requested, begins string) []string {
+		return version("model_price_versions", "price_change", "model_id, pricing_mode, "+amounts, "(SELECT id FROM models), 'fixed', "+values, requested, begins)
+	}
+	markedUp := version("model_price_versions", "price_change", "model_id, pricing_mode, markup_bps", "(SELECT id FROM models), 'cost_plus', 0", "1 hour", "0")
+	spread := func(bps int, begins string) []string {
+		return version("fx_rates", "fx_change", "base_currency, quote_currency, source, mid_rate, spread_bps, rate",
+			fmt.Sprintf("'USD', 'BDT', 'test', 100, %d, 100 + %[1]d * 0.01", bps), "0", begins)
+	}
+	good := list("2.5, 10, NULL, NULL, NULL", "1 hour", "0")
+	const loses, serves = "{price_not_confirmed}", "{}"
+	for name, c := range map[string]struct {
+		want    string
+		changes [][]string
+	}{
+		"the seed":                        {serves, nil},
+		"the same as the cost":            {serves, [][]string{good, cost("2.5, 10, NULL, NULL, NULL", "0")}},
+		"input":                           {loses, [][]string{good, cost("2.5000000001, 8, NULL, NULL, NULL", "0")}},
+		"output":                          {loses, [][]string{good, cost("2, 10.0000000001, NULL, NULL, NULL", "0")}},
+		"cached read":                     {loses, [][]string{good, cost("2, 8, 3, NULL, NULL", "0")}},
+		"cached read, which costs input":  {loses, [][]string{list("2.5, 10, 1, NULL, NULL", "1 hour", "0"), cost("2, 8, NULL, NULL, NULL", "0")}},
+		"cached write":                    {loses, [][]string{good, cost("2, 8, NULL, 3, NULL", "0")}},
+		"cached write, which costs input": {loses, [][]string{list("2.5, 10, NULL, 1, NULL", "1 hour", "0"), cost("2, 8, NULL, NULL, NULL", "0")}},
+		"a fee for each request":          {loses, [][]string{good, cost("2, 8, NULL, NULL, 0.05", "0")}},
+		"a fee that customers pay":        {serves, [][]string{list("2.5, 10, NULL, NULL, 0.05", "1 hour", "0"), cost("2, 8, NULL, NULL, 0.05", "0")}},
+		"input is free for customers":     {loses, [][]string{list("0, 10, NULL, NULL, NULL", "1 hour", "0"), cost("2, 8, NULL, NULL, NULL", "0")}},
+		"free on both sides":              {serves, [][]string{list("0, 10, NULL, NULL, NULL", "1 hour", "0"), cost("0, 8, NULL, NULL, NULL", "0")}},
+		"the spread covers it":            {serves, [][]string{spread(2000, "0"), good, cost("3, 8, NULL, NULL, NULL", "0")}},
+		"the spread is too small":         {loses, [][]string{spread(1999, "0"), good, cost("3, 8, NULL, NULL, NULL", "0")}},
+		"the spread ends tomorrow":        {loses, [][]string{spread(2000, "0"), spread(0, "1 day"), good, cost("3, 8, NULL, NULL, NULL", "0")}},
+		"a planned cost":                  {loses, [][]string{good, cost("3, 8, NULL, NULL, NULL", "1 day")}},
+		"a cost and a price that rise together": {serves, [][]string{good, list("4, 10, NULL, NULL, NULL", "1 hour", "1 day"),
+			cost("3, 8, NULL, NULL, NULL", "1 day")}},
+		"a cost that rises before the price": {loses, [][]string{good, list("4, 10, NULL, NULL, NULL", "1 hour", "2 days"),
+			cost("3, 8, NULL, NULL, NULL", "1 day")}},
+		"a planned cost that was withdrawn": {serves, [][]string{good, cost("3, 8, NULL, NULL, NULL", "1 day"),
+			{"UPDATE provider_price_versions SET effective_to = effective_from WHERE effective_from > now()"}}},
+		"a mark-up":                {serves, [][]string{markedUp, cost("300, 800, NULL, NULL, NULL", "0")}},
+		"no rate":                  {serves, [][]string{good, cost("3, 8, NULL, NULL, NULL", "0"), {"UPDATE fx_rates SET effective_to = now()"}}},
+		"requested since the cost": {serves, [][]string{cost("3, 8, NULL, NULL, NULL", "0"), list("2.5, 10, NULL, NULL, NULL", "0", "0")}},
+	} {
+		statements := slices.Concat(c.changes...)
+		if got := after(t, owner, "SELECT route_unmet(id, true)::text FROM model_routes", statements...); got != c.want {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+		// What serves already goes on.
+		if got := after(t, owner, "SELECT route_unmet(id, false)::text FROM model_routes", statements...); got != serves {
+			t.Errorf("%s: a route that serves: %s", name, got)
+		}
+	}
+	expect(t, owner, checkViolation, "not activated: price_not_confirmed (SQLSTATE", slices.Concat([]string{stopRoute}, good, cost("3, 8, NULL, NULL, NULL", "0"), []string{asStaff, startRoute})...)
 }
 
 func TestAModelStartsOnlyWithAnActiveRoute(t *testing.T) {
@@ -319,6 +394,8 @@ func TestAnOutputCapIsWithdrawn(t *testing.T) {
 	if !call(app, withdrawCap) {
 		t.Error("the first finding is no news")
 	}
+	const lastChange = "SELECT updated_at::text FROM provider_models"
+	read := query[string](t, owner, lastChange)[0]
 	is(withdrawn)
 	if got := query[string](t, owner, probes)[0]; got != "failed route_changed" {
 		t.Errorf("the open probe: %s", got)
@@ -330,6 +407,10 @@ func TestAnOutputCapIsWithdrawn(t *testing.T) {
 	expect(t, staff, checkViolation, "not activated: probe_failed (SQLSTATE", verify, startRoute)
 	if call(app, withdrawCap) || call(worker, withdrawCap) {
 		t.Error("a finding that changes nothing is news")
+	}
+	// But whoever read the model before it has to read it again before he verifies the cap.
+	if query[string](t, owner, lastChange)[0] == read {
+		t.Error("the finding against a model that is not verified leaves no trace in updated_at")
 	}
 
 	// After staff stopped the route: its last check is void all the same.
@@ -454,6 +535,23 @@ func TestResultsOfProbesAndChecks(t *testing.T) {
 	check("'worker_lost'", false, "active passed")
 	check("'timeout'", true, "active failed timeout")
 	check("NULL", true, "active passed")
+
+	// A check that began before the last result came is older than it: a probe has passed meanwhile.
+	for _, begun := range []string{"last_probe_at", "last_probe_at - interval '1 minute'"} {
+		if query[bool](t, worker, "SELECT record_route_check(id, "+begun+", 'timeout') FROM model_routes")[0] {
+			t.Errorf("an old check that began at %s replaced a newer result", begun)
+		}
+		if got := query[string](t, owner, catalogState)[0]; got != "active passed"+rest {
+			t.Errorf("after an old check: %s", got)
+		}
+	}
+	// An output cap that did not hold does not hold now.
+	if !query[bool](t, worker, "SELECT record_route_check(id, last_probe_at - interval '1 minute', 'cap_not_enforced') FROM model_routes")[0] {
+		t.Error("an old check of the cap was not stored")
+	}
+	if got := query[string](t, owner, catalogState)[0]; got != "disabled failed cap_not_enforced false verified" {
+		t.Errorf("after an old check of the cap: %s", got)
+	}
 }
 
 func TestFormatsOfTheCatalog(t *testing.T) {
@@ -531,7 +629,7 @@ func TestTheRoleOfCustomersCannotHideWhatTheJobsFind(t *testing.T) {
 	const item = "INSERT INTO reconciliation_items (id, code, subject_type, subject_id, severity%s) VALUES (gen_random_uuid(), %s)"
 	for name, c := range map[string]struct{ code, statement string }{
 		"say that a probe passed":   {noPrivilege, "SELECT finish_route_probe(" + probe + ", NULL)"},
-		"say that a check passed":   {noPrivilege, "SELECT record_route_check(" + route + ", NULL)"},
+		"say that a check passed":   {noPrivilege, "SELECT record_route_check(" + route + ", now(), NULL)"},
 		"write the last probe":      {noPrivilege, "UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed'"},
 		"start a route":             {noPrivilege, startRoute},
 		"verify the cap":            {noPrivilege, "UPDATE provider_models SET cap_verified = true"},

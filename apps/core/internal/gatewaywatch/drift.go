@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,7 +43,7 @@ func (s *Service) checkDrift(ctx context.Context) error {
 func (s *Service) checkRoutes(ctx context.Context) (bool, error) {
 	var last uuid.UUID
 	for {
-		r, err := s.nextRoute(ctx, last)
+		r, begun, err := s.nextRoute(ctx, last)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return true, nil
 		}
@@ -59,27 +60,28 @@ func (s *Service) checkRoutes(ctx context.Context) (bool, error) {
 			s.raise(ctx, gatewayNotAlive, "", "reason", "unreachable")
 			return false, nil
 		}
-		active, err := s.store(ctx, "record_route_check($2, $3)", r, attempt, failure, r.id)
+		stored, err := s.store(ctx, "record_route_check($2, $3, $4)", r, attempt, failure, r.id, begun)
 		if err != nil {
 			return false, fmt.Errorf("store the check of a route: %w", err)
 		}
 		switch {
 		case failure == "":
 			s.alerts.clear(routeFailed, r.id.String())
-		case active && !disprovesCap(failure): // those are reported by store
+		case stored && !disprovesCap(failure): // those are reported by store
 			s.raise(ctx, routeFailed, r.id.String(), "route_id", r.id.String(), "model", r.model, "failure", failure, "attempt_id", attempt.String())
 		}
 	}
 }
 
 // nextRoute reads one route at a time: the calls take a while, and one that staff stop meanwhile must
-// not be called any more.
-func (s *Service) nextRoute(ctx context.Context, after uuid.UUID) (r route, err error) {
+// not be called any more. It also returns the time at which this check begins, by the clock of the database:
+// the result of a probe that ends during the call is newer than the one of the check.
+func (s *Service) nextRoute(ctx context.Context, after uuid.UUID) (r route, begun time.Time, err error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	err = s.pool.QueryRow(ctx, "SELECT r.id,"+routeColumns+" FROM model_routes r"+routeTables+
-		" WHERE r.status = 'active' AND r.id > $1 ORDER BY r.id LIMIT 1", after).Scan(append([]any{&r.id}, r.columns()...)...)
-	return r, err
+	err = s.pool.QueryRow(ctx, "SELECT r.id, clock_timestamp(),"+routeColumns+" FROM model_routes r"+routeTables+
+		" WHERE r.status = 'active' AND r.id > $1 ORDER BY r.id LIMIT 1", after).Scan(append([]any{&r.id, &begun}, r.columns()...)...)
+	return r, begun, err
 }
 
 // checkConfiguration asks what the gateway runs with. Core changes nothing there (ADR-29).

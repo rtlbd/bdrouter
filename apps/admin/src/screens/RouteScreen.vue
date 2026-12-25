@@ -16,7 +16,7 @@ import { probeErrorTexts, say } from '../lib/words';
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
 
-const { value: route, action: loading } = useItem(() => send(api.GET('/admin/v1/routes/{id}', { params })));
+const { value: route, action: loading, set, renew } = useItem(() => send(api.GET('/admin/v1/routes/{id}', { params })));
 const isOpen = computed(() => ['queued', 'running'].includes(route.value?.probe?.status ?? ''));
 
 /** While a probe is open the route is read again every 3 seconds, for 2 minutes at most. */
@@ -53,7 +53,7 @@ onUnmounted(rest);
 const outcome = ref('');
 const probe = useAction(async () => {
   outcome.value = '';
-  route.value = await send(api.POST('/admin/v1/routes/{id}/probe', { params }));
+  set(await send(api.POST('/admin/v1/routes/{id}/probe', { params })));
   if (isOpen.value) {
     follow(); // also when an older probe was still open and its 2 minutes had passed
   }
@@ -61,9 +61,9 @@ const probe = useAction(async () => {
 const setStatus = useAction(async (status: Schemas['RouteStatus']) => {
   outcome.value = '';
   try {
-    route.value = await send(api.PATCH('/admin/v1/routes/{id}', { params, body: { status } }));
+    set(await send(api.PATCH('/admin/v1/routes/{id}', { params, body: { status } })));
   } catch (error) {
-    await loading.start(); // the conditions have changed since they were read
+    await renew(); // the conditions have changed since they were read
     throw error;
   }
   outcome.value = status === 'active' ? 'The route is active.' : 'The route is stopped.';

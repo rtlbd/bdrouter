@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Schemas } from '@bdrouter/api-client/admin';
-import { ref, shallowRef, watch } from 'vue';
+import { ref, shallowRef, useTemplateRef, watch } from 'vue';
 import CapabilityFields from '../components/CapabilityFields.vue';
 import ChoiceField from '../components/ChoiceField.vue';
 import FactList from '../components/FactList.vue';
@@ -13,18 +13,19 @@ import StoppedRoutes from '../components/StoppedRoutes.vue';
 import { useAction } from '../lib/action';
 import { capabilitiesOf, describe, entered, sameCapabilities, setsFlagsBack } from '../lib/capabilities';
 import { providerModelStatuses } from '../lib/contract';
+import { focusOn } from '../lib/focus';
 import { formatCount, formatTime, yesNo } from '../lib/format';
 import { enteredLimits, limitsOf } from '../lib/limits';
 import { readAll, useItem, useList } from '../lib/list';
 import { linkTo } from '../lib/links';
 import { href } from '../lib/router';
-import { api, may, send } from '../lib/session';
+import { api, asRefusal, may, type Refusal, send } from '../lib/session';
 
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
 type Change = Schemas['UpdateProviderModelRequest'];
 
-const { value: model, action: loading } = useItem(() => send(api.GET('/admin/v1/provider-models/{id}', { params })));
+const { value: model, action: loading, set, renew } = useItem(() => send(api.GET('/admin/v1/provider-models/{id}', { params })));
 const routes = useList((page) =>
   send(api.GET('/admin/v1/routes', { params: { query: { provider_model_id: id, ...page } } })),
 );
@@ -45,14 +46,54 @@ watch([model, changes], ([loaded]) => {
 const outcome = ref('');
 const stopped = shallowRef<string[]>([]);
 const question = shallowRef<{ body: Change; setsBack: boolean; routes: Schemas['Route'][] }>();
+/** The provider model was changed by somebody else. It is shown beside the new values: the form can be another one now. */
+const conflict = shallowRef<Refusal>();
+
+const statusLine = useTemplateRef<HTMLElement>('statusLine');
+const usageHeading = useTemplateRef<HTMLElement>('usageHeading');
+const capHeading = useTemplateRef<HTMLElement>('capHeading');
+const factsHeading = useTemplateRef<HTMLElement>('factsHeading');
+const statusHeading = useTemplateRef<HTMLElement>('statusHeading');
+const headingOf = (body: Change) =>
+  body.usage_reliability !== undefined
+    ? usageHeading
+    : body.cap_verified !== undefined
+      ? capHeading
+      : body.status !== undefined
+        ? statusHeading
+        : factsHeading;
+
+function begin(said = '') {
+  outcome.value = said;
+  stopped.value = [];
+  conflict.value = undefined;
+}
 
 async function apply(body: Change) {
-  const changed = await send(api.PATCH('/admin/v1/provider-models/{id}', { params, body }));
+  let changed: Schemas['UpdatedProviderModel'];
+  try {
+    changed = await send(api.PATCH('/admin/v1/provider-models/{id}', { params, body }));
+  } catch (error) {
+    const refusal = asRefusal(error);
+    if (refusal.code !== 'conflict') {
+      throw refusal;
+    }
+    // What was asked is about values that no longer hold. The reasons that were typed stay.
+    await Promise.all([renew(), routes.reload()]);
+    outcome.value = 'Nothing was changed. These are the values of now.';
+    conflict.value = refusal;
+    question.value = undefined;
+    void focusOn(statusLine);
+    return;
+  }
   const before = model.value;
-  model.value = changed;
+  set(changed);
   changes.value++;
   stopped.value = changed.stopped_routes;
-  question.value = undefined;
+  if (question.value) {
+    question.value = undefined;
+    void focusOn(statusLine);
+  }
   outcome.value =
     before && isVerified(before) && !isVerified(changed)
       ? 'The provider model is changed, and it has to be verified again.'
@@ -64,16 +105,27 @@ const confirmed = useAction(async () => {
     await apply(question.value.body);
   }
 });
+watch(question, () => {
+  confirmed.refusal = undefined; // it is about the question before
+});
+function goBack() {
+  const { body } = question.value ?? {};
+  question.value = undefined;
+  if (body) {
+    void focusOn(headingOf(body));
+  }
+}
 
 const isVerified = (of: Schemas['ProviderModel']) => of.cap_verified || of.usage_reliability === 'verified';
 
 /** Asks first when the change takes a verification back that somebody gave, or stops a route. */
-async function change(body: Change) {
-  outcome.value = '';
-  stopped.value = [];
+async function change(wanted: Omit<Change, 'seen_updated_at'>) {
+  begin();
   if (!model.value) {
     return;
   }
+  // The text as it was read: a Date would lose the microseconds.
+  const body: Change = { ...wanted, seen_updated_at: model.value.updated_at };
   const setsBack = isVerified(model.value) && setsFlagsBack(model.value, body);
   if (setsBack || body.cap_verified === false || body.usage_reliability === 'unverified' || body.status === 'disabled') {
     const active = await readAll((page) =>
@@ -93,7 +145,7 @@ async function changeFacts(reason: string) {
   }
   const { modality, ...numbers } = limitsOf(limits.value);
   const can = capabilitiesOf(capabilities.value);
-  const body: Omit<Change, 'reason'> = {
+  const body: Omit<Change, 'reason' | 'seen_updated_at'> = {
     ...(modality === model.value.modality ? {} : { modality }),
     ...(numbers.context_window === model.value.context_window ? {} : { context_window: numbers.context_window }),
     ...(numbers.max_output_tokens === model.value.max_output_tokens ? {} : { max_output_tokens: numbers.max_output_tokens }),
@@ -101,7 +153,7 @@ async function changeFacts(reason: string) {
     ...(sameCapabilities(can, model.value.capabilities) ? {} : { capabilities: can }),
   };
   if (Object.keys(body).length === 0) {
-    outcome.value = 'There is nothing to change.';
+    begin('There is nothing to change.');
     return;
   }
   await change({ ...body, reason });
@@ -109,7 +161,7 @@ async function changeFacts(reason: string) {
 
 const changeStatus = async (reason: string) => {
   if (status.value === model.value?.status) {
-    outcome.value = 'There is nothing to change.';
+    begin('There is nothing to change.');
     return;
   }
   await change({ status: status.value as Schemas['ProviderModelStatus'], reason });
@@ -142,9 +194,14 @@ const changeStatus = async (reason: string) => {
     <p v-if="may('prices.view')">
       <a :href="href('provider-prices', { provider_model_id: id })">What the provider charges</a>
     </p>
-    <p role="status">
+    <p
+      ref="statusLine"
+      role="status"
+      tabindex="-1"
+    >
       {{ outcome }}
     </p>
+    <ProblemNote :refusal="conflict" />
     <StoppedRoutes :routes="stopped" />
 
     <template v-if="may('catalog.edit')">
@@ -153,7 +210,7 @@ const changeStatus = async (reason: string) => {
         yes="Yes, change it"
         :busy="confirmed.busy"
         @yes="confirmed.start"
-        @no="question = undefined"
+        @no="goBack"
       >
         <p v-if="question.setsBack">
           The model may do more than what was verified. Both verifications, of the usage reports and of the output
@@ -187,7 +244,12 @@ const changeStatus = async (reason: string) => {
           Both have to be verified before a route can start. They hold for the values of that time: a model that may
           do more is verified again.
         </p>
-        <h3>Usage reports</h3>
+        <h3
+          ref="usageHeading"
+          tabindex="-1"
+        >
+          Usage reports
+        </h3>
         <ReasonForm
           v-if="model.usage_reliability === 'unverified'"
           label="How it was shown that the provider reports the usage correctly"
@@ -203,7 +265,12 @@ const changeStatus = async (reason: string) => {
           :minlength="10"
           :run="(reason) => change({ usage_reliability: 'unverified', reason })"
         />
-        <h3>Output cap</h3>
+        <h3
+          ref="capHeading"
+          tabindex="-1"
+        >
+          Output cap
+        </h3>
         <ReasonForm
           v-if="!model.cap_verified"
           label="How it was shown that the provider keeps the output cap"
@@ -225,7 +292,12 @@ const changeStatus = async (reason: string) => {
           :run="(reason) => change({ cap_verified: false, reason })"
         />
 
-        <h2>Limits and capabilities</h2>
+        <h2
+          ref="factsHeading"
+          tabindex="-1"
+        >
+          Limits and capabilities
+        </h2>
         <ReasonForm
           label="Reason for the change, and where the evidence is"
           button="Save the changes"
@@ -236,7 +308,12 @@ const changeStatus = async (reason: string) => {
           <CapabilityFields v-model="capabilities" />
         </ReasonForm>
 
-        <h2>Status</h2>
+        <h2
+          ref="statusHeading"
+          tabindex="-1"
+        >
+          Status
+        </h2>
         <ReasonForm
           label="Reason for the status"
           button="Change the status"

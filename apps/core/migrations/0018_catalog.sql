@@ -107,11 +107,12 @@ CREATE FUNCTION route_unmet(wanted uuid, starting boolean) RETURNS text[]
         CASE WHEN pm.usage_reliability <> 'verified' THEN 'usage_not_verified' END,
         CASE WHEN NOT pm.cap_verified THEN 'cap_not_verified' END,
         -- What customers pay (cost_plus) and what BDRouter earns depend on the route. So a price counts for the
-        -- routes that existed when it was requested: another provider model needs the price approved again.
-        -- What counts is the last price that two people approved, or the first one, as for the guard rail; a
-        -- planned one only when none has begun. Without a price nothing is sold.
+        -- routes that existed when it was requested: another provider model needs the price approved again. So
+        -- does a provider price at which the route sells below cost: whoever agreed on the price before did not
+        -- know it. What counts is the last price that two people approved, or the first one, as for the guard
+        -- rail; a planned one only when none has begun. Without a price nothing is sold.
         CASE WHEN starting AND (
-                 SELECT a.created_at < r.created_at
+                 SELECT a.created_at < greatest(r.created_at, loss.known_at)
                    FROM public.model_price_versions v JOIN public.approval_requests a ON a.id = v.approval_request_id
                   WHERE v.model_id = r.model_id AND NOT isempty(tstzrange(v.effective_from, v.effective_to))
                   ORDER BY v.effective_from > now(), a.single_operator, CASE WHEN a.single_operator THEN v.effective_from END, v.effective_from DESC
@@ -126,6 +127,26 @@ CREATE FUNCTION route_unmet(wanted uuid, starting boolean) RETURNS text[]
       JOIN public.provider_models pm ON pm.id = r.provider_model_id
       JOIN public.providers p ON p.id = pm.provider_id
       JOIN public.gateway_profiles g ON g.id = r.gateway_profile_id
+      -- When the last provider price came at which the route sells below cost, now or by a planned version: in
+      -- a time that has not ended, one of the five amounts is above the list price with the spread. A mark-up
+      -- and a spread are never negative, so only a fixed price can be too low. Package pricebook counts alike.
+      LEFT JOIN LATERAL (
+          SELECT max(c.created_at) AS known_at
+            FROM public.provider_price_versions c
+            JOIN public.model_price_versions l ON l.model_id = r.model_id AND l.pricing_mode = 'fixed'
+             AND tstzrange(l.effective_from, l.effective_to) && tstzrange(c.effective_from, c.effective_to)
+            JOIN public.fx_rates f ON f.base_currency = 'USD' AND f.quote_currency = 'BDT'
+             AND tstzrange(f.effective_from, f.effective_to) && (tstzrange(l.effective_from, l.effective_to) * tstzrange(c.effective_from, c.effective_to))
+           WHERE c.provider_model_id = r.provider_model_id
+             AND least(c.effective_to, l.effective_to, f.effective_to) > now() IS NOT FALSE
+             AND EXISTS (SELECT FROM (VALUES
+                     (l.input_usd_per_mtok, c.input_usd_per_mtok),
+                     (l.output_usd_per_mtok, c.output_usd_per_mtok),
+                     (coalesce(l.cached_read_usd_per_mtok, l.input_usd_per_mtok), coalesce(c.cached_read_usd_per_mtok, c.input_usd_per_mtok)),
+                     (coalesce(l.cached_write_usd_per_mtok, l.input_usd_per_mtok), coalesce(c.cached_write_usd_per_mtok, c.input_usd_per_mtok)),
+                     (coalesce(l.per_request_usd, 0), coalesce(c.per_request_usd, 0))) AS a (list, cost)
+                  WHERE a.list * (10000 + f.spread_bps) < a.cost * 10000)
+      ) loss ON starting
      WHERE r.id = wanted
 $$;
 
@@ -271,7 +292,8 @@ BEGIN
     -- Before the first change: the trigger on the provider model stops the routes as well.
     SELECT coalesce(array_agg(r.id) FILTER (WHERE r.status = 'active'), '{}') INTO stopped
       FROM (SELECT id, status FROM public.model_routes WHERE provider_model_id = served ORDER BY id FOR NO KEY UPDATE) r;
-    UPDATE public.provider_models SET cap_verified = false, updated_at = now() WHERE id = served AND cap_verified;
+    -- Also when the cap was not verified: a person who read the model before this finding has to read it again.
+    UPDATE public.provider_models SET cap_verified = false, updated_at = now() WHERE id = served;
     UPDATE public.model_routes
        SET status = 'disabled', last_probe_at = now(), last_probe_status = 'failed', last_probe_error = finding, updated_at = now()
      WHERE provider_model_id = served;
@@ -329,9 +351,10 @@ BEGIN
     RETURN ended;
 END $$;
 
--- Stores the result of a drift check, for a route that is still active; otherwise false. A route that
--- failed stays active, unless its output cap does not hold.
-CREATE FUNCTION record_route_check(wanted uuid, failure text) RETURNS boolean
+-- Stores the result of a drift check and returns true, for a route that is still active. "begun" is the
+-- time of this database at which the check began: a result that was stored since then is newer and stays. A
+-- route that failed stays active, unless its output cap does not hold; that finding holds whatever its age.
+CREATE FUNCTION record_route_check(wanted uuid, begun timestamptz, failure text) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF failure IN ('cap_not_enforced', 'output_above_cap') THEN
@@ -344,7 +367,7 @@ BEGIN
     UPDATE public.model_routes
        SET last_probe_at = now(), last_probe_status = CASE WHEN failure IS NULL THEN 'passed' ELSE 'failed' END,
            last_probe_error = failure, updated_at = now()
-     WHERE id = wanted AND status = 'active';
+     WHERE id = wanted AND status = 'active' AND (last_probe_at IS NULL OR last_probe_at < begun);
     RETURN FOUND;
 END $$;
 
@@ -445,8 +468,8 @@ GRANT INSERT (id, route_id, requested_by) ON route_probes TO bdrouter_staff;
 
 REVOKE ALL ON FUNCTION
     route_unmet(uuid, boolean), model_unmet(uuid), check_route_activation(), check_model_activation(), withdraw_verification(),
-    stop_unfit_routes(), withdraw_output_cap(uuid, text), finish_route_probe(uuid, uuid, text), record_route_check(uuid, text)
+    stop_unfit_routes(), withdraw_output_cap(uuid, text), finish_route_probe(uuid, uuid, text), record_route_check(uuid, timestamptz, text)
     FROM PUBLIC, bdrouter_app, bdrouter_worker, bdrouter_staff, bdrouter_ro;
 GRANT EXECUTE ON FUNCTION withdraw_output_cap(uuid, text) TO bdrouter_app; -- and so to the worker
-GRANT EXECUTE ON FUNCTION finish_route_probe(uuid, uuid, text), record_route_check(uuid, text) TO bdrouter_worker;
+GRANT EXECUTE ON FUNCTION finish_route_probe(uuid, uuid, text), record_route_check(uuid, timestamptz, text) TO bdrouter_worker;
 GRANT EXECUTE ON FUNCTION route_unmet(uuid, boolean), model_unmet(uuid) TO bdrouter_staff;

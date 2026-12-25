@@ -10,9 +10,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/apikeys"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/config"
@@ -218,18 +220,51 @@ const (
 // start the model. Every step is a statement of its own, because the database looks at the stored row.
 // It changes nothing where all of that is so already.
 func (s *seeder) activate() {
+	// What somebody stopped in the staff console.
+	s.exec("UPDATE providers SET status = 'active', updated_at = now() WHERE slug = 'mock-upstream' AND status <> 'active'")
+	s.exec("UPDATE gateway_profiles SET status = 'active' WHERE name = 'managed-default' AND status <> 'active'")
 	// A new capability takes both flags back, so they come after it.
 	s.exec("UPDATE provider_models SET capabilities = $1, updated_at = now() WHERE id = "+seededProviderModel+
 		" AND NOT capabilities @> $1", capabilities)
 	s.exec(`UPDATE provider_models SET usage_reliability = 'verified', cap_verified = true, status = 'active', updated_at = now()
 	         WHERE id = ` + seededProviderModel + ` AND (usage_reliability, cap_verified, status) IS DISTINCT FROM ('verified', true, 'active')`)
+	s.start()
+}
+
+// start probes and starts the route, and then the model. The database refuses that when somebody has changed
+// what it rests on, for example the prices. The rest of the seed is done all the same, because the caller
+// needs the new API key, and the log says why the model does not serve.
+func (s *seeder) start() {
+	if s.err != nil {
+		return
+	}
+	savepoint, err := s.tx.Begin(s.ctx)
+	if err != nil {
+		s.err = err
+		return
+	}
+	in := seeder{ctx: s.ctx, tx: savepoint}
 	// The oldest is the one of the seed: the price does not count for a later one.
 	theRoute := " WHERE id = (SELECT id FROM model_routes WHERE model_id = " + seededModel + " AND provider_model_id = " + seededProviderModel +
 		" ORDER BY created_at, id LIMIT 1) AND NOT EXISTS (SELECT FROM model_routes o WHERE o.model_id = model_routes.model_id AND o.status = 'active')"
-	s.exec("UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed', last_probe_error = NULL, updated_at = now()" + theRoute)
-	s.exec("UPDATE model_routes SET status = 'active', updated_at = now()" + theRoute)
-	s.exec("UPDATE models SET status = 'active', updated_at = now() WHERE id = " + seededModel + " AND status IN ('draft', 'disabled')")
+	in.exec("UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed', last_probe_error = NULL, updated_at = now()" + theRoute)
+	in.exec("UPDATE model_routes SET status = 'active', updated_at = now()" + theRoute)
+	in.exec("UPDATE models SET status = 'active', updated_at = now() WHERE id = " + seededModel + " AND status IN ('draft', 'disabled')")
+	if in.err == nil {
+		s.err = savepoint.Commit(s.ctx)
+		return
+	}
+	s.err = savepoint.Rollback(s.ctx)
+	var refusal *pgconn.PgError
+	if !errors.As(in.err, &refusal) || refusal.Code != checkViolation ||
+		refusal.ConstraintName != "model_routes_activation" && refusal.ConstraintName != "models_activation" {
+		s.err = in.err
+	} else if s.err == nil {
+		slog.WarnContext(s.ctx, "the seeded model does not serve", "reason", refusal.Message)
+	}
 }
+
+const checkViolation = "23514"
 
 // repair makes a database usable again that the seed filled earlier: migration 0018 stops a route that no
 // probe has passed, a test may have withdrawn the output cap, and a rate grows too old.

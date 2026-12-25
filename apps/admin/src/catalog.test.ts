@@ -1,6 +1,6 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
 import {
-  buttons, callsOf, enter, field, id, list, model, modelRoute, ok, open, page, press, problem, provider, providerModel,
+  button, buttons, callsOf, enter, field, focused, id, later, list, model, modelRoute, ok, open, page, press, problem, provider, providerModel,
   type Reply, serve, settle, signedIn, submit, tick, time,
 } from './testing/console';
 
@@ -8,9 +8,6 @@ const providerPath = `/admin/v1/providers/${id('10')}`;
 const providerModelPath = `/admin/v1/provider-models/${id('11')}`;
 const modelPath = `/admin/v1/models/${id('13')}`;
 const routePath = `/admin/v1/routes/${id('12')}`;
-
-const button = (name: string) =>
-  [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === name);
 
 test('the name of a provider in the gateway is asked for twice, because it stays', async () => {
   signedIn();
@@ -138,15 +135,24 @@ test('an embedding model has no limit of its output', async () => {
   });
 });
 
+/** The time of a change has microseconds, which a Date would lose. */
+const seen = '2026-01-02T03:04:05.123456Z';
+const seenAfter = (writes: number) => `2026-01-02T03:04:05.12346${String(writes)}Z`;
+
 /** Opens the provider model, whose active routes are given. */
 async function openProviderModel(changed: Parameters<typeof providerModel>[0] = {}, active = [modelRoute()]) {
-  let now = providerModel(changed);
+  let now = providerModel({ updated_at: seen, ...changed });
+  let writes = 0;
   signedIn();
   serve({
     [`GET ${providerModelPath}`]: () => ok(now),
     'GET /admin/v1/routes': () => list(active),
     [`PATCH ${providerModelPath}`]: ({ body }) => {
-      now = { ...now, ...(body as object) };
+      const { seen_updated_at, ...change } = body as { seen_updated_at: string };
+      if (seen_updated_at !== now.updated_at) {
+        return problem(409, 'conflict');
+      }
+      now = { ...now, ...change, updated_at: seenAfter(++writes) };
       return ok({ ...now, stopped_routes: active.map((route) => route.id) });
     },
   });
@@ -173,7 +179,10 @@ test('a change that takes the verification back asks first, and names the routes
   await submit('Save the changes');
   await press('Yes, change it');
   expect(patches()).toEqual([
-    { max_output_tokens: 8192, capabilities: { streaming: true, sampling: true, tools: true }, reason: evidence },
+    {
+      max_output_tokens: 8192, capabilities: { streaming: true, sampling: true, tools: true }, reason: evidence,
+      seen_updated_at: seen,
+    },
   ]);
   expect(page()).toContain('The change stopped this route:');
   expect(document.querySelector('[role=alertdialog]')).toBeNull();
@@ -184,7 +193,9 @@ test('a change that only narrows, and one of a model without a verification, is 
   await enter({ 'Most output tokens of an answer': '2048', 'Reason for the change, and where the evidence is': evidence });
   await tick('Sampling');
   await submit('Save the changes');
-  expect(patches()).toEqual([{ max_output_tokens: 2048, capabilities: { streaming: true }, reason: evidence }]);
+  expect(patches()).toEqual([
+    { max_output_tokens: 2048, capabilities: { streaming: true }, reason: evidence, seen_updated_at: seen },
+  ]);
 
   await openProviderModel({ usage_reliability: 'unverified', cap_verified: false }, []);
   await enter({ 'Reason for the change, and where the evidence is': evidence });
@@ -202,15 +213,15 @@ test('nothing is sent when nothing changed', async () => {
   expect(page()).toContain('There is nothing to change.');
 });
 
-test('each verification is a request of its own, with the reason alone', async () => {
+test('each verification is a request of its own, about the values that were read', async () => {
   await openProviderModel({ usage_reliability: 'unverified', cap_verified: false });
   await enter({ 'How it was shown that the provider reports the usage correctly': evidence });
   await submit('Call the usage reports verified');
   await enter({ 'How it was shown that the provider keeps the output cap': evidence });
   await submit('Call the output cap verified');
   expect(patches()).toEqual([
-    { usage_reliability: 'verified', reason: evidence },
-    { cap_verified: true, reason: evidence },
+    { usage_reliability: 'verified', reason: evidence, seen_updated_at: seen },
+    { cap_verified: true, reason: evidence, seen_updated_at: seenAfter(1) },
   ]);
   expect(buttons()).toContain('Withdraw the verification of the output cap');
 });
@@ -226,19 +237,19 @@ test.each([
   expect(page()).toContain('This active route stops at once');
   expect(page()).not.toContain('Both verifications,');
   await press('Yes, change it');
-  expect(patches()).toEqual([{ ...change, reason: evidence }]);
+  expect(patches()).toEqual([{ ...change, reason: evidence, seen_updated_at: seen }]);
 });
 
 test('disabling asks when a route is active, deprecating does not', async () => {
   await openProviderModel();
   await enter({ Status: 'deprecated', 'Reason for the status': evidence });
   await submit('Change the status');
-  expect(patches()).toEqual([{ status: 'deprecated', reason: evidence }]);
+  expect(patches()).toEqual([{ status: 'deprecated', reason: evidence, seen_updated_at: seen }]);
   await enter({ Status: 'disabled', 'Reason for the status': evidence });
   await submit('Change the status');
   expect(patches()).toHaveLength(1);
   await press('Yes, change it');
-  expect(patches()[1]).toEqual({ status: 'disabled', reason: evidence });
+  expect(patches()[1]).toEqual({ status: 'disabled', reason: evidence, seen_updated_at: seenAfter(1) });
 });
 
 test('a refusal after the second question is shown, and can be repeated', async () => {
@@ -253,6 +264,110 @@ test('a refusal after the second question is shown, and can be repeated', async 
   expect(page()).toContain('reason Is too short.');
   await press('Go back');
   expect(field('Why the output cap does not hold').value).toBe('short');
+  await submit('Withdraw the verification of the output cap');
+  expect(page()).not.toContain('Is too short.'); // nothing was sent for this question
+});
+
+const capReason = 'How it was shown that the provider keeps the output cap';
+
+test('a verification of values that somebody else changed is refused, and the new ones are shown', async () => {
+  await openProviderModel({ usage_reliability: 'unverified', cap_verified: false }, []);
+  const theirs = providerModel({ usage_reliability: 'verified', cap_verified: false, max_output_tokens: 2048, updated_at: seenAfter(9) });
+  serve({ [`GET ${providerModelPath}`]: () => ok(theirs) });
+  await enter({ [capReason]: evidence });
+  // The server has the new state; what this page read is older.
+  serve({
+    [`PATCH ${providerModelPath}`]: ({ body }) =>
+      (body as { seen_updated_at: string }).seen_updated_at === theirs.updated_at
+        ? ok({ ...theirs, cap_verified: true, stopped_routes: [] })
+        : problem(409, 'conflict'),
+  });
+  await submit('Call the output cap verified');
+  expect(page()).toContain('Title of conflict');
+  expect(page()).toContain('Most output tokens 2,048');
+  expect(field(capReason).value).toBe(evidence);
+  expect(focused()).toBe('Nothing was changed. These are the values of now.');
+  await submit('Call the output cap verified');
+  expect(patches().map((body) => (body as { seen_updated_at: string }).seen_updated_at)).toEqual([seen, seenAfter(9)]);
+  expect(page()).not.toContain('Title of conflict');
+});
+
+test('the message stays when the change of somebody else has replaced the form', async () => {
+  await openProviderModel({ usage_reliability: 'unverified' }, []);
+  serve({
+    [`GET ${providerModelPath}`]: () => ok(providerModel({ updated_at: seenAfter(9) })),
+    [`PATCH ${providerModelPath}`]: () => problem(409, 'conflict'),
+  });
+  await enter({ 'How it was shown that the provider reports the usage correctly': evidence });
+  await submit('Call the usage reports verified');
+  expect(buttons()).toContain('Withdraw the verification of the usage reports');
+  expect(page()).toContain('Title of conflict');
+});
+
+test('an open question keeps the time of what it asked about, and closes when that has changed', async () => {
+  await openProviderModel();
+  await enter({ 'Why the output cap does not hold': evidence });
+  await submit('Withdraw the verification of the output cap');
+  serve({
+    [`GET ${providerModelPath}`]: () => ok(providerModel({ max_output_tokens: 2048, updated_at: seenAfter(9) })),
+    [`PATCH ${providerModelPath}`]: () => problem(409, 'conflict'),
+  });
+  await press('Yes, change it');
+  expect(patches()).toEqual([{ cap_verified: false, reason: evidence, seen_updated_at: seen }]);
+  expect(document.querySelector('[role=alertdialog]')).toBeNull(); // its values no longer hold
+  expect(page()).toContain('Title of conflict');
+  expect(page()).toContain('Most output tokens 2,048');
+  expect(field('Why the output cap does not hold').value).toBe(evidence);
+});
+
+test('nobody can go back while a change of a provider model runs, and its refusal is seen', async () => {
+  const patch = later();
+  await openProviderModel();
+  serve({ [`PATCH ${providerModelPath}`]: () => patch.reply });
+  await enter({ 'Why the output cap does not hold': evidence });
+  await submit('Withdraw the verification of the output cap');
+  await press('Yes, change it');
+  expect(button('Go back').disabled).toBe(true);
+  await patch.arrive(problem(503, 'service_unavailable'));
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('Title of service_unavailable');
+});
+
+test.each([
+  ['Why the usage reports are not reliable', 'Withdraw the verification of the usage reports', 'Usage reports'],
+  ['Why the output cap does not hold', 'Withdraw the verification of the output cap', 'Output cap'],
+  ['Reason for the status', 'Change the status', 'Status'],
+  ['Reason for the change, and where the evidence is', 'Save the changes', 'Limits and capabilities'],
+])('%s: the focus goes back to the form, and after the change to what became of it', async (label, name, heading) => {
+  await openProviderModel();
+  await enter({ [label]: evidence, Status: 'disabled', 'Most output tokens of an answer': '8192' });
+  await submit(name);
+  await press('Go back');
+  expect(focused()).toBe(heading);
+  await submit(name);
+  await press('Yes, change it');
+  expect(focused()).toContain('The provider model is changed');
+});
+
+test('disabling a provider: the refusal is in the question, once, and the focus is not lost', async () => {
+  let refused = true;
+  signedIn();
+  serve({
+    [`GET ${providerPath}`]: () => ok(provider()),
+    'GET /admin/v1/routes': () => list([]),
+    [`PATCH ${providerPath}`]: () =>
+      refused ? problem(503, 'service_unavailable') : ok({ ...provider({ status: 'disabled' }), stopped_routes: [] }),
+  });
+  await open(`#/providers/${id('10')}`);
+  await submit('Disable the provider');
+  await press('Yes, disable the provider');
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('Title of service_unavailable');
+  await press('Go back');
+  expect(focused()).toBe('Disable');
+  await submit('Disable the provider');
+  expect(page()).not.toContain('Title of service_unavailable');
+  refused = false;
+  await press('Yes, disable the provider');
+  expect(focused()).toBe('The provider is changed.');
 });
 
 test('a model is created as a draft, and shows the next step', async () => {
@@ -280,7 +395,7 @@ test('a model cannot be activated while a condition is open', async () => {
   expect(page()).toContain('Open: the model has an active route');
   expect(page()).toContain('The model has no route.');
   expect(page()).toContain('Make the route first');
-  expect(button('Activate the model')?.disabled).toBe(true);
+  expect(button('Activate the model').disabled).toBe(true);
   expect(buttons()).not.toContain('Deprecate the model');
 });
 
@@ -297,7 +412,7 @@ test('a model is activated when every condition is met', async () => {
   await open(`#/models/${id('13')}`);
   expect(page()).toContain('Met: the output cap is verified');
   expect(page()).not.toContain('Open:');
-  expect(button('Activate the model')?.disabled).toBe(false);
+  expect(button('Activate the model').disabled).toBe(false);
   await submit('Activate the model');
   await submit('Deprecate the model');
   await submit('Disable the model');
@@ -323,7 +438,7 @@ test('when a condition was lost meanwhile, the refusal names every reason and th
   expect(alert).toContain('Nobody has verified that the provider reports the usage correctly.');
   expect(alert).toContain('Nobody has verified that the provider keeps the output cap.');
   expect(page()).toContain('Open: the usage reports are verified');
-  expect(button('Activate the model')?.disabled).toBe(true);
+  expect(button('Activate the model').disabled).toBe(true);
 });
 
 test('an active model that nobody can use says so', async () => {
@@ -397,7 +512,7 @@ test('a probe is read again every 3 seconds until it has a result, which opens t
   const reads = () => callsOf(`GET ${routePath}`).length;
   await wait(9);
   expect(reads()).toBe(1); // no probe is open
-  expect(button('Start the route')?.disabled).toBe(true);
+  expect(button('Start the route').disabled).toBe(true);
 
   await submit('Probe the route');
   expect(buttons()).not.toContain('Probe the route');
@@ -409,7 +524,7 @@ test('a probe is read again every 3 seconds until it has a result, which opens t
   await wait(9);
   expect(reads()).toBe(4);
 
-  expect(button('Start the route')?.disabled).toBe(false);
+  expect(button('Start the route').disabled).toBe(false);
   await submit('Start the route');
   expect(callsOf(`PATCH ${routePath}`)[0]?.body).toEqual({ status: 'active' });
   expect(page()).toContain('The route is active.');
@@ -458,6 +573,53 @@ test('a slow answer is not asked for a second time', async () => {
   expect(page()).toContain('The gateway refused the call before a provider was asked.');
 });
 
+test.each([
+  ['Stop the route', 'active', 'disabled', 'The route is stopped.'],
+  ['Start the route', 'disabled', 'active', 'The route is active.'],
+] as const)('%s: a read that began before it does not bring the old status back', async (name, before, after, said) => {
+  const wait = clock();
+  const late = later();
+  let first = true;
+  signedIn();
+  serve({
+    [`GET ${routePath}`]: () => {
+      if (first) {
+        first = false;
+        return ok(modelRoute({ status: before, probe: requested('running') }));
+      }
+      return late.reply;
+    },
+    [`PATCH ${routePath}`]: () => ok(modelRoute({ status: after, probe: requested('running') })),
+  });
+  await open(`#/routes/${id('12')}`);
+  await wait(3);
+  await submit(name);
+  await late.arrive(ok(modelRoute({ status: before, probe: requested('passed') })));
+  expect(page()).toContain(`Status ${after}`);
+  expect(page()).toContain(said);
+});
+
+test('after a refusal the route is read again, also while an older read is on its way', async () => {
+  const wait = clock();
+  const late = later();
+  const answers = [
+    () => ok(modelRoute({ status: 'disabled', probe: requested('running') })),
+    () => late.reply,
+    () => ok(modelRoute({ status: 'disabled', unmet: ['cap_not_verified'], probe: requested('running') })),
+  ];
+  signedIn();
+  serve({
+    [`GET ${routePath}`]: () => answers.shift()?.() ?? problem(500, 'internal_error'),
+    [`PATCH ${routePath}`]: () => problem(409, 'activation_rule_not_met', { unmet: ['cap_not_verified'] }),
+  });
+  await open(`#/routes/${id('12')}`);
+  await wait(3);
+  await submit('Start the route');
+  await late.arrive(ok(modelRoute({ status: 'disabled', probe: requested('running') })));
+  expect(page()).toContain('Title of activation_rule_not_met');
+  expect(page()).toContain('Open: the output cap is verified');
+});
+
 test('too many probes: the refusal says when to try again', async () => {
   signedIn();
   serve({
@@ -491,7 +653,7 @@ test('a condition that this page does not know is open, never met', async () => 
   serve({ [`GET ${routePath}`]: () => ok({ ...modelRoute({ status: 'disabled' }), unmet: ['a_new_rule'] }) });
   await open(`#/routes/${id('12')}`);
   expect(page()).toContain('Open: a_new_rule');
-  expect(button('Start the route')?.disabled).toBe(true);
+  expect(button('Start the route').disabled).toBe(true);
 });
 
 test('another active route of the model is a conflict that is shown', async () => {
@@ -520,5 +682,5 @@ test('a condition that was lost before the start is shown after the refusal', as
   await submit('Start the route');
   expect(page()).toContain('Title of activation_rule_not_met.');
   expect(page()).toContain('Open: a check passed within the last hour');
-  expect(button('Start the route')?.disabled).toBe(true);
+  expect(button('Start the route').disabled).toBe(true);
 });

@@ -6,7 +6,11 @@ import { serverNow } from '../lib/clock';
 import ThingLink from './ThingLink.vue';
 
 /** The cells that every version has: status, beginning, end and approval. */
-const { version } = defineProps<{ version: Version }>();
+const { version } = defineProps<{
+  version: Version;
+  /** The form for a withdrawal is open. Another one would hide what becomes of it. */
+  locked: boolean;
+}>();
 const emit = defineEmits<{ withdraw: [] }>();
 
 const inTime = () => Date.parse(lastWithdrawal(version)) > serverNow();
@@ -23,6 +27,7 @@ const inTime = () => Date.parse(lastWithdrawal(version)) > serverNow();
           v-if="may('prices.approve')"
           type="button"
           class="quiet"
+          :disabled="locked"
           @click="emit('withdraw')"
         >
           Withdraw

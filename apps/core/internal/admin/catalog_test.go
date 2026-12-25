@@ -104,8 +104,11 @@ func TestStaffPutAModelIntoTheCatalog(t *testing.T) {
 	const why = "The evidence is in a test."
 	b.want(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"cap_verified": true}), 422, "validation_failed")
 	b.want(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"cap_verified": true, "status": "active", "reason": why}), 422, "validation_failed")
-	b.wantSchema(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"cap_verified": true, "reason": why}), 200, "ProviderModel", "stopped_routes")
-	b.wantSchema(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"usage_reliability": "verified", "reason": why}), 200, "ProviderModel", "stopped_routes")
+	b.want(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"cap_verified": true, "reason": why}), 422, "validation_failed")
+	read := b.wantSchema(b.do("GET", "/provider-models/"+providerModel, nil), 200, "ProviderModel")["updated_at"]
+	verified := b.wantSchema(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"cap_verified": true, "seen_updated_at": read, "reason": why}), 200, "ProviderModel", "stopped_routes")
+	b.want(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"usage_reliability": "verified", "seen_updated_at": read, "reason": why}), 409, "conflict")
+	b.wantSchema(b.do("PATCH", "/provider-models/"+providerModel, map[string]any{"usage_reliability": "verified", "seen_updated_at": verified["updated_at"], "reason": why}), 200, "ProviderModel", "stopped_routes")
 	probed := b.wantSchema(b.do("POST", "/routes/"+route+"/probe", nil), 202, "Route")
 	probe, _ := probed["probe"].(map[string]any)
 	if fields := slices.Sorted(maps.Keys(probe)); !slices.Equal(fields, requiredBy(t, "Probe")) || probe["status"] != "queued" {

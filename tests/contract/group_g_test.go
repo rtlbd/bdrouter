@@ -307,7 +307,9 @@ func TestG_CT29_Requests(t *testing.T) {
 		t.Parallel()
 		s := bShared(t)
 		// A model writes the fields in the order in which a schema names them.
-		order, want, same := object{}, object{}, object{}
+		// Core has to know that the text of parameters does not arrive as it was sent, while the text of the
+		// schema of an answer does: apps/core/api/openapi/inference.yaml says so.
+		order, want, same, sameWanted := object{}, object{}, object{}, object{}
 		for provider, model := range aInOrder(gProviders) {
 			for name, fields := range aInOrder(map[string]object{
 				"parameters": gTools(gSchema, nil), "response_format": gFormat(nil),
@@ -316,11 +318,11 @@ func TestG_CT29_Requests(t *testing.T) {
 				gSend(t, s, id, gBody(id, model, false, fields))
 				text := gSentText(t, s, id, name)
 				want[provider+"_"+name], order[provider+"_"+name] = gFields(gSchema), gFields(text)
-				same[provider+"_"+name] = text == gCompact(t, gSchema)
+				same[provider+"_"+name], sameWanted[provider+"_"+name] = text == gCompact(t, gSchema), name == "response_format"
 			}
 		}
 		r.Equal("the_fields_of_a_schema_keep_their_order", want, order)
-		r.Observe("the_text_of_a_schema_is_the_same", same)
+		r.Equal("the_text_of_a_schema_is_the_same", sameWanted, same)
 
 		// What gets lost or changed without a report. Core refuses each of them, or has to.
 		for name, extra := range aInOrder(map[string]string{
@@ -352,6 +354,42 @@ func TestG_CT29_Requests(t *testing.T) {
 			}
 		}
 		r.Observe("numbers_of_an_enum_12345678901234567890_1.0_1e2_9007199254740993", literal)
+
+		// Core sends the numbers of parameters in the form in which Bifrost writes them, so that it counts
+		// what arrives (parameters in apps/core/internal/inference/tools.go).
+		const written = `{"type":"object","properties":{"n":{"enum":[100000000000000000000,900000000000000000000,1e+21,1e+23,0.000001,1e-7,` +
+			`1e+300,5e-324,0.30000000000000004,9007199254740992,-2.5,0]}}}`
+		arrives, wanted := object{}, object{}
+		for provider, model := range aInOrder(gProviders) {
+			for _, stream := range []bool{false, true} {
+				name := provider + "_" + gWire(stream)
+				id := "ct29-written-" + name
+				gSend(t, s, id, gBody(id, model, stream, gTools(written, nil)))
+				wanted[name], arrives[name] = written, gSentText(t, s, id, "parameters")
+			}
+		}
+		r.Equal("numbers_of_parameters_in_the_form_of_Core_arrive_as_they_were_sent", wanted, arrives)
+
+		// A number that no float64 can hold is refused before a provider is asked, in a way that Core reads as
+		// a fault of the gateway. So Core refuses it itself (numbersInRange in the same file).
+		refused, wanted := object{}, object{}
+		for number, passes := range aInOrder(map[string]bool{"1e308": true, "1e-400": true, "1e309": false, "-1e400": false}) {
+			schema := object{"schema": json.RawMessage(`{"type":"object","properties":{"n":{"type":"number","maximum":` + number + `}}}`)}
+			for provider, model := range aInOrder(gProviders) {
+				for _, stream := range []bool{false, true} {
+					name := strings.Join([]string{number, provider, gWire(stream)}, "_")
+					id := "ct29-range-" + name
+					answer := s.Send(t, harness.Request{Body: gBody(id, model, stream, gFormat(schema))})
+					refused[name] = object{"status": answer.Status, "upstream_requests": len(s.Mock.Requests(t, id))}
+					wanted[name] = object{"status": 400, "upstream_requests": 0}
+					if passes {
+						wanted[name] = object{"status": 200, "upstream_requests": 1}
+					}
+				}
+			}
+		}
+		r.Equal("a_number_out_of_range_in_the_schema_of_an_answer_is_refused_before_the_provider", wanted, refused)
+
 		nothing := object{}
 		for provider, model := range aInOrder(gProviders) {
 			id := "ct29-empty-" + provider

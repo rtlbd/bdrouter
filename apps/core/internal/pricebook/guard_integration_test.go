@@ -5,6 +5,10 @@ package pricebook
 import (
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/bdrouter/apps/core/internal/approvals"
+	"github.com/rtlbd/bdrouter/apps/core/internal/catalog/catalogtest"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/ids"
 	"github.com/rtlbd/bdrouter/apps/core/internal/platform/problem"
 )
@@ -155,21 +159,198 @@ func TestBelowCost(t *testing.T) {
 	f.wantReasons(lower, belowCost)
 	expect("two people", func() error { return f.approveByTwo(lower) }, 1)
 
-	// Only what customers can use counts.
+	// A route that is stopped counts as well, but only for the change that makes its loss: the same loss at
+	// a renewed rate is no news.
 	f.exec("UPDATE model_routes SET status = 'disabled' WHERE id = $1", m.RouteID)
-	expect("no active route", func() error { return f.approveAlone(f.ask(fxRate("125", 0))) }, 0)
-	expect("no active route, list price", func() error { return f.approveAlone(f.ask(modelPrice(m, "99"))) }, 0)
+	expect("no active route, the same loss", func() error { return f.approveAlone(f.ask(fxRate("125.0000000003", 100))) }, 0)
+	rate, price := f.ask(fxRate("125", 0)), f.ask(modelPrice(m, "99"))
+	f.wantReasons(rate, belowCost)
+	f.wantReasons(price, belowCost)
+	expect("no active route, two people", func() error { return f.approveByTwo(rate) }, 1)
+	expect("no active route, two people, list price", func() error { return f.approveByTwo(price) }, 1)
+	dearer := f.ask(providerPrice(m, "105"))
+	if r := f.review(dearer); !r.BelowCost || r.BeyondGuardRail || r.MarginBps != nil || r.MarginModel != nil ||
+		len(*r.OtherRoutes) != 1 || !(*r.OtherRoutes)[0].BelowCost || (*r.OtherRoutes)[0].ModelSlug != m.Slug || *(*r.OtherRoutes)[0].MarginBps != -607 {
+		t.Errorf("got %+v, %+v", r, *r.OtherRoutes)
+	}
+	expect("no active route, a provider asks for more", func() error { return f.approveAlone(dearer) }, 1)
 
-	// A plan is judged with what will be in force when it begins.
+	// A plan is judged with what will be in force when it begins, and with what is planned after that.
 	planned := f.model("100", "101")
 	costs := providerPrice(planned, "104")
 	costs.EffectiveFrom = f.in("1 day")
 	expect("a planned cost", func() error { return f.approveAlone(f.ask(costs)) }, 1)
-	now, later := f.ask(modelPrice(planned, "101")), modelPrice(planned, "101")
+	now, later, short := f.ask(modelPrice(planned, "101")), modelPrice(planned, "101"), modelPrice(planned, "103.9")
 	later.EffectiveFrom = f.in("2 days")
-	if f.review(now).BelowCost || !f.review(f.ask(later)).BelowCost {
-		t.Error("the planned cost counts before it begins, or not when it has begun")
+	if !f.review(now).BelowCost || !f.review(f.ask(later)).BelowCost || !f.review(f.ask(short)).BelowCost || f.review(f.ask(modelPrice(planned, "104"))).BelowCost {
+		t.Error("the planned cost does not count for a price that is in force when it begins")
 	}
+	expect("the same loss, not a larger one", func() error { return f.approveAlone(now) }, 1)
+}
+
+// setRoute is what one catalog user does alone, as the role of staff.
+func (f *fixture) setRoute(m catalogtest.Model, status string) error {
+	f.Helper()
+	if status == "active" {
+		f.exec("UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed' WHERE id = $1", m.RouteID)
+	}
+	_, err := f.pool.Exec(f.Context(), "UPDATE model_routes SET status = $2, updated_at = now() WHERE id = $1", m.RouteID, status)
+	return err
+}
+
+// wantNoStart checks that the route is refused only because of its price.
+func (f *fixture) wantNoStart(m catalogtest.Model, what string) {
+	f.Helper()
+	f.want("{price_not_confirmed}", what, "SELECT route_unmet($1, true)", m.RouteID)
+	if f.setRoute(m, "active") == nil {
+		f.Errorf("%s: the route started", what)
+	}
+}
+
+// One person cannot stop a route to get around the refusal, and start it again after it.
+func TestOnePersonDoesNotStopARouteToSellBelowCost(t *testing.T) {
+	f := setup(t)
+	m := f.model("100", "101")
+	f.wantReasons(f.ask(modelPrice(m, "96")), belowCost)
+	f.wantErr(f.setRoute(m, "disabled"), nil, "stop")
+	f.wantReasons(f.ask(modelPrice(m, "96")), belowCost)
+	f.wantErr(f.setRoute(m, "active"), nil, "with the old price it starts")
+}
+
+// Nobody agreed on a loss when the cost rose while the route was stopped. The way back is that two people
+// approve the same list price again.
+func TestARouteThatWouldLoseStartsOnlyWhenTwoPeopleAgree(t *testing.T) {
+	f := setup(t)
+	m := f.model("1", "2")
+	f.wantErr(f.setRoute(m, "disabled"), nil, "stop")
+	a := f.ask(providerPrice(m, "10"))
+	if r := f.review(a); !r.BelowCost || r.MarginBps != nil || r.MarginModel != nil || len(*r.OtherRoutes) != 1 ||
+		!(*r.OtherRoutes)[0].BelowCost || *(*r.OtherRoutes)[0].MarginBps != -40000 {
+		t.Errorf("got %+v", r)
+	}
+	f.wantErr(f.approveByTwo(a), nil, "two people record the cost")
+	f.want("true", "the audit row", "SELECT after->>'below_cost' FROM audit_logs WHERE target_id = $1 AND action = 'approval_request.approved'", a.ID.String())
+	if f.alerts(belowCost) != 1 {
+		t.Errorf("%d alerts", f.alerts(belowCost))
+	}
+	f.wantNoStart(m, "after the cost rose")
+	f.wantErr(f.approveAlone(f.ask(modelPrice(m, "2"))), nil, "one person approves the same price")
+	f.wantNoStart(m, "after one person alone")
+	f.agree(modelPrice(m, "2"))
+	f.wantErr(f.setRoute(m, "active"), nil, "start after two people agreed")
+}
+
+// The ordinary way to a new model is a route, the first two prices and a start. All of it is judged,
+// although no route is active.
+func TestTheFirstPricesOfAModel(t *testing.T) {
+	f := setup(t)
+	m := f.model()
+	f.wantErr(f.setRoute(m, "disabled"), nil, "stop")
+	f.agree(modelPrice(m, "2"))
+	a := f.ask(providerPrice(m, "10"))
+	if r := f.review(a); !r.BelowCost || len(*r.OtherRoutes) != 1 || !(*r.OtherRoutes)[0].BelowCost {
+		t.Errorf("got %+v", r)
+	}
+	f.wantErr(f.approveByTwo(a), nil, "two people")
+	f.want("1", "alerts", "SELECT $1::int", f.alerts(belowCost))
+	f.wantNoStart(m, "with a cost above the price")
+
+	// The provider asks a fee for each request, and the list price has none: no percentage says how bad it is.
+	other, fee := f.model(), "0.05"
+	f.wantErr(f.setRoute(other, "disabled"), nil, "stop")
+	charged := providerPrice(other, "2")
+	charged.PerRequest = &fee
+	f.agree(charged)
+	without := f.ask(modelPrice(other, "2.5"))
+	r := f.review(without)
+	if !r.BelowCost || r.MarginBps != nil || r.MarginModel != nil || len(*r.OtherRoutes) != 1 ||
+		!(*r.OtherRoutes)[0].BelowCost || (*r.OtherRoutes)[0].MarginBps != nil {
+		t.Errorf("got %+v, %+v", r, *r.OtherRoutes)
+	}
+	f.wantErr(f.setRoute(other, "active"), nil, "start") // nothing is sold without a price
+	r = f.review(without)
+	if !r.BelowCost || r.MarginBps != nil || r.MarginModel == nil || *r.MarginModel != other.Slug || len(*r.OtherRoutes) != 0 {
+		t.Errorf("on an active route: got %+v", r)
+	}
+}
+
+// One person cannot lower a price below a cost that is planned, or a spread below a cost and a price that are.
+func TestAPlannedLossNeedsASecondPerson(t *testing.T) {
+	f := setup(t)
+	m := f.model("100", "110")
+	dearer := providerPrice(m, "108")
+	dearer.EffectiveFrom = f.in("1 day")
+	f.agree(dearer)
+	a := f.ask(modelPrice(m, "104.5"))
+	f.wantReasons(a, belowCost)
+	if r := f.review(a); !r.BelowCost || *r.MarginBps != -335 {
+		t.Errorf("got %+v", r)
+	}
+	f.want("0", "alerts", "SELECT $1::int", f.alerts(belowCost))
+	f.wantErr(f.approveByTwo(a), nil, "two people")
+	f.want("1", "alerts", "SELECT $1::int", f.alerts(belowCost))
+
+	f.agree(fxRate("125", 400)) // it covers 104.5 against 108
+	f.wantReasons(f.ask(fxRate("125", 300)), belowCost)
+}
+
+// One person may always withdraw a plan. When what goes on sells below cost, staff are told.
+func TestAWithdrawalThatLeavesALoss(t *testing.T) {
+	f := setup(t)
+	m := f.model("100", "110")
+	list, cost := modelPrice(m, "300"), providerPrice(m, "250")
+	list.EffectiveFrom = f.in("1 day")
+	cost.EffectiveFrom = list.EffectiveFrom
+	planned := func(a approvals.Approval) uuid.UUID {
+		t.Helper()
+		got, err := f.ModelPrices(t.Context(), Filter{ApprovalRequestID: &a.ID}, page)
+		if err != nil || len(got.Data) != 1 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		return got.Data[0].ID
+	}
+	mark := func(want string, id uuid.UUID) {
+		t.Helper()
+		f.want("plan_withdrawn"+want, "the audit row",
+			"SELECT concat(split_part(action, '.', 2), ' ' || (after->>'below_cost')) FROM audit_logs WHERE target_id = $1", id.String())
+	}
+
+	harmless := planned(f.agree(list)) // before the cost is planned
+	if _, err := f.WithdrawModelPrice(t.Context(), client, f.alone, nil, harmless, "x"); err != nil {
+		t.Fatal(err)
+	}
+	mark("", harmless)
+	f.want("0", "alerts", "SELECT $1::int", f.alerts(belowCost))
+
+	half := planned(f.agree(list))
+	f.agree(cost)
+	f.want("0", "alerts", "SELECT $1::int", f.alerts(belowCost))
+	if _, err := f.WithdrawModelPrice(t.Context(), client, f.alone, nil, half, "x"); err != nil {
+		t.Fatal(err)
+	}
+	mark(" true", half)
+	f.want("1", "alerts", "SELECT $1::int", f.alerts(belowCost))
+	f.want("2", "withdrawals", "SELECT $1::int", f.alerts("plan_withdrawn"))
+	f.wantErr(f.setRoute(m, "disabled"), nil, "stop")
+	f.wantNoStart(m, "with a planned loss")
+
+	// The same with a planned spread that a planned cost needs.
+	covered := f.model("100", "110")
+	rate, dearer := fxRate("125", 1000), providerPrice(covered, "115")
+	rate.EffectiveFrom = f.in("12 hours")
+	dearer.EffectiveFrom = rate.EffectiveFrom
+	a := f.agree(rate)
+	f.agree(dearer)
+	f.want("1", "alerts", "SELECT $1::int", f.alerts(belowCost))
+	got, err := f.FXRates(t.Context(), Filter{ApprovalRequestID: &a.ID}, page)
+	if err != nil || len(got.Data) != 1 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if _, err := f.WithdrawFXRate(t.Context(), client, f.alone, nil, got.Data[0].ID, "x"); err != nil {
+		t.Fatal(err)
+	}
+	mark(" true", got.Data[0].ID)
+	f.want("2", "alerts", "SELECT $1::int", f.alerts(belowCost))
 }
 
 // The limit of the guard rail is the one of the setting, at the time of the decision.

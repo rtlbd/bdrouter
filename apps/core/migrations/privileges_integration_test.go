@@ -238,7 +238,7 @@ finish_route_probe(uuid,uuid,text) definer worker
 keep_decided_request()
 keep_version_immutable()
 model_unmet(uuid) staff
-record_route_check(uuid,text) definer worker
+record_route_check(uuid,timestamp with time zone,text) definer worker
 refuse_ledger_type()
 reject_change()
 require_approved_request()
@@ -444,7 +444,7 @@ func TestTheRoleOfStaffDoesNotActForCustomers(t *testing.T) {
 		"delete the events":        "SELECT delete_expired_security_events()",
 		"withdraw an output cap":   "SELECT withdraw_output_cap(gen_random_uuid(), 'cap_not_enforced')",
 		"end a probe":              "SELECT finish_route_probe(gen_random_uuid(), gen_random_uuid(), NULL)",
-		"store a check":            "SELECT record_route_check(gen_random_uuid(), NULL)",
+		"store a check":            "SELECT record_route_check(gen_random_uuid(), now(), NULL)",
 		"say that a probe passed":  "INSERT INTO route_probes (id, route_id, requested_by, status) SELECT gen_random_uuid(), r.id, s.id, 'passed' FROM model_routes r, staff_users s",
 		"change a probe":           "UPDATE route_probes SET status = 'passed'",
 		"say that a route is fit":  "UPDATE model_routes SET last_probe_at = now(), last_probe_status = 'passed'",

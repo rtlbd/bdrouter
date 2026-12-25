@@ -27,6 +27,7 @@ const (
 	probeLease   = 2 * time.Minute  // longer than the call and storing its result
 	askTimeout   = 30 * time.Second // of a question to the gateway that calls no provider
 	readTimeout  = 30 * time.Second // of a read of the database
+	drainTimeout = time.Second      // of the read of drain mode, before an alert
 	writeTimeout = 5 * time.Second  // of a result, also when the process has to stop
 	alertRepeat  = time.Hour        // while a condition lasts
 )

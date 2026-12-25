@@ -212,10 +212,11 @@ func secondRoute(t *testing.T) string {
 	t.Helper()
 	staff := theStaff(t)
 	const why = "The mock upstream answers any name."
-	providerModel := staff.must(t, "POST", "/provider-models", object{
+	made := staff.must(t, "POST", "/provider-models", object{
 		"provider_id": idOf(t, "providers WHERE slug = 'mock-upstream'"), "upstream_model_id": secondModel, "modality": "chat",
 		"max_output_tokens": 4096, "default_output_cap": 1024, "capabilities": object{"streaming": true},
-	}, http.StatusCreated, "").field("id")
+	}, http.StatusCreated, "")
+	providerModel := made.field("id")
 	model := staff.must(t, "POST", "/models", object{"slug": secondModel, "display_name": "Mock chat 2", "modality": "chat", "visibility": "public"}, http.StatusCreated, "").field("id")
 	route := staff.must(t, "POST", "/routes", object{"model_id": model, "provider_model_id": providerModel}, http.StatusCreated, "").field("id")
 	start := func(status int, code string) {
@@ -223,8 +224,12 @@ func secondRoute(t *testing.T) string {
 		staff.must(t, "PATCH", "/routes/"+route, object{"status": "active"}, status, code)
 	}
 	start(http.StatusConflict, "activation_rule_not_met")
-	staff.must(t, "PATCH", "/provider-models/"+providerModel, object{"usage_reliability": "verified", "reason": why}, http.StatusOK, "")
-	staff.must(t, "PATCH", "/provider-models/"+providerModel, object{"cap_verified": true, "reason": why}, http.StatusOK, "")
+	// A verification is about the values that the person has read, and each one changes the time of the last change.
+	seen := made.field("updated_at")
+	seen = staff.must(t, "PATCH", "/provider-models/"+providerModel,
+		object{"usage_reliability": "verified", "seen_updated_at": seen, "reason": why}, http.StatusOK, "").field("updated_at")
+	staff.must(t, "PATCH", "/provider-models/"+providerModel,
+		object{"cap_verified": true, "seen_updated_at": seen, "reason": why}, http.StatusOK, "")
 	start(http.StatusConflict, "activation_rule_not_met") // nobody has probed it
 	equal(t, "the first probe", probe(t, route), "passed")
 	start(http.StatusOK, "")

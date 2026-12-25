@@ -58,7 +58,9 @@ func (s *Service) FindSession(ctx context.Context, token string) (Session, bool,
 
 // Hold is the first statement of a transaction in which a staff user changes something. It locks
 // the user, and refuses with problem.Unauthenticated when the account or the session has ended or
-// the role has changed since the request began.
+// the role has changed since the request began. From then on no statement of the transaction waits
+// longer than audit.LockTimeout for a lock: others wait for the user meanwhile, and the connections
+// are few. What gives up is a 503, see problem.Write.
 func (s Session) Hold(ctx context.Context, tx pgx.Tx) error {
 	_, err := s.hold(ctx, tx)
 	return err
@@ -66,6 +68,9 @@ func (s Session) Hold(ctx context.Context, tx pgx.Tx) error {
 
 // hold returns the present hash of the password.
 func (s Session) hold(ctx context.Context, tx pgx.Tx) (passwordHash string, _ error) {
+	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", audit.LockTimeout.String()); err != nil {
+		return "", fmt.Errorf("limit the wait for locks: %w", err)
+	}
 	err := tx.QueryRow(ctx, "SELECT password_hash FROM staff_users WHERE id = $1 AND status = 'active' AND role = $2 FOR UPDATE",
 		s.User.ID, s.User.Role).Scan(&passwordHash)
 	if errors.Is(err, pgx.ErrNoRows) {

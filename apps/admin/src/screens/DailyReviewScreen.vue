@@ -7,6 +7,7 @@ import { formatMicros, formatTime } from '../lib/format';
 import { readAll, useList } from '../lib/list';
 import { href } from '../lib/router';
 import { api, isMe, send } from '../lib/session';
+import { showSetting } from '../lib/settings';
 
 const day = 86_400_000;
 const start = Math.floor(serverNow() / day) * day; // the day in UTC, as for the daily cap
@@ -37,7 +38,6 @@ const settings = useList((page) =>
     }),
   ),
 );
-const json = (value: unknown) => JSON.stringify(value, null, 2);
 </script>
 
 <template>
@@ -90,10 +90,10 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
     </td>
     <td>{{ row.payload.key }}</td>
     <td class="number">
-      {{ row.payload.before }}
+      {{ showSetting(row.payload.key, row.payload.before) }}
     </td>
     <td class="number">
-      {{ row.payload.value }}
+      {{ showSetting(row.payload.key, row.payload.value) }}
     </td>
     <td>{{ row.status }}</td>
     <td>
@@ -117,7 +117,7 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
     v-slot="{ row }"
     :list="settings"
     caption="Settings that one person changed today"
-    :columns="['Time', 'Setting', 'By', 'Before', 'After']"
+    :columns="['Time', 'Setting', 'By', 'Before', 'After', 'Reason']"
   >
     <td class="time">
       {{ formatTime(row.created_at) }}
@@ -135,8 +135,13 @@ const json = (value: unknown) => JSON.stringify(value, null, 2);
       />
       {{ isMe(row.actor_id) ? '(you)' : '' }}
     </td>
-    <td><pre>{{ json(row.before) }}</pre></td>
-    <td><pre>{{ json(row.after) }}</pre></td>
+    <td class="number">
+      {{ showSetting(row.target_id, row.before?.value) }}
+    </td>
+    <td class="number">
+      {{ showSetting(row.target_id, row.after?.value) }}
+    </td>
+    <td>{{ row.after?.reason }}</td>
   </ListTable>
   <p><a :href="href('audit-logs', { action: 'system_setting.updated' })">Those of all days</a></p>
 </template>

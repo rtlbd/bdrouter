@@ -155,9 +155,11 @@ func (s *Service) WithdrawFXRate(ctx context.Context, c webapi.Client, session s
 
 // withdraw needs one person only, a working default: the version in force, which was approved, goes on,
 // and nothing new is priced. Otherwise somebody whose colleague is away could not stop a slipped digit.
+// What goes on can sell below cost, when a provider price was planned with it: staff are told.
 func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session staff.Session, claim *idempotency.Claim, b *book, columns, subjectOf string,
 	id uuid.UUID, reason string) (withdrawn T, _ error) {
 	var none T
+	var loses bool
 	var bad problem.Check
 	sentence(&bad, "reason", &reason, 1000)
 	if err := bad.Err(); err != nil {
@@ -194,6 +196,9 @@ func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session s
 				return err
 			}
 		}
+		if loses, err = b.losesWithout(ctx, tx, subject, found.planned, found.inForce); err != nil {
+			return err
+		}
 		rows, _ := tx.Query(ctx, columns+" WHERE id = $1", id)
 		if withdrawn, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[T]); err != nil {
 			return fmt.Errorf("read a withdrawn version: %w", err)
@@ -201,14 +206,36 @@ func withdraw[T any](ctx context.Context, s *Service, c webapi.Client, session s
 		if err := claim.Complete(ctx, tx, idempotency.Result{Status: http.StatusOK, Body: withdrawn}); err != nil {
 			return err
 		}
+		after := map[string]any{"reason": reason, "version_id": id, "reopened_version_id": found.inForce.id()}
+		if loses {
+			after[belowCost] = true
+		}
 		return audit.Write(ctx, tx, audit.Entry{
 			Actor: audit.Staff(session.User.ID), Action: b.withdrawn, TargetType: b.target, TargetID: id.String(), Client: c,
-			After: map[string]any{"reason": reason, "version_id": id, "reopened_version_id": found.inForce.id()},
+			After: after,
 		})
 	})
 	if err != nil {
 		return none, err
 	}
 	s.alerts.raise("plan_withdrawn", "version_id", id.String(), "version_of", b.subject)
+	if loses {
+		s.alerts.raise(belowCost, "version_id", id.String(), "subject_type", b.subject)
+	}
 	return withdrawn, nil
+}
+
+// losesWithout reports whether customers pay less than the provider charges, from the beginning of the
+// planned version on, when the version before it goes on instead.
+func (b *book) losesWithout(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, planned, reopened *version) (bool, error) {
+	old, err := b.termsOf(planned)
+	if err != nil {
+		return false, err
+	}
+	wanted, err := b.termsOf(reopened)
+	if err != nil {
+		return false, err
+	}
+	routes, err := b.sales(ctx, tx, subject, planned.From, old, wanted)
+	return sellsBelowCost(routes), err
 }

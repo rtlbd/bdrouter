@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/rtlbd/bdrouter/apps/core/internal/aigateway"
@@ -135,6 +136,25 @@ func TestStaffStopARouteWhileItIsChecked(t *testing.T) {
 	f.wantAlerts()
 }
 
+// A check hangs. Meanwhile staff repair the gateway and probe the route, which passes. The old answer that
+// comes afterwards must not replace the new one.
+func TestAnOldCheckDoesNotReplaceANewerProbe(t *testing.T) {
+	f := newFixture(t)
+	m := f.model("a")
+	f.gateway.failures[m.Upstream()] = refused
+	f.gateway.during = func(context.Context, aigateway.Route) {
+		f.gateway.mu.Lock()
+		f.gateway.during, f.gateway.failures = nil, map[string]error{}
+		f.gateway.mu.Unlock()
+		probe := f.request(m)
+		f.run(f.service.probe)
+		f.expect("passed", probeState, probe)
+	}
+	f.run(f.service.checkDrift)
+	f.expect("active passed", routeState, m.RouteID)
+	f.wantAlerts()
+}
+
 func TestTheConfigurationOfTheGateway(t *testing.T) {
 	f := newFixture(t)
 	f.gateway.differences = []string{"allow_direct_keys", "pricing_url"}
@@ -187,6 +207,24 @@ func TestDrainModeIsQuiet(t *testing.T) {
 	f.gateway.report = aigateway.HealthReport{Canaries: map[string]string{"managed-default": ""}}
 	f.run(f.service.checkDrift)
 	f.wantAlerts("gateway_not_alive", "spend_evidence_unavailable", "route_failed", "gateway_configuration_changed")
+}
+
+// The jobs begin together, so two of them find at the same moment that the gateway is away. Neither may take
+// the answer that the setting had before drain mode.
+func TestDrainModeIsQuietForJobsAtOnce(t *testing.T) {
+	f := newFixture(t)
+	f.exec("UPDATE system_settings SET value = 'true' WHERE key = 'inference_drain'")
+	f.gateway.report = aigateway.HealthReport{Liveness: "unreachable"}
+	for range 20 {
+		service, _, log := f.newService() // a process that has just started
+		var jobs sync.WaitGroup
+		jobs.Go(func() { f.run(service.checkDrift) })
+		jobs.Go(func() { f.run(service.checkHealth) })
+		jobs.Wait()
+		if lines := log.take("gateway alert"); len(lines) > 0 {
+			t.Fatalf("alerts %v", lines)
+		}
+	}
 }
 
 func TestHealth(t *testing.T) {

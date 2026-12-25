@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { Schemas } from '@bdrouter/api-client/admin';
-import { ref, shallowRef, watch } from 'vue';
+import { ref, shallowRef, useTemplateRef, watch } from 'vue';
 import FactList from '../components/FactList.vue';
 import ProblemNote from '../components/ProblemNote.vue';
 import SecondQuestion from '../components/SecondQuestion.vue';
 import StoppedRoutes from '../components/StoppedRoutes.vue';
 import TextField from '../components/TextField.vue';
 import { useAction } from '../lib/action';
+import { focusOn } from '../lib/focus';
 import { formatTime } from '../lib/format';
 import { readAll, useItem } from '../lib/list';
 import { href } from '../lib/router';
@@ -15,13 +16,15 @@ import { api, may, send } from '../lib/session';
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
 
-const { value: provider, action: loading } = useItem(() => send(api.GET('/admin/v1/providers/{id}', { params })));
+const { value: provider, action: loading, set } = useItem(() => send(api.GET('/admin/v1/providers/{id}', { params })));
 
 const name = ref('');
 const outcome = ref('');
 const stopped = shallowRef<string[]>([]);
 /** The active routes that disabling the provider stops. The question is open while there is a value. */
 const concerned = shallowRef<Schemas['Route'][]>();
+const heading = useTemplateRef<HTMLElement>('heading');
+const status = useTemplateRef<HTMLElement>('status');
 
 watch(provider, (loaded) => {
   name.value = loaded?.display_name ?? '';
@@ -31,9 +34,12 @@ async function change(body: Schemas['UpdateProviderRequest']) {
   outcome.value = '';
   stopped.value = [];
   const changed = await send(api.PATCH('/admin/v1/providers/{id}', { params, body }));
-  provider.value = changed;
+  set(changed);
   stopped.value = changed.stopped_routes;
-  concerned.value = undefined;
+  if (concerned.value) {
+    concerned.value = undefined;
+    void focusOn(status);
+  }
   outcome.value = 'The provider is changed.';
 }
 
@@ -52,6 +58,13 @@ const ask = useAction(async () => {
   concerned.value = active.filter((route) => route.provider_slug === provider.value?.slug);
 });
 const disable = useAction(() => change({ status: 'disabled' }));
+watch(concerned, () => {
+  disable.refusal = undefined; // it is about the question before
+});
+function goBack() {
+  concerned.value = undefined;
+  void focusOn(heading);
+}
 const enable = useAction(() => change({ status: 'active' }));
 </script>
 
@@ -76,7 +89,11 @@ const enable = useAction(() => change({ status: 'active' }));
     <p>
       <a :href="href('provider-models', { provider_id: id })">Models of this provider</a>
     </p>
-    <p role="status">
+    <p
+      ref="status"
+      role="status"
+      tabindex="-1"
+    >
       {{ outcome }}
     </p>
     <StoppedRoutes :routes="stopped" />
@@ -101,16 +118,21 @@ const enable = useAction(() => change({ status: 'active' }));
       </form>
 
       <template v-if="provider.status === 'active'">
-        <h2>Disable</h2>
+        <h2
+          ref="heading"
+          tabindex="-1"
+        >
+          Disable
+        </h2>
         <form @submit.prevent="ask.start">
           <p>Its active routes stop at once. Enabling the provider again starts none of them.</p>
-          <ProblemNote :refusal="ask.refusal ?? disable.refusal" />
+          <ProblemNote :refusal="ask.refusal" />
           <SecondQuestion
             v-if="concerned"
             yes="Yes, disable the provider"
             :busy="disable.busy"
             @yes="disable.start"
-            @no="concerned = undefined"
+            @no="goBack"
           >
             <template v-if="concerned.length > 0">
               <p>Customers can no longer use these models, unless you give them another route:</p>
@@ -127,6 +149,7 @@ const enable = useAction(() => change({ status: 'active' }));
             <p v-else>
               The provider has no active route now. Disable it?
             </p>
+            <ProblemNote :refusal="disable.refusal" />
           </SecondQuestion>
           <button
             v-else

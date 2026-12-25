@@ -3,6 +3,7 @@
 package devseed_test
 
 import (
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -176,5 +177,69 @@ func TestSeedAgain(t *testing.T) {
 		       AND (SELECT count(*) FROM fx_rates WHERE effective_from <= now() AND effective_to IS NULL AND effective_from > now() - interval '1 minute') = 1
 		  FROM model_routes r JOIN models m ON m.id = r.model_id`) {
 		t.Errorf("the seed did not repair the database: %s", state())
+	}
+}
+
+// What somebody stopped or changed in the staff console never costs the developer the new API key.
+func TestSeedAfterWorkInTheStaffConsole(t *testing.T) {
+	roles := migrationstest.New(t)
+	db := migrationstest.Connect(t, roles.Owner)
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	exec := func(statements ...string) {
+		t.Helper()
+		for _, sql := range statements {
+			if _, err := db.Exec(t.Context(), sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+	}
+	// seed runs again and returns the log. The key it gives has to work.
+	seed := func() string {
+		t.Helper()
+		var log strings.Builder
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		key, err := devseed.Run(t.Context(), db, pepper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !key.Matches(pepper, value[[]byte](t, db, "SELECT secret_hash FROM api_keys WHERE key_prefix = $1", key.Prefix())) {
+			t.Error("the key does not verify")
+		}
+		return log.String()
+	}
+	const state = "SELECT concat_ws(' ', r.status, r.last_probe_error, m.status) FROM model_routes r JOIN models m ON m.id = r.model_id"
+	if log := seed(); log != "" {
+		t.Errorf("the first run warns: %s", log)
+	}
+
+	for _, change := range []string{"UPDATE providers SET status = 'disabled'", "UPDATE gateway_profiles SET status = 'disabled' WHERE name = 'managed-default'"} {
+		exec(change)
+		if got := value[string](t, db, state); got != "disabled active" {
+			t.Fatalf("%s: %s", change, got)
+		}
+		if log := seed(); log != "" || value[string](t, db, state) != "active active" {
+			t.Errorf("%s: %s %s", change, value[string](t, db, state), log)
+		}
+	}
+
+	// A provider price above the list price: only two people can say that the model may lose money.
+	id := uuid.New()
+	exec("UPDATE model_routes SET status = 'disabled', last_probe_status = 'failed', last_probe_error = 'timeout'", "UPDATE models SET status = 'disabled'",
+		"UPDATE provider_price_versions SET effective_to = clock_timestamp()",
+		`INSERT INTO approval_requests (id, kind, subject_type, payload, reason, status, requested_by, decided_by, decided_at, single_operator)
+		 SELECT '`+id.String()+`', 'price_change', 'provider_model', '{}', 'test', 'approved', id, id, now(), true FROM staff_users`,
+		`INSERT INTO provider_price_versions (id, provider_model_id, input_usd_per_mtok, output_usd_per_mtok, effective_from, source, approval_request_id, created_by)
+		 SELECT a.id, pm.id, 100, 100, now(), 'test', a.id, a.requested_by FROM approval_requests a, provider_models pm WHERE a.id = '`+id.String()+"'")
+	keys := value[int](t, db, "SELECT count(*) FROM api_keys")
+	log := seed()
+	if strings.Count(log, "\n") != 1 || !strings.Contains(log, "level=WARN") || !strings.Contains(log, "price_not_confirmed") {
+		t.Errorf("the log: %q", log)
+	}
+	if got := value[string](t, db, state); got != "disabled timeout disabled" {
+		t.Errorf("after a price that loses: %s", got)
+	}
+	if got := value[int](t, db, "SELECT count(*) FROM api_keys"); got != keys+1 {
+		t.Errorf("%d keys, want %d", got, keys+1)
 	}
 }

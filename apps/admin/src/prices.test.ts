@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  buttons, callsOf, enter, field, fxRate, id, list, model, modelPrice, modelRoute, ok, open, page, press, priceRequest,
+  approval, button, buttons, callsOf, enter, field, focused, fxRate, id, later, list, model, modelPrice, modelRoute, ok, open, page, press, priceRequest,
   problem, providerModel, providerPrice, type Reply, review, serve, setting, settle, signedIn, submit, time,
 } from './testing/console';
 
@@ -285,7 +285,8 @@ test('the approver sees now, requested, change and margin', async () => {
   expect(text).toContain('Output 10 USD per million tokens 10 USD per million tokens');
   expect(text).toContain('The new one begins with the approval');
   expect(text).toContain('Largest change of a value 4 %');
-  expect(text).toContain('Lowest margin after it 50 % (example/chat)');
+  expect(text).toContain('In USD, for a million tokens where nothing else is said');
+  expect(text).toContain('Lowest margin of the active routes 50 % (example/chat)');
   expect(text).not.toContain('Needs a second person.');
   expect(text).not.toContain('Below cost.');
   expect(text).not.toContain('It cannot be applied now.');
@@ -307,15 +308,15 @@ test('what the review finds is said in words', async () => {
       below_cost: true,
       other_routes: [
         {
-          id: id('12', 2), provider_model_id: id('11', 2), provider_slug: 'other-provider', upstream_model_id: 'other-upstream',
+          id: id('12', 2), model_slug: 'example/chat', below_cost: true, provider_model_id: id('11', 2), provider_slug: 'other-provider', upstream_model_id: 'other-upstream',
           list_price: {
             input_usd_per_mtok: '1.23456789012345', output_usd_per_mtok: '2', cached_read_usd_per_mtok: null,
             cached_write_usd_per_mtok: null, per_request_usd: null,
           },
-          margin_bps: 2000,
+          margin_bps: -2000,
         },
         {
-          id: id('12', 3), provider_model_id: id('11', 3), provider_slug: 'third-provider', upstream_model_id: 'x',
+          id: id('12', 3), model_slug: 'example/chat', below_cost: false, provider_model_id: id('11', 3), provider_slug: 'third-provider', upstream_model_id: 'x',
           list_price: null, margin_bps: null,
         },
       ],
@@ -333,8 +334,10 @@ test('what the review finds is said in words', async () => {
     'has no percentage',
     '-0.01 %',
     'The approval confirms the price for them as well',
-    'other-provider other-upstream 1.23456789012345 2',
-    'third-provider x — — — — — not known',
+    'Model Route to Input, USD per million tokens Output, USD per million tokens',
+    'Each request, USD Margin',
+    'example/chat other-provider other-upstream 1.23456789012345 2 — — — -20 % Below cost',
+    'example/chat third-provider x — — — — — not known',
   ]) {
     expect(text).toContain(said);
   }
@@ -388,10 +391,130 @@ test('a rate has its own values, and one that this page does not know is shown a
     review: review({ replaces: null, margin_bps: null, margin_model: null }),
   });
   expect(page()).toContain('Concerns (fx_rate) the exchange rate');
-  expect(page()).toContain('Rate for customers — 124.025 (changed)');
+  expect(page()).toContain('Values of the exchange rate Value');
+  expect(page()).not.toContain('million tokens');
+  expect(page()).toContain('Market rate — 121 BDT for 1 USD (changed)');
+  expect(page()).toContain('Rate for customers — 124.025 BDT for 1 USD (changed)');
   expect(page()).toContain('Spread — 2.5 % (changed)');
   expect(page()).toContain('extra — {"a":1} (changed)');
-  expect(page()).toContain('not known: a price or the rate is missing');
+  expect(page()).toContain('not known: no route is active, or a price or the rate is missing');
+});
+
+test('an amount that is free for customers and not at the provider has no margin, which is not "unknown"', async () => {
+  await openRequest({ review: review({ margin_bps: null, below_cost: true }) });
+  expect(page()).toContain(
+    'Lowest margin of the active routes none: an amount is free for customers, and the provider charges for it (example/chat)',
+  );
+});
+
+test('a provider price below which only a stopped route would sell: the approval confirms nothing for it', async () => {
+  await openRequest({
+    subject_type: 'provider_model',
+    subject_id: null,
+    review: review({
+      margin_bps: null, margin_model: null, below_cost: true,
+      other_routes: [{
+        id: id('12', 2), model_slug: 'example/stopped', provider_model_id: id('11'), provider_slug: 'p', upstream_model_id: 'u',
+        list_price: null, margin_bps: null, below_cost: true,
+      }],
+    }),
+  });
+  const text = page();
+  expect(text).toContain('Below cost. Customers would pay less than the provider charges. This can also be about a route that is not active');
+  expect(text).toContain('not known: no route is active');
+  expect(text).toContain('One that would sell below cost starts only after two people approved the list price again.');
+  expect(text).not.toContain('The approval confirms');
+  expect(text).toContain('example/stopped p u — — — — — none Below cost');
+});
+
+test.each([
+  ['approval_not_pending', { status: 'rejected' as const }, false],
+  ['approval_precondition_failed', { review: review({ obstacle: 'A newer version is in force.' }) }, true],
+])('after %s the request is read again, and the message stays beside it', async (code, changed, offered) => {
+  await openRequest();
+  serve({
+    [`GET ${approvalPath}`]: () => ok(priceRequest(changed)),
+    [`POST ${approvalPath}/approve`]: () => problem(409, code),
+  });
+  await submit('Approve and apply the change');
+  expect(page()).toContain(`Title of ${code}`);
+  expect(page()).toContain(offered ? 'A newer version is in force.' : 'Status rejected');
+  expect(buttons().includes('Approve and apply the change')).toBe(offered);
+});
+
+test('an approval whose answer was lost is shown as approved', async () => {
+  await openRequest();
+  serve({
+    [`GET ${approvalPath}`]: () => ok(priceRequest({ status: 'approved', decided_by: id('a') })),
+    [`POST ${approvalPath}/approve`]: () => Promise.reject(new TypeError('connection lost')),
+  });
+  await submit('Approve and apply the change');
+  expect(page()).toContain('The API gave no usable answer.');
+  expect(page()).toContain('Status approved');
+  expect(buttons()).toEqual(['Sign out']);
+});
+
+test('the refusal stays when the request turns out to need a second person', async () => {
+  await openRequest({ requested_by: id('a') });
+  serve({
+    [`GET ${approvalPath}`]: () => ok(priceRequest({ requested_by: id('a'), review: review({ beyond_guard_rail: true }) })),
+    [`POST ${approvalPath}/approve`]: () => problem(403, 'guard_rail_exceeded'),
+    [`POST ${approvalPath}/cancel`]: () => ok(priceRequest({ requested_by: id('a'), status: 'cancelled' })),
+  });
+  await submit('Approve and apply the change');
+  expect(buttons()).not.toContain('Approve and apply the change');
+  expect(page()).toContain('Title of guard_rail_exceeded.');
+  await submit('Cancel your request');
+  expect(page()).toContain('Status cancelled');
+  expect(page()).not.toContain('Title of guard_rail_exceeded.'); // it was about the decision before
+});
+
+test('the limits of an organization can be scrolled on a narrow screen', async () => {
+  signedIn();
+  serve({
+    [`GET ${approvalPath}`]: () => ok(approval()),
+    [`GET /admin/v1/orgs/${id('b')}/limits`]: () =>
+      ok({ rpm_limit: 60, tpm_limit: null, max_concurrent_requests: null, updated_by: null, updated_at: null }),
+  });
+  await open(`#/approvals/${id('e')}`);
+  expect(document.querySelector('table')?.parentElement?.className).toBe('scroll');
+});
+
+test.each(['model-prices', 'provider-prices'])('the list #/%s says the unit of each amount', async (address) => {
+  servePrices();
+  await open(`#/${address}`);
+  const heads = [...document.querySelectorAll('th')].map((th) => th.textContent?.trim());
+  expect(heads).toContain('Input, USD per million tokens');
+  expect(heads).toContain('Each request, USD');
+  expect(document.querySelector('caption')?.textContent).not.toContain('million tokens');
+});
+
+test.each([
+  ['provider-prices', providerPrice, '15', 'Provider prices'],
+  ['model-prices', modelPrice, '14', 'List prices'],
+  ['fx-rates', fxRate, '16', 'Exchange rates'],
+] as const)('the form of a withdrawal in #/%s stays until the answer, and then moves the focus', async (address, version, kind, title) => {
+  let post = later();
+  servePrices({
+    [`GET /admin/v1/${address}`]: () => list([version({ status: 'planned', effective_from: far })]),
+    [`POST /admin/v1/${address}/${id(kind)}/withdraw`]: () => post.reply,
+  });
+  await open(`#/${address}`);
+  await press('Withdraw');
+  expect(button('Withdraw').disabled).toBe(true); // another form would take the place of this one
+  await submit('Withdraw the plan');
+  expect(button('Keep the plan').disabled).toBe(true);
+  await press('Keep the plan');
+  await post.arrive(problem(503, 'service_unavailable'));
+  expect(page()).toContain('Title of service_unavailable');
+  await press('Keep the plan');
+  expect(focused()).toBe(title);
+
+  post = later();
+  await press('Withdraw');
+  await submit('Withdraw the plan');
+  await post.arrive(ok(version()));
+  expect(focused()).toBe('The plan is withdrawn.');
 });
 
 test('a request of the development seed has other fields and is shown as it is', async () => {

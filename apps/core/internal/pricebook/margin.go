@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -93,11 +94,15 @@ func (s sale) pairs() []pair {
 }
 
 // margin returns the lowest margin over the amounts, in hundredths of a percent and rounded down. It is
-// nil when a part is missing or every amount is free.
+// nil when a part is missing, every amount is free, or one is free that the provider charges for: that loss
+// has no percentage.
 func (s sale) margin() *decimal.Decimal {
 	var lowest *decimal.Decimal
 	for _, p := range s.pairs() {
 		if p.charge.IsZero() {
+			if p.loses() {
+				return nil
+			}
 			continue
 		}
 		quotient, rest := p.charge.Sub(p.cost).Shift(4).QuoRem(p.charge, 0)
@@ -132,37 +137,83 @@ func (s sale) losesMoreThan(before sale) bool {
 	return false
 }
 
-// route is one that a change concerns, with the sale before and after the change.
+// step is the sale without and with a change, from one moment on.
+type step struct{ before, after sale }
+
+// route is one that a change concerns. The first step is the beginning of the change; each later one is the
+// beginning of a planned version of another part.
 type route struct {
 	id, providerModelID       uuid.UUID
 	model, provider, upstream string
 	active                    bool
 	createdAt                 time.Time
-	before, after             sale
+	steps                     []step
 }
 
-// concerned returns the routes that the change concerns. The parts that it does not change are those that
-// will be in force when it begins.
+// loses reports whether the route sells below cost at any step after the change.
+func (r route) loses() bool {
+	return slices.ContainsFunc(r.steps, func(s step) bool { return s.after.loses() })
+}
+
+// losesMore reports whether the change makes a loss, or a larger one.
+func (r route) losesMore() bool {
+	return slices.ContainsFunc(r.steps, func(s step) bool { return s.after.losesMoreThan(s.before) })
+}
+
+// sellsBelowCost reports whether staff have to know of a loss: on an active route any one, and on a route
+// that is stopped one that this change makes, because one person can start the route.
+func sellsBelowCost(routes []route) bool {
+	return slices.ContainsFunc(routes, func(r route) bool { return r.active && r.loses() || r.losesMore() })
+}
+
+// margin returns the lowest margin over the steps, or nil in the cases of sale.margin.
+func (r route) margin() *decimal.Decimal {
+	var lowest *decimal.Decimal
+	for _, s := range r.steps {
+		m := s.after.margin()
+		if m == nil && s.after.loses() {
+			return nil
+		}
+		if m != nil && (lowest == nil || m.LessThan(*lowest)) {
+			lowest = m
+		}
+	}
+	return lowest
+}
+
+// concerned returns the routes that the change concerns, from its beginning on.
 func (p proposal) concerned(ctx context.Context, tx pgx.Tx) ([]route, error) {
+	old, err := p.termsOf(p.inForce)
+	if err != nil {
+		return nil, err
+	}
+	return p.sales(ctx, tx, p.SubjectID, p.start, old, p.wanted)
+}
+
+// sales returns the routes that rest on the versions of a subject, with what they sell at from a time on:
+// with the old terms of the subject, and with the wanted ones. The other parts are those in force at that
+// time, and in later steps the planned ones.
+func (b *book) sales(ctx context.Context, tx pgx.Tx, subject *uuid.UUID, from time.Time, old, wanted terms) ([]route, error) {
+	const rates = "base_currency = '" + usd + "' AND quote_currency = '" + bdt + "' AND"
 	at := func(b *book, subject string) string {
-		return "(SELECT " + b.values + " FROM " + b.table + " WHERE " + subject + " tstzrange(effective_from, effective_to) @> $2::timestamptz)"
+		return "(SELECT " + b.values + " FROM " + b.table + " WHERE " + subject + " tstzrange(effective_from, effective_to) @> t.at)"
+	}
+	later := func(b *book, subject string) string {
+		return " UNION SELECT effective_from FROM " + b.table + " WHERE " + subject + " effective_from > $2 AND NOT isempty(tstzrange(effective_from, effective_to))"
 	}
 	rows, _ := tx.Query(ctx, `
 		SELECT r.id, pm.id, m.slug, p.slug, pm.upstream_model_id, r.status = 'active', r.created_at,
 		       `+at(modelPrices, "model_id = m.id AND")+`,
 		       `+at(providerPrices, "provider_model_id = pm.id AND")+`,
-		       `+at(fxRates, "base_currency = '"+usd+"' AND quote_currency = '"+bdt+"' AND")+`
+		       `+at(fxRates, rates)+`
 		  FROM model_routes r
 		  JOIN models m ON m.id = r.model_id
 		  JOIN provider_models pm ON pm.id = r.provider_model_id
 		  JOIN providers p ON p.id = pm.provider_id
-		 WHERE `+p.routes+` ORDER BY m.slug, r.id`, p.SubjectID, p.start)
-	old, err := p.termsOf(p.inForce)
-	if err != nil {
-		rows.Close()
-		return nil, err
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r route, err error) {
+		 CROSS JOIN LATERAL (SELECT $2::timestamptz AS at`+later(modelPrices, "model_id = m.id AND")+later(providerPrices, "provider_model_id = pm.id AND")+
+		later(fxRates, rates)+`) t
+		 WHERE `+b.routes+` ORDER BY m.slug, r.id, t.at`, subject, from)
+	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (r route, err error) {
 		var list, cost, rate json.RawMessage
 		if err := row.Scan(&r.id, &r.providerModelID, &r.model, &r.provider, &r.upstream, &r.active, &r.createdAt, &list, &cost, &rate); err != nil {
 			return r, err
@@ -181,11 +232,19 @@ func (p proposal) concerned(ctx context.Context, tx pgx.Tx) ([]route, error) {
 			}
 			now = now.with(part.b, t)
 		}
-		r.before, r.after = now.with(p.book, old), now.with(p.book, p.wanted)
+		r.steps = []step{{now.with(b, old), now.with(b, wanted)}}
 		return r, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the prices of the routes: %w", err)
+	}
+	var found []route
+	for _, r := range steps {
+		if last := len(found) - 1; last >= 0 && found[last].id == r.id {
+			found[last].steps = append(found[last].steps, r.steps...)
+		} else {
+			found = append(found, r)
+		}
 	}
 	return found, nil
 }

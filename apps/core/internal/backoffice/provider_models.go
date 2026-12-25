@@ -82,6 +82,11 @@ type ProviderModelChange struct {
 	CapVerified      webapi.Field[bool]            `json:"cap_verified"`
 	Status           webapi.Field[string]          `json:"status"`
 	Reason           string                        `json:"reason"`
+	// SeenUpdatedAt is the updated_at of the provider model as the person read it. A verification needs it:
+	// it says something about the values that were read, not about those that came since.
+	SeenUpdatedAt webapi.Field[string] `json:"seen_updated_at"`
+
+	seen time.Time // the same, read by check
 }
 
 // ProviderModelFilter selects provider models. An empty field selects all.
@@ -254,6 +259,12 @@ func (in *ProviderModelChange) check() error {
 		}
 	})
 	given(&check, "status", in.Status, func(v string) { checkOne(&check, "status", v, "active", "deprecated", "disabled") })
+	given(&check, "seen_updated_at", in.SeenUpdatedAt, func(v string) {
+		var err error
+		in.seen, err = time.Parse(time.RFC3339, v)
+		check.That(err == nil, "seen_updated_at", "Must be an RFC 3339 time.")
+	})
+	check.That(verifying == "" || in.SeenUpdatedAt.Set, "seen_updated_at", "A verification needs the updated_at of the provider model that was read.")
 	in.Reason = strings.TrimSpace(in.Reason)
 	check.Text("reason", in.Reason, 10, 1000) // it says where the evidence is
 
@@ -284,6 +295,9 @@ func (s *Service) UpdateProviderModel(ctx context.Context, c webapi.Client, sess
 		old, err := providerModel(ctx, tx, id, "FOR NO KEY UPDATE OF pm")
 		if err != nil {
 			return u, err
+		}
+		if in.SeenUpdatedAt.Set && !in.seen.Equal(old.UpdatedAt) {
+			return u, problem.Conflict.With("The provider model has changed since it was read. Read it again.")
 		}
 		wanted := old
 		if in.Modality.Set {

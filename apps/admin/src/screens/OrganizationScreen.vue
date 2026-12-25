@@ -13,7 +13,7 @@ import { api, may, send } from '../lib/session';
 
 const { id } = defineProps<{ id: string }>();
 
-const { value: org, action: loading } = useItem(() =>
+const { value: org, action: loading, set } = useItem(() =>
   send(api.GET('/admin/v1/orgs/{org_id}', { params: { path: { org_id: id } } })),
 );
 
@@ -22,7 +22,7 @@ async function changeStatus(body: Schemas['SetStatusRequest']) {
     api.PUT('/admin/v1/orgs/{org_id}/status', { params: { path: { org_id: id } }, body }),
   );
   if (org.value) {
-    org.value = { ...org.value, ...changed };
+    set({ ...org.value, ...changed });
   }
 }
 </script>

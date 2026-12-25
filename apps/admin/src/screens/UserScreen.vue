@@ -10,7 +10,7 @@ import { api, may, send } from '../lib/session';
 
 const { id } = defineProps<{ id: string }>();
 
-const { value: user, action: loading } = useItem(() =>
+const { value: user, action: loading, set } = useItem(() =>
   send(api.GET('/admin/v1/users/{id}', { params: { path: { id } } })),
 );
 
@@ -19,7 +19,7 @@ async function changeStatus(body: Schemas['SetStatusRequest']) {
     api.PUT('/admin/v1/users/{id}/status', { params: { path: { id } }, body }),
   );
   if (user.value) {
-    user.value = { ...user.value, ...changed };
+    set({ ...user.value, ...changed });
   }
 }
 </script>

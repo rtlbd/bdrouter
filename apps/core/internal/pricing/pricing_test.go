@@ -143,6 +143,34 @@ func TestQuote(t *testing.T) {
 	}
 }
 
+// Nothing keeps a cached amount below the one of other input: staff can enter any, and two that are swapped
+// too. Whichever rate is the highest, the hold covers a prompt that is charged at it as a whole.
+func TestTheChargeIsNeverAboveTheHold(t *testing.T) {
+	const input, output = 8_010, 16
+	for name, list := range map[string]Rates{
+		"input": rates("10", "1", "1", "2", ""), "cached read": rates("1", "1", "10", "2", "0.01"), "cached write": rates("1", "1", "2", "10", ""),
+		"cached read, the only one": rates("1", "1", "10", "", ""), "cached write, the only one": rates("1", "1", "", "10", ""),
+	} {
+		v := Versions{Provider: list, List: list, FXRate: num("125")}
+		q, err := v.Quote(InputEstimate{TextParts: 1, ASCIIBytes: (input - overheadTokensPerPart) * asciiBytesPerToken}, output, 0)
+		if err != nil || q.EstInputTokens != input || !q.InRate.Equal(num("10")) {
+			t.Fatalf("%s: got %+v, %v", name, q, err)
+		}
+		highest := int64(0)
+		for _, u := range []aigateway.Usage{{}, {CachedReadTokens: input}, {CachedWriteTokens: input}, {CachedReadTokens: input / 2, CachedWriteTokens: input / 2}} {
+			u.InputTokens, u.OutputTokens, u.TotalTokens = input, output, input+output
+			c, err := v.Charge(u)
+			if err != nil || c.Micros > q.HoldMicros {
+				t.Errorf("%s: a charge of %d micros, a hold of %d, %v for %+v", name, c.Micros, q.HoldMicros, err, u)
+			}
+			highest = max(highest, c.Micros)
+		}
+		if highest != q.HoldMicros {
+			t.Errorf("%s: the hold %d is above the worst charge %d", name, q.HoldMicros, highest)
+		}
+	}
+}
+
 func TestAmountsOutOfRange(t *testing.T) {
 	absurd := Versions{List: rates("99999999999999", "99999999999999", "", "", ""), FXRate: num("99999999")}
 	if _, err := absurd.Charge(aigateway.Usage{InputTokens: 1 << 31}); !errors.Is(err, ErrOutOfRange) {

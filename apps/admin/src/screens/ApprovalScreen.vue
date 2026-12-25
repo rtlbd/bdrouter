@@ -10,7 +10,7 @@ import { useItem } from '../lib/list';
 import { linkTo } from '../lib/links';
 import { href } from '../lib/router';
 import { api, asRefusal, isMe, may, send } from '../lib/session';
-import { formatSetting } from '../lib/settings';
+import { showSetting } from '../lib/settings';
 
 const { id } = defineProps<{ id: string }>();
 const params = { path: { id } };
@@ -39,7 +39,7 @@ async function nameOf({ subject_type: type, subject_id: subject }: Schemas['Appr
   return undefined;
 }
 
-const { value: approval, action: loading } = useItem<Schemas['ApprovalDetail']>(async () => {
+const { value: approval, action: loading, set, renew } = useItem<Schemas['ApprovalDetail']>(async () => {
   const found = await send(api.GET('/admin/v1/approvals/{id}', { params }));
   if (found.kind === 'org_limit_change' && found.status === 'pending' && found.subject_id !== null) {
     present.value = await send(
@@ -83,6 +83,8 @@ const mayCancel = computed(
 const needsAnother = computed(
   () => mine.value && (approval.value?.kind === 'setting_change' || approval.value?.review?.beyond_guard_rail === true),
 );
+const mayApprove = computed(() => mayDecide.value && !needsAnother.value);
+const mayReject = computed(() => mayDecide.value && !mine.value);
 const isPrice = computed(
   () =>
     (approval.value?.kind === 'price_change' || approval.value?.kind === 'fx_change') && 'new' in approval.value.payload,
@@ -99,28 +101,42 @@ const concerns = computed(() => {
   }
   return { value: subjectName.value ?? subject, link: linkTo(type, subject) };
 });
-const settingValue = (name: 'before' | 'value') => {
-  const { key, [name]: value } = approval.value?.payload ?? {};
-  return typeof value === 'number' || typeof value === 'boolean' ? formatSetting(String(key), value) : JSON.stringify(value);
-};
 
 const note = ref('');
 const reason = ref('');
 
-const approve = useAction(async () => {
+/**
+ * After a refusal the request is read again: somebody else may have decided it, or this very decision may
+ * have been carried out although its answer was lost.
+ */
+async function decide(decision: () => Promise<Schemas['ApprovalDetail']>) {
+  for (const action of [approve, reject, cancel]) {
+    action.refusal = undefined;
+  }
+  try {
+    set(await decision());
+  } catch (error) {
+    await renew();
+    throw error;
+  }
+}
+const approve = useAction(() => {
   const text = note.value.trim();
-  approval.value = await send(
-    api.POST('/admin/v1/approvals/{id}/approve', { params, body: text === '' ? {} : { note: text } }),
-  );
+  const body = text === '' ? {} : { note: text };
+  return decide(() => send(api.POST('/admin/v1/approvals/{id}/approve', { params, body })));
 });
-const reject = useAction(async () => {
-  approval.value = await send(
-    api.POST('/admin/v1/approvals/{id}/reject', { params, body: { reason: reason.value } }),
-  );
-});
-const cancel = useAction(async () => {
-  approval.value = await send(api.POST('/admin/v1/approvals/{id}/cancel', { params }));
-});
+const reject = useAction(() =>
+  decide(() => send(api.POST('/admin/v1/approvals/{id}/reject', { params, body: { reason: reason.value } }))),
+);
+const cancel = useAction(() => decide(() => send(api.POST('/admin/v1/approvals/{id}/cancel', { params }))));
+
+/** A refusal whose form is gone, because the request turned out to be decided or to need somebody else. */
+const lastRefusal = computed(
+  () =>
+    (mayApprove.value ? undefined : approve.refusal) ??
+    (mayReject.value ? undefined : reject.refusal) ??
+    (mayCancel.value ? undefined : cancel.refusal),
+);
 </script>
 
 <template>
@@ -145,68 +161,79 @@ const cancel = useAction(async () => {
       ]"
     />
 
+    <ProblemNote :refusal="lastRefusal" />
     <h2>The change</h2>
-    <table v-if="approval.kind === 'org_limit_change'">
-      <thead>
-        <tr>
-          <th scope="col">
-            Limit
-          </th>
-          <th
-            v-if="needed && present"
-            scope="col"
+    <div
+      v-if="approval.kind === 'org_limit_change'"
+      class="scroll"
+    >
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">
+              Limit
+            </th>
+            <th
+              v-if="needed && present"
+              scope="col"
+            >
+              Now
+            </th>
+            <th scope="col">
+              Requested
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="limit in limits"
+            :key="limit.name"
           >
-            Now
-          </th>
-          <th scope="col">
-            Requested
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="limit in limits"
-          :key="limit.name"
-        >
-          <td>{{ limit.label }}</td>
-          <td v-if="needed && present">
-            {{ formatLimit(present[limit.name]) }}
-          </td>
-          <td>{{ requested(limit.name) }}</td>
-        </tr>
-      </tbody>
-    </table>
+            <td>{{ limit.label }}</td>
+            <td v-if="needed && present">
+              {{ formatLimit(present[limit.name]) }}
+            </td>
+            <td>{{ requested(limit.name) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <PriceChange
       v-else-if="isPrice"
       :approval="approval"
     />
-    <table v-else-if="approval.kind === 'setting_change'">
-      <thead>
-        <tr>
-          <th scope="col">
-            Setting
-          </th>
-          <th scope="col">
-            At the request
-          </th>
-          <th scope="col">
-            Requested
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>{{ concerns.value }}</td>
-          <td>{{ settingValue('before') }}</td>
-          <td>{{ settingValue('value') }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div
+      v-else-if="approval.kind === 'setting_change'"
+      class="scroll"
+    >
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">
+              Setting
+            </th>
+            <th scope="col">
+              At the request
+            </th>
+            <th scope="col">
+              Requested
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>{{ concerns.value }}</td>
+            <td>{{ showSetting(approval.payload.key, approval.payload.before) }}</td>
+            <td>{{ showSetting(approval.payload.key, approval.payload.value) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <pre v-else>{{ JSON.stringify(approval.payload, null, 2) }}</pre>
 
     <template v-if="mayDecide">
       <h2>Approve</h2>
-      <p v-if="needsAnother">
+      <p v-if="!mayApprove">
         <strong>This is your own request, and it needs a second person.</strong> You cannot approve it.
       </p>
       <form
@@ -235,7 +262,7 @@ const cancel = useAction(async () => {
           Approve and apply the change
         </button>
       </form>
-      <template v-if="!mine">
+      <template v-if="mayReject">
         <h2>Reject</h2>
         <form @submit.prevent="reject.start">
           <label for="reason">Reason</label>

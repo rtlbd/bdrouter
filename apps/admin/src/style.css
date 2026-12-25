@@ -266,7 +266,7 @@ td {
 }
 
 th {
-  white-space: nowrap;
+  min-width: 5rem;
   background: var(--soft);
 }
 

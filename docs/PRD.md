@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Draft for owner review |
-| **Phase** | 0 (architecture planning) |
-| **Date** | 2026-12-20 |
+| **Phase** | Phases 1 to 3 are built and await the owner's review |
+| **Date** | 2026-12-20; notes on Phases 1 to 3 added 2026-12-24 |
 | **Related** | [ARCHITECTURE.md](./ARCHITECTURE.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [API_SPECIFICATION.md](./API_SPECIFICATION.md) · [BILLING_DESIGN.md](./BILLING_DESIGN.md) · [SECURITY.md](./SECURITY.md) · [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md) |
 
 ## Purpose and scope
@@ -16,11 +16,15 @@ list of owner decisions (OD-01 to OD-17) that every other document refers to. It
 system is built: the design lives in the six sibling documents linked above, and this document summarises
 and links to them instead of repeating them.
 
-BDRouter is at a clean start. The repository holds a one-line `README.md` and a project instructions file,
-and nothing else: no application code, no configuration, no continuous integration, no licence file. There is
-no production server, no domain, no hosting environment, no payment gateway, no merchant account, no AI
-provider account and no email provider. Nothing in this document assumes that any of them exists. Phase 0
-produces documentation only.
+BDRouter is at an early stage. Phase 0 produced documentation only. Phases 1 to 3 are built: the repository
+holds a development environment, continuous-integration workflows, contract tests of the gateway and a backend that bills
+chat requests, with and without streaming, against a mock provider, and settles them after crashes and outages too. Since
+Phase 3 it has customer accounts, API keys, limits, staff accounts with approvals and an audit log, and a first staff
+console. The customer console is still a placeholder. The rules on who pays in which case (OD-02, OD-03) and every number
+of Phase 3 are working defaults. Nothing is deployed, so no customer can use it, and the owner has not reviewed the
+three phases yet; the state is in [PHASE3_REPORT.md](./PHASE3_REPORT.md). There is no licence file, no production server, no domain, no
+hosting environment, no payment gateway, no merchant account, no AI provider account and no email provider.
+Nothing in this document assumes that any of them exists.
 
 Conventions used throughout:
 
@@ -253,13 +257,14 @@ The detailed parameter lists, error codes and endpoint tables are in
 
 ### 5.3 Roadmap phases referenced by the requirements
 
-Phases are ordered by risk and dependency. There are no dates.
+Phases are ordered by risk and dependency. There are no dates. Phases 1 to 3 are built and await the owner's review;
+their state is in sections 4, 5.1 and 5.2 of [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md).
 
 | Phase | Name | What it delivers, in product terms |
 |---|---|---|
 | 0 | Repository analysis and architecture | The seven documents. Gate: owner review. |
 | 1 | Foundation, verification and a walking skeleton | Repository scaffold, development environment, the Bifrost contract tests, and one non-streaming chat request through Core and the gateway to a mock provider with a reserve and a settle. Needs nothing from outside. |
-| 2 | Money core hardening | The full wallet, ledger and reservation model; streaming; disconnect handling; deferred settlement; reconciliation R1 and R2. Milestone: first staging deployment, which needs the hosting decision (OD-11). |
+| 2 | Money core hardening | The full wallet, ledger and reservation model; streaming; disconnect handling; deferred settlement; reconciliation R1 and R2. Milestone, not reached: first staging deployment, which needs the hosting decision (OD-11). |
 | 3 | Identity and access | Customer accounts, sessions, optional TOTP, personal organizations, API keys, rate limits; staff users, fixed roles, audit log, approvals; minimal staff screens. |
 | 4 | Catalog and pricing | Providers, provider models, models, routes with probe, price versions, exchange rates with guard rails, drift check, drain mode, public catalog API. |
 | 5 | Top-ups, console, analytics | Manual top-up claims and review, the customer console, usage rollups, the embeddings endpoint, the staff-run account-deletion procedure. A private beta is possible here, given real provider accounts (OD-07, OD-13). |
@@ -301,7 +306,7 @@ product has three API surfaces with different contracts). Security detail is in
 | FR-AUTH-08 | A user must be able to view their own profile and view and edit their organization's profile (name, billing email, country) and notification settings. | v1 | 3 |
 | FR-AUTH-09 | v1 must support personal organizations only. The membership model exists in the data model, but creating further organizations, managing members and sending invitations are not available. | v1 | 3 |
 | FR-AUTH-10 | An organization has a status (active, suspended or closed) and a user has a status (active, suspended or deleted). A suspended organization's inference requests must be refused with HTTP 403 `account_suspended`. | v1 | 3 |
-| FR-AUTH-11 | All customer email (verification, password reset, low-balance notice) must go through a mail port with a development adapter. No email provider or sender domain is chosen (OD-12). | v1 | 3 |
+| FR-AUTH-11 | All customer email (verification, password reset, low-balance notice) must go through a mail port with a development adapter. No email provider or sender domain is chosen (OD-12). | v1 | 3, 5 (low-balance notice) |
 | FR-AUTH-12 | Team organizations: creating organizations, members with the roles admin, developer, billing and viewer, and invitations. | Later | Later, unscheduled |
 | FR-AUTH-13 | Sign-up or verification by SMS or phone number. Not in v1 unless the owner decides so (OD-12). | Later | Later, unscheduled |
 | FR-AUTH-14 | v1 has no self-service endpoint for changing the email address or for deleting an account. Account deletion is a staff-run procedure, described in [SECURITY.md](./SECURITY.md) (section 12.6): pseudonymise the user, close the organization once its wallet is settled according to the refund policy (OD-06), and keep the financial records. The procedure must be available from Phase 5, before any private beta. Whether it is sufficient is part of the legal review (OD-14). | v1 | 5 |
@@ -330,7 +335,7 @@ the pattern.
 | FR-KEY-05 | On every inference request the system must check the key's checksum, status, expiry, scope and IP allow-list and the organization's status, comparing secrets in constant time. A failure returns HTTP 401 `invalid_api_key` or HTTP 403. An organization with an active wallet whose available balance is zero or negative is refused by this same check with HTTP 402 `insufficient_balance`; the balance flag it uses is cached and can only refuse early, never admit (the atomic hold of FR-RES-02 stays the authority). | v1 | 3 |
 | FR-KEY-06 | Revoking a key must take effect quickly: the authentication cache is invalidated on revocation and no cache entry lives longer than 30 seconds. | v1 | 3 |
 | FR-KEY-07 | Rate and concurrency limits must be enforced per key (requests per minute), per organization (requests per minute, concurrent requests) and on estimated tokens per minute. A refusal returns HTTP 429 with `retry-after`; responses carry rate-limit headers. | v1 | 3 |
-| FR-KEY-08 | Responses that contain a secret (API key creation, API key rotation, TOTP enrolment, recovery-code generation, and later BYOK credential creation) must never be stored for idempotent replay: a repeated call with the same `Idempotency-Key` returns HTTP 409 `idempotency_replay` with the identifier of the resource and without the secret. | v1 | 3 |
+| FR-KEY-08 | Responses that contain a secret (API key creation, API key rotation, TOTP enrolment, recovery-code generation, creation of a staff user, and later BYOK credential creation) must never be stored for idempotent replay: a repeated call with the same `Idempotency-Key` returns HTTP 409 `idempotency_replay` with the identifier of the resource and without the secret. | v1 | 3 |
 | FR-KEY-09 | A BDRouter key must never begin with `sk-bf-`, the prefix of the gateway's own virtual keys *(Verified (tag))*, so that it can never be mistaken for a gateway credential. | v1 | 3 |
 | FR-KEY-10 | Per-key spend limits. | Later | Later, unscheduled |
 
@@ -450,7 +455,7 @@ stateDiagram-v2
 | FR-RES-01 | Before a request is sent to the gateway, the system must place a hold on the wallet. If the available amount is less than the hold, the request is refused with HTTP 402 `insufficient_balance`, stating the required and the available amount. | v1 | 1 |
 | FR-RES-02 | The admission check and the hold must be one atomic database operation, so that concurrent requests cannot spend the same balance twice. There is no read-then-write. | v1 | 1 |
 | FR-RES-03 | The hold must be an upper bound: an upper-bound estimate of input tokens, the effective output cap, worst-case rates (for example the higher of the input and cached-write rate when the model has prompt caching), the pinned exchange rate and a configurable safety margin. For embeddings the hold covers estimated input only. | v1 | 2 (simple form in Phase 1) |
-| FR-RES-04 | The effective output cap is the smallest of the customer's own limit (if given), the model's maximum output and a platform cap; if the customer gave none, the model's default output cap applies. The system never lowers the cap silently to make a request affordable. The applied cap is returned in the response header `x-bdrouter-max-output-tokens`. | v1 | 2 |
+| FR-RES-04 | The effective output cap is the smallest of the customer's own limit (if given), the model's maximum output and a platform cap; if the customer gave none, the model's default output cap applies. The system never lowers the cap silently to make a request affordable. The applied cap is returned in the response header `x-bdrouter-max-output-tokens`. *Observed by CT-20:* the gateway cannot enforce a cap below 16. Core raises a smaller customer limit to 16; the alternative is to refuse it. The owner decides (proposal P1-01, question Q9). | v1 | 2 |
 | FR-RES-05 | After the response, the system must settle: charge the actual usage, release the unused part of the hold, write the usage record and post the ledger transaction, all in one database transaction. | v1 | 1 |
 | FR-RES-06 | One request must lead to at most one capture, whatever combination of retries, crashes and background workers occurs. | v1 | 2 |
 | FR-RES-07 | Every dispatched request must end in exactly one of: capture, release, or deferred settlement. Settlement has three delivery layers: inline at the end of the request; the worker, which performs deferred settlement, recovers holds whose lease has lapsed and performs late captures; and the sweeper, which only expires holds that are past their expiry with no terminal evidence. | v1 | 2 |
@@ -602,7 +607,7 @@ write is audited.
 | FR-ADM-02 | Every staff user must use TOTP; a staff session without a completed second factor has no access. | v1 | 3 |
 | FR-ADM-03 | The first staff user must be created with an operator command (`bdrouter staff create`), not through a public sign-up. Only the owner role can manage staff users and their roles afterwards. | v1 | 3 |
 | FR-ADM-04 | Staff roles are fixed: owner, finance, support, catalog and readonly, with a fixed permission matrix. | v1 | 3 |
-| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change and organization limit change. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 |
+| FR-ADM-05 | Financially sensitive actions must be approval requests (maker-checker) of these kinds: staff-entered manual top-up (the review of a customer-filed claim is one staff decision recorded on the payment, FR-PAY-03), wallet adjustment, goodwill credit, refund, price change, exchange-rate change and organization limit change. Each carries the exact change and a mandatory reason. The approver must be a different staff user from the requester. Staff-initiated write-offs, reversals and chargebacks use the wallet-adjustment kind. | v1 | 3 (the mechanism and organization limit changes), 4 (prices, exchange rates), 5 (manual top-up), 6 (the others) |
 | FR-ADM-06 | Single-operator mode: while exactly one active staff user exists, that user may approve their own request, under a per-day amount cap, and every such approval appears in a daily review list. This is a temporary exception (OD-17). It never applies to a price or exchange-rate change beyond the configured percentage (FR-PRICE-07). | v1 | 3 |
 | FR-ADM-07 | Every staff write and every security-relevant customer action must be recorded in an append-only, hash-chained audit log with actor, action, target, and the redacted state before and after. The chain head is exported periodically outside the database. A scheduled job verifies the chain against the exported heads and raises an alert on a mismatch. Export and verification are delivered in Phase 3, with the audit log. | v1 | 3 |
 | FR-ADM-08 | Staff must be able to view organizations and users, suspend an organization, disable a user and change an organization's limits, according to their role. | v1 | 3 |
@@ -637,7 +642,7 @@ The Inference API is OpenAI-compatible, lives under `/v1` at `{INFERENCE_BASE_UR
 
 Numeric targets are deliberately absent where no basis for a number exists yet. The target scale of the
 product (requests per second, number of tenants) is an owner decision (OD-15), the hosting target is another
-(OD-11), and nothing has been built or measured. Where a target is missing, the requirement says what has to
+(OD-11), and no performance has been measured. Where a target is missing, the requirement says what has to
 be set and when it will be measured.
 
 ### 7.1 Billing correctness and reconciliation
@@ -676,9 +681,9 @@ give.
 |---|---|
 | NFR-PERF-01 | **Targets still to be set (OD-15).** The owner sets the target scale; from it the team sets: the added latency of BDRouter on a non-streaming request (median and 95th percentile), the added time to first byte on a streaming request, the sustained request rate, and the number of concurrent streams. None of these has a number today. |
 | NFR-PERF-02 | **Known cost of the design.** Every billable request performs a short database transaction before dispatch (the hold) and one after (the settlement). This is the price of prepaid correctness and is accepted; its latency contribution is measured, not assumed. |
-| NFR-PERF-03 | **Measurement.** A load test in Phase 9 (contract test CT-15) measures latency overhead, the gateway's log-drop behaviour at the target request rate, and contention on a busy wallet. |
+| NFR-PERF-03 | **Measurement.** A load test in Phase 9 (contract test CT-15) measures latency overhead, the gateway's log-drop behaviour at the target request rate, and contention on a busy wallet. A first measurement of the busy wallet, on a small machine and without a target, is in section 5 of [PHASE2_REPORT.md](./PHASE2_REPORT.md). |
 | NFR-PERF-04 | **Vendor figures are not used.** The gateway vendor's published overhead figures were measured by the vendor against mocked providers and are *Unverified*; no BDRouter target is derived from them. |
-| NFR-PERF-05 | **Bounded duration.** Every request has a maximum duration and every stream an idle timeout, both configurable; the gateway's timeouts are set shorter than Core's so that the gateway ends a stuck call first and, for a stream, reports the usage billed so far with its error; a non-streaming timeout reports no usage and, under the recommended charging policy (OD-03), is not charged *(Verified (tag); to be confirmed by contract tests CT-09 and CT-26)*. |
+| NFR-PERF-05 | **Bounded duration.** Every request has a maximum duration and every stream an idle timeout, both configurable; the gateway's timeouts are set shorter than Core's so that the gateway ends a stuck call first and, for a stream, reports the usage billed so far with its error; a non-streaming timeout reports no usage and, under the recommended charging policy (OD-03), is not charged *(Verified (tag))*. *Observed by CT-09 and CT-26, which failed:* the gateway's timeouts fire first, but only a stream that ends on the idle timeout reports usage; one that ends on the request deadline does not, and its cost is absorbed. |
 | NFR-PERF-06 | **Streaming must not be buffered.** Chunks are relayed as they arrive; BDRouter adds per-chunk decoding and re-encoding but does not wait for the full response. |
 
 ### 7.4 Security
@@ -689,7 +694,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | ID | Requirement |
 |---|---|
 | NFR-SEC-01 | The gateway is never reachable from the internet; only Core talks to it, over a private network. |
-| NFR-SEC-02 | No real secret is ever committed to the public repository. Example configuration holds only obviously fake development placeholders. Secret scanning runs in continuous integration and before commits. |
+| NFR-SEC-02 | No real secret is ever committed to the public repository. Example configuration holds only obviously fake development placeholders. Secret scanning runs in continuous integration and before commits. Phase 1 status: the scan runs on every push, and a pre-commit hook exists that each clone has to enable; the code host's own push protection needs the owner's action ([SECURITY.md](./SECURITY.md) section 15.2). |
 | NFR-SEC-03 | Every query for customer data is scoped to the caller's organization; one tenant can never read another tenant's keys, wallet, requests or usage. |
 | NFR-SEC-04 | Customers cannot influence gateway behaviour: no customer header is forwarded, request bodies are checked against a positive allow-list, and content URLs that would make the gateway fetch from the network are refused in v1. |
 | NFR-SEC-05 | Staff access is separate, uses mandatory TOTP, is not publicly routed by default, and financially sensitive actions need two people (or the audited single-operator exception). |
@@ -700,7 +705,7 @@ secrets inventory and the risk register. The product-level requirements are:
 
 | ID | Requirement |
 |---|---|
-| NFR-PRIV-01 | BDRouter persists no prompt or response content (ADR-25). Only metadata and token counts are stored. Content logging in the gateway is disabled globally; the gateway has a switch for this *(Verified (tag))*, and that its log records then hold no content is confirmed by contract test CT-22 before it is relied on. |
+| NFR-PRIV-01 | BDRouter persists no prompt or response content (ADR-25). Only metadata and token counts are stored. Content logging in the gateway is disabled globally; the gateway has a switch for this *(Verified (tag))*, and that its log records then hold no content is confirmed by contract test CT-22 before it is relied on. *Observed by CT-22, which failed:* prompts and answers are not stored, but two fragments are: the text of a provider's error, which may quote a part of the request, and the names of the functions a model calls. This requirement is therefore **not met without exceptions**. Accepting and disclosing them is proposal P1-02 (question Q9, related to OD-14). |
 | NFR-PRIV-02 | Application logs carry identifiers and counts only: no content, no keys, no secrets. Attribution sent to the gateway for its logs consists of opaque identifiers, never email addresses or names. |
 | NFR-PRIV-03 | Email addresses and IP addresses are personal data. A data inventory and a retention schedule with proposed defaults are in SECURITY.md; the periods are an owner decision (OD-14). |
 | NFR-PRIV-04 | The product must tell customers that their prompts are sent to the provider of the model they choose (sub-processor disclosure). |
@@ -725,7 +730,7 @@ secrets inventory and the risk register. The product-level requirements are:
 | NFR-OPS-03 | Database migrations are forward-only and are run by a dedicated command (`bdrouter migrate`). |
 | NFR-OPS-04 | The first deployed environment is a single-host staging environment; the production topology is decided together with the hosting target (OD-11). Phase 9 delivers runbooks, a backup and restore drill, and a production deployment plan. |
 | NFR-OPS-05 | A small team can operate the product: one binary with subcommands, one database server, one cache, one gateway container, two static web applications. |
-| NFR-OPS-06 | Backups are encrypted. The gateway's at-rest encryption is opt-in and its key cannot be changed later without wiping the gateway's database *(Verified (main); to be confirmed by contract test CT-28)*; the key is therefore set before the first start, backed up separately and treated as permanent. |
+| NFR-OPS-06 | Backups are encrypted. The gateway's at-rest encryption is opt-in and its key cannot be changed later without wiping the gateway's database *(Verified (main); observed by CT-28: with the key set, no stored secret is in plaintext, and the gateway does not start with another key)*; the key is therefore set before the first start, backed up separately and treated as permanent. |
 
 ### 7.8 Maintainability and gateway replaceability
 
@@ -734,8 +739,8 @@ secrets inventory and the risk register. The product-level requirements are:
 | NFR-MAINT-01 | Core is a modular monolith: one Go module and one binary, `bdrouter`, with the subcommands `edge`, `api`, `admin`, `worker`, `migrate`, `staff` and `serve` (ADR-21). No microservices in v1. |
 | NFR-MAINT-02 | All knowledge of the gateway lives in one adapter package behind one port (ADR-04, the anti-corruption layer). No other part of Core may mention gateway header names, gateway credentials or gateway response fields. Replacing the gateway means writing another adapter. |
 | NFR-MAINT-03 | Core integrates with the gateway over HTTP only (ADR-03): the stock, unmodified image; no fork, no custom plugin, no embedded gateway library, no SQL against the gateway's database. |
-| NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest is `<to be recorded>` in Phase 1 when the image is first pulled and mirrored. An upgrade is a deliberate change that must pass the contract tests. |
-| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). |
+| NFR-MAINT-04 | The gateway is pinned by version and image digest (ADR-26). The first pin is v2.9.2; its digest was recorded in Phase 1 in `deploy/bifrost/VERSION` when the image was first pulled. The image is not mirrored yet: the proposed location awaits the owner's confirmation. An upgrade is a deliberate change that must pass the contract tests. |
+| NFR-MAINT-05 | Every assumption about gateway behaviour is covered by a contract test (CT-01 to CT-28) that runs against the pinned image. A failing contract test has a documented consequence for the design (see DEVELOPMENT_ROADMAP.md). 25 of the 28 tests have run: 14 passed and 11 failed in Phase 1; 15 pass and 10 fail since a change of the gateway configuration in Phase 2. Each failure has a consequence; most of these await the owner's approval. |
 | NFR-MAINT-06 | The three API surfaces are described in OpenAPI 3.1, and the TypeScript client used by the web applications is generated from those descriptions. |
 | NFR-MAINT-07 | The data model keeps room for later features without migration of existing data where that is cheap (organization membership, billing mode, currency-agnostic amounts) and defers everything else explicitly. |
 
@@ -945,7 +950,7 @@ basis for one yet; targets are set after the private beta produces a baseline an
 ### 10.1 What does not exist today
 
 Nothing in the following list exists. No requirement in this document may be read as assuming otherwise, and
-Phase 1 needs none of it.
+Phases 1 to 3 were built without it.
 
 | Does not exist | Consequence for the plan | Decision |
 |---|---|---|
@@ -956,11 +961,13 @@ Phase 1 needs none of it.
 | A receiving bank or mobile-financial-service account for manual top-ups | The owner must supply it and the instructions shown to customers before the first real top-up. | Related to OD-04; open question Q2 in section 15 |
 | AI provider accounts funded for resale | Phases 1 to 4 run against a mock provider; no model can be made active until real accounts exist and each launch model passes its smoke test. | OD-07, OD-13 |
 | An email provider or sender domain | Email goes through a port with a development adapter. | OD-12 |
-| Continuous integration | Created in Phase 1. | — |
 | A licence for the repository | The repository is public and has no licence file. | OD-10 |
-| Application code, configuration, a `.gitignore`, a real README | Created in Phase 1. | — |
 | A legal, tax or regulatory opinion | Nothing about Bangladesh law, tax, banking or payment rules is asserted anywhere in the documentation. | OD-05, OD-13, OD-14 |
 | Measured performance or usage data | No numeric performance target is set. | OD-15 |
+
+Phase 1 took one entry off this list: the first application code with its configuration, `.gitignore` and README. It is not
+a usable service, also after Phase 3. The continuous-integration workflows exist too and have passed on GitHub for
+the pull request with Phases 1 and 2; they have not run for Phase 3, and `ci.yml` has not run on `main` yet.
 
 ### 10.2 Fixed constraints
 
@@ -980,7 +987,7 @@ Phase 1 needs none of it.
 | The wallet currency is BDT (OD-01). | The schema is currency-agnostic; prices, exchange-rate handling and customer wording change, the ledger design does not. |
 | "Marketplace" means a public model catalog operated by BDRouter only (OD-09). | Third-party listings would add onboarding, payouts and revenue share: a different product scope and data model. |
 | A manual top-up verified by staff is acceptable to early customers (hypothesis H6). | The payment gateway phase moves earlier and its prerequisites become launch blockers. |
-| The gateway behaves at the pinned release as it was read in source. | Each assumption has a contract test with a documented consequence if it fails; several product features (for example the cancel policy) are disabled until their tests pass. |
+| The gateway behaves at the pinned release as it was read in source. | Each assumption has a contract test with a documented consequence if it fails; several product features (for example the cancel policy) are disabled until their tests pass. Phase 1 has run the tests: the design holds, with the deviations of section 11.3. |
 | Launch providers allow resale and can be paid for from Bangladesh (OD-13). | The affected provider cannot be offered on managed credits. |
 | A small staff team operates the product, possibly a single person at first (OD-17). | Single-operator mode exists as a capped, reviewed exception; it weakens the maker-checker control and should end as soon as a second approver exists. |
 
@@ -988,13 +995,16 @@ Phase 1 needs none of it.
 
 Bifrost is an open-source AI gateway. BDRouter uses its open-source edition as a private data plane behind
 Core. This section says what that gives the product and what it does not. The technical detail, the full
-list of verified facts (BF-01 to BF-72), the hardened deployment profile and the contract tests are in
+list of verified facts (BF-01 to BF-77), the hardened deployment profile and the contract tests are in
 [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 Basis of every statement below: the gateway's source was read at release tag `transports/v2.9.2` and on the
 main branch. The main branch differs substantially from the release. The vendor's documentation site was not
-reachable; the documentation source in the repository was read instead. **Nothing was built or run.** Each
-statement carries its verification label, and "Verified" means read in source, not executed.
+reachable; the documentation source in the repository was read instead. **Nothing was built or run in Phase 0.**
+Each statement carries its verification label, and "Verified" means read in source, not executed. Notes marked
+"Observed in Phase 1" come from running the image `maximhq/bifrost:v2.9.2` at the digest
+`sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e` on 2026-12-24. Notes "Observed by CT-xx" are
+results of the contract tests against the same digest. A note does not change a label.
 
 ### 11.1 What the gateway gives the product
 
@@ -1009,9 +1019,9 @@ statement carries its verification label, and "Verified" means read in source, n
 | The same streaming usage behaviour for other provider families (for example Anthropic, Gemini, Bedrock) | Needed before such a provider can be listed | Unverified; covered only by the per-model smoke test CT-17 |
 | Retries against the same provider with provider-key rotation (off by default; the recommended BDRouter setting is one retry) | Fewer transient failures reach the customer | Verified (tag) for the default; Verified (main) for the mechanism |
 | Request log records readable over the gateway's management API: tokens, cost, status | Evidence for deferred settlement and reconciliation | Verified (tag) for the endpoints |
-| For a stream that the gateway itself ends on its deadline or idle timeout, the usage billed so far is reported inline with the error; non-streaming timeouts and cancels record no usage. On a client disconnect during a stream the gateway cancels the upstream call and may record usage, partly estimated, in its logs; the estimate is skipped when no chunk had been received or when the model's cancel billing is marked as none | Some requests that end abnormally can still be settled from gateway data; the others are released and the cost absorbed, which is why drain is the default (ADR-15, ADR-16) | Verified (tag); whether the estimate still appears with content logging disabled is Unverified (CT-22) |
-| Errors classified by fault domain (caller, policy, provider, gateway) | Core can decide who is at fault, and therefore whether to charge | Verified (tag) |
-| Configuration as a file with environment references for secrets, which can be made authoritative at every start | Gateway configuration as reviewed code, no secrets in the file | Verified (tag) |
+| For a stream that the gateway itself ends on its deadline or idle timeout, the usage billed so far is reported inline with the error; non-streaming timeouts and cancels record no usage. On a client disconnect during a stream the gateway cancels the upstream call and may record usage, partly estimated, in its logs; the estimate is skipped when no chunk had been received or when the model's cancel billing is marked as none | Some requests that end abnormally can still be settled from gateway data; the others are released and the cost absorbed, which is why drain is the default (ADR-15, ADR-16) | Verified (tag). Observed by CT-08 and CT-22: the estimate also appears with content logging disabled. Observed by CT-09 and CT-26: on the request deadline a stream reports no usage; only the idle timeout does |
+| Errors classified by fault domain (caller, policy, provider, gateway) | Core can decide who is at fault, and therefore whether to charge | Verified (tag). Observed by CT-06 and CT-18, which failed: an error passed on from a provider carries no class, so Core derives it from the status |
+| Configuration as a file with environment references for secrets, which can be made authoritative at every start | Gateway configuration as reviewed code, no secrets in the file | Verified (tag). Observed by CT-21, which failed: a few settings changed at run time survive a restart, and changing the gateway credential has no overlap by default |
 
 ### 11.2 What the gateway does not give the product
 
@@ -1019,7 +1029,7 @@ statement carries its verification label, and "Verified" means read in source, n
 |---|---|---|
 | The gateway does not return its computed cost to the caller: no cost header and no cost field, unless the provider itself reported one | Core must price every request itself (ADR-07) | Verified (main; identifier present at tag) |
 | Gateway budgets are post-paid caps in USD held as floating-point numbers, with no currency field, no hold and no estimate of the incoming request; concurrent requests can overshoot them | They cannot implement a prepaid BDT wallet; Core owns the wallet and the reservation (ADR-05, ADR-08) | Verified (main; identifier present at tag) |
-| No customer-facing idempotency feature; a repeated request identifier is silently dropped from the logs | Core generates a unique identifier for every upstream call (ADR-12) | Verified (tag) |
+| No customer-facing idempotency feature; a repeated request identifier is silently dropped from the logs | Core generates a unique identifier for every upstream call (ADR-12) | Verified (tag). Observed by CT-10, which failed: it can also overwrite the finished record |
 | No webhook for per-request usage (webhooks exist only for asynchronous job events) | Core reads usage inline and fetches evidence by polling | Verified (main; identifier present at tag) |
 | Clustering, high availability and synchronisation between nodes | One gateway replica in v1; a single point of failure for inference (NFR-AVAIL-01) | Enterprise-only |
 | The open-source edition keeps configuration, credential profiles and counters in process memory, with no synchronisation between processes | Several replicas would each enforce limits independently and overwrite each other's state | Verified (main) |
@@ -1033,7 +1043,7 @@ statement carries its verification label, and "Verified" means read in source, n
 | Semantic caching on plain Valkey: the semantic cache needs a vector store, and Valkey without a search module does not work | No semantic cache in v1 (ADR-24) | Not supported with plain Valkey; Verified (main; identifier present at tag) |
 | Loading custom plugins into the stock image: only Go shared-object plugins are loaded and the stock image is statically linked, so a plugin needs a self-built gateway binary | BDRouter uses no gateway plugin (ADR-03) | Verified (main; identifier present at tag) |
 | Vendor performance figures (tens of microseconds of overhead at thousands of requests per second, measured by the vendor against mocked providers) | Not used for any BDRouter target (NFR-PERF-04) | Unverified |
-| Whether the published v2.9.2 image is signed | The image is mirrored and pinned by digest; signing is not relied on | Unverified |
+| Whether the published v2.9.2 image is signed | The image is pinned by digest and will be mirrored once the owner confirms the location; signing is not relied on. A check of the two registries in Phase 1 found no signature | Unverified |
 
 ### 11.3 Product risks that come with the dependency
 
@@ -1041,9 +1051,11 @@ statement carries its verification label, and "Verified" means read in source, n
 |---|---|---|
 | The gateway releases often, and a patch release has contained breaking changes | Pin by version and digest; upgrade only through the contract tests (ADR-26) | Docs-only |
 | An unreleased version 3.0.0 on the main branch changes interfaces and defaults | HTTP-only integration behind one adapter limits the impact (ADR-03, ADR-04) | Verified (main) |
-| The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change (pending contract test CT-01) | Verified (main; identifier present at tag) |
-| A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag) |
-| Every gateway fact was read, not executed | The contract tests (CT-01 to CT-28) must pass against the pinned image before implementation relies on a fact; Phase 1 exists largely for this | — |
+| The gateway's vendor-maintained data sheets (prices and model parameters) influence what it sends to providers, and both must be reachable on the first start with an empty database | Pin BDRouter-held copies of both data sheets; updating them is a reviewed change. Observed by CT-01: the gateway starts from copies mounted as files, without internet access. The copies are the vendor's five-model sample; the full data sheets must be pinned before a real model is configured | Verified (main; identifier present at tag) |
+| A compatibility feature that is on by default can drop or rewrite request parameters, including the output-token limit that bounds the cost of a request | All compatibility switches are set to off, and Core treats any reported drop or conversion as a gateway fault (ADR-08; contract test CT-20) | Verified (tag). Observed by CT-20, which failed: with all switches off, a limit below 16 still becomes 16, and some reasoning models lose sampling parameters, both without a report |
+| Every gateway fact was read in Phase 0, not executed | The contract tests (CT-01 to CT-28) run against the pinned image before implementation relies on a fact. Of the 25 tests of Phase 1, 11 deviated from the reading, and 10 do so since Phase 2; the consequences are in DEVELOPMENT_ROADMAP.md section 7.5. Every upgrade repeats the tests | — |
+| One faulty provider answer (a negative token count) can stop the gateway for all customers | Since Phase 2 the gateway plugin that fails is switched off (P1-05, working default), and the gateway restarts by itself. Core never charges an impossible count as reported; it uses an estimate (working default, OD-03) | Observed by CT-13, which failed in Phase 1 and passes with the plugin off |
+| One provider-native route of the gateway ignores the lock-down once a built-in OpenAI provider is configured | The gateway gets a path-filtering proxy in front of it before such a provider is configured | Observed by CT-14, which failed |
 | The name "Bifrost" is the vendor's; the Apache-2.0 licence grants no trademark rights | Owner decision on any use of the name in marketing (OD-16) | Verified (main; identifier present at tag) |
 
 In one sentence: the gateway gives BDRouter provider reach and protocol normalisation; BDRouter builds
@@ -1110,7 +1122,7 @@ or outside the product altogether.
 | **Approval request** | A record of a financially sensitive staff action that a different staff member must approve before it takes effect. |
 | **Available amount** | Wallet balance minus the amount reserved by open holds. |
 | **Basis point (bps)** | One hundredth of one percent. Markups, spreads and safety margins are expressed in basis points. |
-| **BF** | A fact about Bifrost established by reading its source in Phase 0. BF-01 to BF-72 are listed in ARCHITECTURE.md with their verification labels. |
+| **BF** | A fact about Bifrost established by reading its source in Phase 0 or, from BF-73, by a contract test. BF-01 to BF-77 are listed in ARCHITECTURE.md with their verification labels. |
 | **Bifrost OSS** | The open-source edition of the Bifrost AI gateway (Apache-2.0), used as BDRouter's private data plane. Also called "the gateway" in this document. |
 | **BYOK** | Bring your own key: a request served with the customer's own provider key. Later phase. |
 | **Cancel** | A disconnect policy: the upstream call is stopped when the customer disconnects, and an estimate is charged. Opt-in per model. |
@@ -1170,8 +1182,8 @@ from are:
 | Decision | Why it comes first |
 |---|---|
 | OD-10 (repository licence) | Recommended before or during Phase 1: the repository is already public, and code published without a licence is "all rights reserved" by default. It does not block Phase 1 work; the licence file is added as soon as the owner decides. |
-| OD-11 (hosting target) | Needed for the first staging deployment, the milestone of Phase 2. |
-| OD-03 (charging policy) and OD-02 (disconnect policy) | Shape the settlement behaviour built in Phase 2. |
+| OD-11 (hosting target) | Needed for the first staging deployment, the milestone of Phase 2, which is carried forward until then. |
+| OD-03 (charging policy) and OD-02 (disconnect policy) | Shape the settlement behaviour. Phase 2 is built with the recommendations as working defaults and cannot be closed before the owner confirms or changes them. |
 | OD-13 (provider procurement) and OD-07 (launch providers and models) | Have long lead times outside engineering and gate the private beta. |
 | OD-01 (wallet currency) | BDT is the recommendation used as the working basis throughout (ADR-11); the owner decides, and confirmation is needed before prices and exchange rates are configured. |
 | OD-17 (staffing for approvals) | Decides whether real-money operations start with two approvers or with the single-operator exception. |
@@ -1190,3 +1202,4 @@ marked "Settled" has been decided by the design; it is kept so that the question
 | Q6 | Are hypotheses H1 to H8 in section 2 true? None has been validated. | Owner; before and during the private beta |
 | Q7 | Which target values apply to the proposed success metrics in section 9? | After the private beta produces a baseline; OD-15 |
 | Q8 | Settled: v1 has no self-service endpoint for email change or account deletion. Account deletion is a staff-run procedure (SECURITY.md section 12.6) available from Phase 5, before any private beta; the self-service versions are Later (FR-AUTH-14, FR-AUTH-15). | Only the sufficiency of the procedure remains, under OD-14 |
+| Q9 | Does the owner accept the nine proposals from Phase 1 (P1-01 to P1-09) and the working defaults of Phase 3 (P3-01 to P3-17)? All choices of Phase 3 and some of the proposals of Phase 1 are built as working defaults. Of the proposals, customers would notice these: the smallest output limit of 16, the two stored fragments that the privacy statement would have to name, and the refusal of sampling parameters for some reasoning models. | Owner: P1-01, P1-02, P1-04 and P1-08 at the Phase 1 review, the others at the dates given in [DEVELOPMENT_ROADMAP.md](./DEVELOPMENT_ROADMAP.md), section 12.3. The open questions are in section 8 of [PHASE2_REPORT.md](./PHASE2_REPORT.md) and in sections 7 and 8 of [PHASE3_REPORT.md](./PHASE3_REPORT.md) |

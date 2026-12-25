@@ -1,0 +1,251 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+
+  --line: light-dark(#767676, #8a8a8a);
+  --soft-line: light-dark(#d4d4d4, #444);
+  --soft: light-dark(#f3f4f6, #242424);
+  --muted: light-dark(#555, #b5b5b5);
+  --accent: light-dark(#1d4ed8, #8ab4ff);
+  --danger: light-dark(#b00020, #ff9c9c);
+  --warning: light-dark(#fff4d6, #3a2f10);
+}
+
+body {
+  margin: 0;
+  color: light-dark(#1a1a1a, #ececec);
+  background: light-dark(#fff, #161616);
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+nav {
+  flex: 1;
+}
+
+nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+nav a[aria-current] {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+main {
+  max-width: 80rem;
+  padding: 1rem 1.5rem 3rem;
+  margin: 0 auto;
+}
+
+main.narrow {
+  max-width: 28rem;
+}
+
+h1:focus {
+  outline: none;
+}
+
+h2 {
+  margin-top: 2rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Forms */
+
+form {
+  max-width: 34rem;
+}
+
+label {
+  display: block;
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+
+input,
+select,
+textarea,
+button {
+  box-sizing: border-box;
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+}
+
+form > button,
+.buttons {
+  margin-top: 1rem;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+button {
+  color: light-dark(#fff, #111);
+  cursor: pointer;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+button.quiet {
+  color: var(--accent);
+  background: none;
+}
+
+button[aria-busy='true'] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+form.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  align-items: end;
+  max-width: none;
+  margin-bottom: 1.5rem;
+}
+
+form.filters > div:not(.buttons) {
+  flex: 1 1 11rem;
+  max-width: 20rem;
+}
+
+.hint {
+  margin: 0.25rem 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+/* What the API said */
+
+.problem {
+  padding: 0.5rem 1rem;
+  margin: 1rem 0;
+  border: 1px solid var(--danger);
+  border-left-width: 6px;
+}
+
+.problem p,
+.problem ul {
+  margin: 0.25rem 0;
+}
+
+.notice,
+.once {
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  background: var(--warning);
+  border: 1px solid var(--soft-line);
+}
+
+/* Data */
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+caption {
+  padding: 0.25rem 0;
+  font-weight: 600;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 0.4rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+th {
+  white-space: nowrap;
+  background: var(--soft);
+}
+
+td.number {
+  text-align: right;
+  white-space: nowrap;
+}
+
+td.time {
+  white-space: nowrap;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: minmax(10rem, max-content) 1fr;
+  gap: 0.25rem 1.5rem;
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (width < 40rem) {
+  main {
+    padding: 1rem;
+  }
+
+  dl {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  dd {
+    margin-bottom: 0.5rem;
+  }
+}

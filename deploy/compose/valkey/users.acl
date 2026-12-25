@@ -1,0 +1,26 @@
+# Who may do what in Valkey (docs/SECURITY.md section 9.3). start.sh replaces each <name> by the
+# hash of a password and starts the server with the result; the server knows no other user.
+#
+# Every process of Core has a user of its own, with single commands and never a category of
+# commands. A selector in parentheses is a right of its own: its commands work on its keys only.
+# What a script calls is checked too. TestTheValkeyUsersHaveTheLeastRights in
+# apps/core/cmd/bdrouter reads this file.
+#
+# The connection commands are those of the client library. It names itself with CLIENT SETNAME.
+
+user default off resetkeys resetchannels -@all
+
+# Counters and leases by script, and the sealed entries of the authentication cache.
+user core-edge on #<edge> resetchannels -@all ~bdr:rpm:* ~bdr:tpm:* ~bdr:lease:* +eval +evalsha +time +get +set +incrby +pttl +pexpire +zadd +zcard +zrem +zremrangebyscore +hello +auth +ping +client|setinfo +client|setname (~bdr:auth:* +get +set)
+
+# The throttle of customers. Of the authentication cache it may remove entries and not read them.
+user core-api on #<api> resetchannels -@all ~bdr:throttle:customer:* +eval +evalsha +time +hmget +hset +pexpire +del +hello +auth +ping +client|setinfo +client|setname (~bdr:auth:* +del)
+
+# The throttle of staff.
+user core-admin on #<admin> resetchannels -@all ~bdr:throttle:staff:* +eval +evalsha +time +hmget +hset +pexpire +del +hello +auth +ping +client|setinfo +client|setname
+
+# `bdrouter serve` is the three in one process, for development. The worker does not use Valkey.
+user core-serve on #<serve> resetchannels -@all ~bdr:rpm:* ~bdr:tpm:* ~bdr:lease:* +eval +evalsha +time +get +set +incrby +pttl +pexpire +zadd +zcard +zrem +zremrangebyscore +hello +auth +ping +client|setinfo +client|setname (~bdr:auth:* +get +set +del) (~bdr:throttle:* +eval +evalsha +hmget +hset +pexpire +del)
+
+# The health check of the container, and the check of the memory limit in scripts/check-dev-stack.sh.
+user monitor on #<monitor> resetkeys resetchannels -@all +ping +info

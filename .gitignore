@@ -1,0 +1,47 @@
+# Environment files: .env.example is the only one that may be committed.
+.env
+.env.*
+!.env.example
+
+# Local tools installed by `make tools`
+/.bin/
+
+# Rendered gateway configuration (the committed template holds env references only)
+/deploy/bifrost/config.rendered.json
+/deploy/bifrost/rendered/
+/deploy/compose/*.override.yml
+
+# Key material and data that must never reach a public repository
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.sql.gz
+
+# Go
+/apps/core/bin/
+/apps/core/bdrouter
+*.test
+*.out
+go.work
+go.work.sum
+
+# Node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+.pnpm-store/
+
+# Test results
+/tests/results/
+coverage/
+*.log
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

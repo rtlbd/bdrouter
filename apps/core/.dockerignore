@@ -1,0 +1,2 @@
+# The output of `make build`; the image builds its own binary.
+bin

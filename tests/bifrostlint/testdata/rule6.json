@@ -1,0 +1,13 @@
+[
+  {"name": "unknown top-level key", "path": "log_store", "patch": {"log_store": {"enabled": true}}},
+  {"name": "log_retention_days at the top level", "path": "log_retention_days", "patch": {"log_retention_days": 30}},
+  {"name": "log_retention_days in a store", "path": "logs_store.log_retention_days", "patch": {"logs_store": {"log_retention_days": 30}}},
+  {"name": "usage_estimation_tokenizers outside client", "path": "logs_store.usage_estimation_tokenizers", "patch": {"logs_store": {"usage_estimation_tokenizers": []}}},
+  {"name": "pricing_url outside framework.pricing", "path": "framework.pricing_url", "patch": {"framework": {"pricing_url": "file:///x.json"}}},
+  {"name": "model_parameters_url outside framework.pricing", "path": "client.model_parameters_url", "patch": {"client": {"model_parameters_url": "file:///x.json"}}},
+  {"name": "mcp_library_sync_interval outside framework.pricing", "path": "framework.mcp_library_sync_interval", "patch": {"framework": {"mcp_library_sync_interval": 0}}},
+  {"name": "pricing_url absent", "path": "framework.pricing.pricing_url", "patch": {"framework": {"pricing": {"pricing_url": null}}}},
+  {"name": "model_parameters_url absent", "path": "framework.pricing.model_parameters_url", "patch": {"framework": {"pricing": {"model_parameters_url": null}}}},
+  {"name": "mcp_library_sync_interval absent", "path": "framework.pricing.mcp_library_sync_interval", "patch": {"framework": {"pricing": {"mcp_library_sync_interval": null}}}},
+  {"name": "mcp_library_sync_interval not 0", "path": "framework.pricing.mcp_library_sync_interval", "patch": {"framework": {"pricing": {"mcp_library_sync_interval": 86400}}}}
+]

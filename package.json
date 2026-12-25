@@ -1,0 +1,23 @@
+{
+  "name": "bdrouter",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build",
+    "typecheck": "pnpm --recursive run typecheck",
+    "lint": "eslint --max-warnings 0 .",
+    "test": "pnpm --recursive run test",
+    "build": "pnpm --recursive run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-vue": "10.13.0",
+    "typescript": "catalog:",
+    "typescript-eslint": "8.76.0"
+  }
+}

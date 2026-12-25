@@ -1,0 +1,13 @@
+# The frontend images are the only ones built from the repository root. Everything is left
+# out except what they need, so a local .env file can never enter an image.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/web
+!apps/admin
+!packages/api-client
+**/node_modules
+**/dist
+**/.env*

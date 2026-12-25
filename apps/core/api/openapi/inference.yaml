@@ -1,0 +1,504 @@
+openapi: 3.1.0
+info:
+  title: BDRouter Inference API
+  version: 0.2.0
+  description: |
+    The OpenAI-compatible API that customer applications call, under the path prefix `/v1`.
+
+    This file describes only what the server implements. Endpoints are added here together with
+    their handlers, and a test compares the two.
+
+    Conventions:
+
+    - Requests carry a BDRouter API key: `authorization: Bearer <key>`.
+    - Bodies are JSON in UTF-8. An unknown request field is rejected, never ignored. A field that
+      appears twice is rejected as well, and names are case-sensitive.
+    - Every response carries `x-request-id`. An `x-request-id` sent by the caller is not used.
+    - Every error message is written by BDRouter. Clients branch on the HTTP status and on `code`.
+    - Requests, tokens and simultaneous requests are limited for each organization, and requests and
+      tokens for a key that has limits of its own. Every answer to a request with an accepted key,
+      errors included, carries the `x-ratelimit-*-requests` headers, and the `x-ratelimit-*-tokens`
+      headers once the tokens of the request are counted. Where the key and the organization both have
+      a limit, the headers describe the one with less left. Tokens are counted before the model is
+      called, as an estimate of the input plus the output cap.
+servers:
+  - url: /
+    description: The origin configured as PUBLIC_INFERENCE_BASE_URL. No domain has been chosen.
+security:
+  - apiKey: []
+paths:
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      summary: Create a chat completion
+      description: |
+        Text only. Before the model is called, the price of the worst case is held on the wallet;
+        afterwards the reported usage is charged and the rest of the hold is freed.
+
+        With `stream: true` the answer arrives as server-sent events while the model produces it.
+        An error before the first event is an ordinary error answer. After it the status is already
+        200, so the error is an event, and the stream ends without `[DONE]`. A stream without
+        `[DONE]` is incomplete, whether or not an error event came.
+
+        Closing the connection does not stop the request, streamed or not: it runs to its end and is
+        charged. There is no idempotency key, so a repeated request is a new request with its own
+        charge.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+      responses:
+        "200":
+          description: The completion.
+          headers:
+            x-request-id:
+              $ref: "#/components/headers/XRequestId"
+            x-bdrouter-max-output-tokens:
+              $ref: "#/components/headers/XBdrouterMaxOutputTokens"
+            x-ratelimit-limit-requests:
+              $ref: "#/components/headers/XRatelimitLimitRequests"
+            x-ratelimit-remaining-requests:
+              $ref: "#/components/headers/XRatelimitRemainingRequests"
+            x-ratelimit-reset-requests:
+              $ref: "#/components/headers/XRatelimitResetRequests"
+            x-ratelimit-limit-tokens:
+              $ref: "#/components/headers/XRatelimitLimitTokens"
+            x-ratelimit-remaining-tokens:
+              $ref: "#/components/headers/XRatelimitRemainingTokens"
+            x-ratelimit-reset-tokens:
+              $ref: "#/components/headers/XRatelimitResetTokens"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletion"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Only with `stream: true`. Every event is one line `data: ` followed by an empty line.
+                  The data is a `ChatCompletionChunk` or, once and as the last event, an `Error`. A
+                  complete stream ends with `data: [DONE]`. There are no other fields and no comments.
+
+                  A client that does not take the events, for 30 seconds or while more than 4 MiB of
+                  them are waiting, loses the connection. That counts as a closed connection.
+              examples:
+                complete:
+                  summary: A complete stream, with `stream_options.include_usage`
+                  value: |+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{"role":"assistant","content":"<text>"},"finish_reason":null}]}
+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":9,"total_tokens":21}}
+
+                    data: [DONE]
+
+                failed:
+                  summary: A stream that failed on the way
+                  value: |+
+                    data: {"id":"chatcmpl-<request id>","object":"chat.completion.chunk","created":1797724800,"model":"<slug>","choices":[{"index":0,"delta":{"role":"assistant","content":"<text>"},"finish_reason":null}]}
+
+                    data: {"error":{"message":"The model could not answer the request.","type":"upstream_error","code":"upstream_error","param":null}}
+
+        "400":
+          description: |
+            `invalid_request`: the body is not valid, it has too many messages, content parts or stop
+            sequences, an object in it has too many names, or the model rejected it.
+            `unsupported_parameter`: a field is not supported.
+            `context_length_exceeded`: the input is too long for the model.
+            `content_filter`: the provider refused the content.
+          $ref: "#/components/responses/Error"
+        "401":
+          description: "`invalid_api_key`, whatever is wrong with the key."
+          $ref: "#/components/responses/Error"
+        "402":
+          description: |
+            `insufficient_balance`: the wallet cannot cover the hold. The message states both
+            amounts. Repeating the request does not help before a top-up; a smaller `max_tokens`
+            makes the hold smaller. When nothing is available at all, every request is refused before
+            its body is read, and the message states no amount. That answer can last for a few seconds
+            after a top-up.
+          $ref: "#/components/responses/Error"
+        "403":
+          description: |
+            `permission_denied`: the key has not the scope for this operation, or does not accept this
+            address.
+            `account_suspended`: the organization is suspended or closed.
+            `wallet_inactive`: the wallet is frozen or closed, whatever its balance.
+            `model_not_allowed`: the key may not use this model. The answer is the same for a model that
+            does not exist.
+          $ref: "#/components/responses/Error"
+        "404":
+          description: "`model_not_found`"
+          $ref: "#/components/responses/Error"
+        "413":
+          description: "`request_too_large`"
+          $ref: "#/components/responses/Error"
+        "429":
+          description: |
+            `rate_limit_exceeded`: the requests or the tokens of this minute are used up, too many
+            requests without a valid key came from this address and the key is not known to be valid
+            yet, or the provider limits the request rate.
+            `concurrency_limit_exceeded`: too many requests of the organization are running at the same
+            time.
+          $ref: "#/components/responses/RetryLater"
+        "500":
+          description: "`internal_error`"
+          $ref: "#/components/responses/Error"
+        "502":
+          description: "`upstream_error`: the provider or the way to it failed."
+          $ref: "#/components/responses/Error"
+        "503":
+          description: |
+            `model_unavailable`: the model cannot be served now.
+            `pricing_unavailable`: no price or exchange rate is in force.
+            `service_unavailable`: the platform cannot serve the request now.
+          $ref: "#/components/responses/RetryLater"
+        "504":
+          description: "`upstream_timeout`"
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: A BDRouter API key.
+  headers:
+    XRequestId:
+      description: The id that BDRouter gave to the request.
+      required: true
+      schema:
+        type: string
+        format: uuid
+    XBdrouterMaxOutputTokens:
+      description: |
+        The output cap of this request in tokens: the smallest of the requested value, the maximum of
+        the model and the maximum of the platform, but at least 16. Without a requested value, the
+        default of the model takes its place. Error answers carry the header too once the cap is
+        computed.
+      required: true
+      schema:
+        type: integer
+        minimum: 16
+    XRatelimitLimitRequests:
+      description: The requests that the key or the organization may use in a minute.
+      schema:
+        type: integer
+    XRatelimitRemainingRequests:
+      description: The requests that are left in the present minute.
+      schema:
+        type: integer
+    XRatelimitResetRequests:
+      description: The time until the count begins again, in whole seconds with the unit.
+      schema:
+        type: string
+        examples: ["12s"]
+    XRatelimitLimitTokens:
+      description: The tokens that the key or the organization may use in a minute.
+      schema:
+        type: integer
+    XRatelimitRemainingTokens:
+      description: The tokens that are left in the present minute.
+      schema:
+        type: integer
+    XRatelimitResetTokens:
+      description: The time until the count begins again, in whole seconds with the unit.
+      schema:
+        type: string
+        examples: ["12s"]
+    RetryAfter:
+      description: Seconds to wait before the next try.
+      required: true
+      schema:
+        type: integer
+  schemas:
+    ChatCompletionRequest:
+      type: object
+      additionalProperties: false
+      required: [model, messages]
+      description: |
+        Every field that is not listed here is answered with 400 `unsupported_parameter`. An optional
+        field that is null counts as absent. No object of the body may have more than 64 names, at any
+        depth and in the fields that are dropped too; more are answered with 400 `invalid_request`.
+      properties:
+        model:
+          type: string
+          minLength: 1
+          description: The slug of a model of BDRouter.
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 2048
+          description: |
+            At most 2048 messages, and at most as many content parts in all of them together. The number
+            is configuration; this is the default.
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        max_completion_tokens:
+          type: [integer, "null"]
+          format: int64
+          minimum: 1
+          description: |
+            The most tokens that the model may produce, reasoning included. A value above the maximum
+            of the model is lowered, and a value below 16 is raised to 16, both without an error;
+            see `x-bdrouter-max-output-tokens`.
+        max_tokens:
+          type: [integer, "null"]
+          format: int64
+          minimum: 1
+          description: The older name of `max_completion_tokens`. If both are set, the smaller one applies.
+        temperature:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 2
+        top_p:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+        frequency_penalty:
+          type: [number, "null"]
+          minimum: -2
+          maximum: 2
+        presence_penalty:
+          type: [number, "null"]
+          minimum: -2
+          maximum: 2
+        seed:
+          type: [integer, "null"]
+          format: int64
+        stop:
+          description: Up to 4 sequences at which the model stops.
+          oneOf:
+            - type: string
+              minLength: 1
+            - type: array
+              maxItems: 4
+              items:
+                type: string
+                minLength: 1
+            - type: "null"
+        n:
+          type: [integer, "null"]
+          enum: [1, null]
+          description: Only one choice is supported.
+        stream:
+          type: [boolean, "null"]
+          description: Send the answer as server-sent events.
+        stream_options:
+          type: [object, "null"]
+          additionalProperties: false
+          description: Allowed only with `stream` set to true.
+          properties:
+            include_usage:
+              type: [boolean, "null"]
+              description: |
+                Send one more event with the usage before `[DONE]`. Its `choices` array is empty. The
+                event does not come when the provider did not report usage.
+        user:
+          description: Accepted and dropped. It is neither forwarded nor stored.
+        safety_identifier:
+          description: Accepted and dropped. It is neither forwarded nor stored.
+        metadata:
+          maxProperties: 64
+          description: |
+            Accepted and dropped. It is neither forwarded nor stored. An object in it may have at most 64
+            names as well.
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, developer, user, assistant]
+        content:
+          oneOf:
+            - type: string
+            - type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, text]
+                properties:
+                  type:
+                    type: string
+                    const: text
+                  text:
+                    type: string
+    ChatCompletion:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id:
+          type: string
+          description: "`chatcmpl-` followed by the value of `x-request-id`."
+        object:
+          type: string
+          const: chat.completion
+        created:
+          type: integer
+          description: Unix time in seconds.
+        model:
+          type: string
+          description: The requested slug.
+        choices:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: object
+            required: [index, message, finish_reason]
+            properties:
+              index:
+                type: integer
+                const: 0
+              message:
+                type: object
+                required: [role, content]
+                properties:
+                  role:
+                    type: string
+                    const: assistant
+                  content:
+                    type: [string, "null"]
+                  refusal:
+                    type: string
+                    description: Present when the model refused.
+              finish_reason:
+                type: [string, "null"]
+                description: As the provider reports it.
+                examples: [stop, length, content_filter]
+        usage:
+          $ref: "#/components/schemas/Usage"
+    ChatCompletionChunk:
+      type: object
+      required: [id, object, created, model, choices]
+      description: One event of a streamed answer.
+      properties:
+        id:
+          type: string
+          description: "`chatcmpl-` followed by the value of `x-request-id`; the same in every event."
+        object:
+          type: string
+          const: chat.completion.chunk
+        created:
+          type: integer
+          description: Unix time in seconds; the same in every event.
+        model:
+          type: string
+          description: The requested slug.
+        choices:
+          type: array
+          maxItems: 1
+          description: Empty only in the event with the usage.
+          items:
+            type: object
+            required: [index, delta, finish_reason]
+            properties:
+              index:
+                type: integer
+                const: 0
+              delta:
+                type: object
+                description: What the event adds to the message.
+                properties:
+                  role:
+                    type: string
+                    const: assistant
+                    description: In the first event only.
+                  content:
+                    type: string
+                  refusal:
+                    type: string
+                    description: Present when the model refuses.
+              finish_reason:
+                type: [string, "null"]
+                description: As the provider reports it, in the last event with a choice.
+                examples: [stop, length, content_filter]
+        usage:
+          $ref: "#/components/schemas/Usage"
+    Usage:
+      type: object
+      description: |
+        Informative; the charge is computed by BDRouter. Absent when the provider did not report
+        usage; the request can still be charged later.
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens:
+          type: integer
+          description: Includes tokens read from or written to the provider's prompt cache.
+        completion_tokens:
+          type: integer
+          description: Includes reasoning tokens.
+        total_tokens:
+          type: integer
+        prompt_tokens_details:
+          type: object
+          description: Present when tokens were read from the provider's prompt cache.
+          required: [cached_tokens]
+          properties:
+            cached_tokens:
+              type: integer
+        completion_tokens_details:
+          type: object
+          description: Present when the provider reports reasoning tokens.
+          required: [reasoning_tokens]
+          properties:
+            reasoning_tokens:
+              type: integer
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code, param]
+          properties:
+            message:
+              type: string
+              description: For humans. The text may change.
+            type:
+              type: string
+              description: The class of the error, determined by the HTTP status.
+              enum:
+                - invalid_request_error
+                - authentication_error
+                - insufficient_balance
+                - permission_error
+                - not_found_error
+                - rate_limit_error
+                - api_error
+                - upstream_error
+            code:
+              type: string
+              description: |
+                A stable code. New codes can appear within an existing status and type; treat an
+                unknown code as the general case of its type.
+              examples: [invalid_request, unsupported_parameter, insufficient_balance]
+            param:
+              type: [string, "null"]
+              description: The request field that caused the error, if there is one.
+  responses:
+    Error:
+      description: The request failed.
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RetryLater:
+      description: The request can be repeated after a pause.
+      headers:
+        x-request-id:
+          $ref: "#/components/headers/XRequestId"
+        retry-after:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

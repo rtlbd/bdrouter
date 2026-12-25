@@ -1,0 +1,48 @@
+# Shared by the two Go modules (apps/core and tests). Run it with `make lint`.
+version: "2"
+
+run:
+  timeout: 5m
+  # Suites that need a running stack are behind build tags; lint them too.
+  build-tags:
+    - adapter
+    - contract
+    - e2e
+    - gateway
+    - integration
+    - lifecycle
+    - measure
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - nolintlint
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests use fixed fake credentials, fixture paths and in-process servers.
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
